@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- `examples/heat/RUNNING_ON_LEONARDO.md`: the run commands now export
+  `HALO_BACKEND=cuda`. The example defaults to the CPU backend, so the commands
+  as written ran on the CPU and still printed `OK`. The recipe was re-run on
+  CINECA Leonardo on 2026-12-03 from a fresh clone and depot (0.16.2, Julia
+  1.12.6, CUDA.jl 6.4.1; 1 and 4× A100, same norms as the CPU reference), and
+  the prose about a batch script is replaced by a script matching the 4-GPU
+  batch job that ran.
+
 ## [0.16.2] — 2026-11-24
 
 ### Added
