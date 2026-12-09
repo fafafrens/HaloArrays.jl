@@ -178,6 +178,26 @@ end
         @test tile_parent(t.a, 2)[It] == 5.0
         @test sitevector(tile_parent(c, 1), I) === sitevector(c, I)
 
+        # A linear storage index addresses the same site (the form for a
+        # LinearCellWindow kernel: one offset per cell, neighbours at i ± stride).
+        s1 = tile_parent(t, 1)
+        lin = LinearIndices(s1.a)
+        for Ic in interior_cells(CellRanges(t, 1))
+            @test (@inferred sitevector(s1, lin[Ic])) === sitevector(s1, Ic)
+            @test sitevector(s1, Int32(lin[Ic])) === sitevector(s1, Ic)
+        end
+        i = lin[It]; e1 = lin[It + unit_vector(t, 1)] - i
+        @test sitevector(s1, i + e1) === sitevector(s1, It + unit_vector(t, 1))
+        before = sitevector(s1, It)
+        v = @inferred siteview(s1, i)
+        @test v == siteview(s1, It) && size(v) == (3,)
+        v .= SVector(7.0, 8.0, 9.0)
+        @test sitevector(s1, It) === SVector(7.0, 8.0, 9.0)
+        siteview(Tuple(s1), Int32(i)) .+= 1.0
+        @test sitevector(s1, i) === SVector(8.0, 9.0, 10.0)
+        @test (@inferred sitevector(s1.a, i)) === SVector(8.0)
+        siteview(s1, i) .= before
+
         # Nested like the collection, leaves in siteview order; mixed types promote.
         u = MultiHaloArray((; c, w))
         su = tile_parent(u, 1)
