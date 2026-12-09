@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-09
+
 ### Removed
 - **Breaking:** `accumulate_flux_divergence!` is removed, with its `read` /
   `scatter!` hooks and its `do`-block form. The conservative flux update is an
