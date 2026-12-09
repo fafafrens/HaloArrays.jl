@@ -41,9 +41,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A single-field update `accumulate_flux_divergence!(parent(du), parent(u), fr,
   dim, inv(dx), flux)` is the same loop; there `sitevector(s, IL)` is an
   `SVector{1}`, or index the arrays directly, `d[IL] -= F; d[IR] += F`. The
-  relativistic hydro examples and the two benchmarks
-  (`bench_relhydro_mu0_2d.jl`, `bench_cylindrical_threaded.jl`) use the loop and
-  no longer define `conserved_cell` / `add_conserved!`.
+  relativistic hydro examples, the ideal hydro example (`examples/hydro/`) and
+  the two benchmarks (`bench_relhydro_mu0_2d.jl`, `bench_cylindrical_threaded.jl`)
+  use the loop and no longer define `conserved_cell` / `add_conserved!`.
 
 ### Added
 - `sitevector` and `siteview` accept the storage of one tile, as
