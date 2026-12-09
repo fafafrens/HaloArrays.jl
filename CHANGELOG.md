@@ -6,6 +6,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `global_cell_index(region, J)`: the global index of a kernel work item's cell,
+  for `CellWindow`, `CellCheckerboard` and `LinearCellWindow`. It is the same on
+  every tile and MPI rank, so a position-dependent coefficient or the counter of
+  a counter-based random number generator no longer depends on the
+  decomposition. `cell_coordinates(w, J)` gives the storage coordinates of the
+  cell for a `LinearCellWindow`.
+- `CellRanges` and the three cell windows store `global_offset`, the global
+  index minus the storage coordinate. The positional constructors of
+  `CellWindow` and `CellCheckerboard` still work and give a zero offset; code
+  that compares a window from `interior_cell_window` with a hand-built one must
+  now pass the offset.
+
+### Changed
+- The lattice example `phi4_metal_philox_2d.jl` takes its random-number counter
+  from `global_cell_index`.
+- Documentation: mark closures in kernel bodies `@inline` (a non-inlined
+  neighbour-sum closure made an O(4) sweep 7 times slower on an A100).
+
 ## [0.17.0] — 2026-12-09
 
 ### Removed

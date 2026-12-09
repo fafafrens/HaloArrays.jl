@@ -236,7 +236,8 @@ the global spatial index and returning one value per field.
 | interior → global | [`interior_to_global_index`](@ref)`(u, I)`, or `(u, t, I)` for tile `t` |
 | global → interior | `I .- first .+ 1` with `first = interior_to_global_index(u, (1, …, 1))`; `eachindex(u)` lists the global indices this block owns |
 | global → storage | `u[I]` does it for one owned cell; in a loop compute `offset = first .- 1 .- halo_width(u)` once and index `parent(u)` at `I .- offset` |
-| launch → storage | [`cell_index`](@ref)`(region, J)`, [`cell_linear_index`](@ref)`(window, J)` |
+| launch → storage | [`cell_index`](@ref)`(region, J)`, [`cell_linear_index`](@ref)`(window, J)`, [`cell_coordinates`](@ref)`(window, J)` |
+| launch → global | [`global_cell_index`](@ref)`(region, J)`, inside a kernel |
 | tile → global | `(tile_coordinates(u, t) .- 1) .* tile_size(u)` is the tile's global offset |
 | ghost cell → global | [`global_index`](@ref)`(u)` inside a rule |
 

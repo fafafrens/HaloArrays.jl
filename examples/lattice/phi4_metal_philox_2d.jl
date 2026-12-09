@@ -68,35 +68,24 @@ end
     return UInt64(a) | (UInt64(b) << 32)
 end
 
-@inline function local_site_id_2d(
-        local_i::UInt32,
-        local_j::UInt32,
-        nx::UInt32,
-    )
-    # local_i, local_j are 1-based owned-cell coordinates.
-    return UInt64(local_i - 0x00000001) +
-        UInt64(nx) * UInt64(local_j - 0x00000001)
-end
-
 @inline function phi4_counter_2d(
         region::CellCheckerboard{2},
-        I::NTuple{2, <:Integer},
+        J::NTuple{2, <:Integer},
         sweep::UInt32,
         color::UInt32,
     )
-    first_tuple = Tuple(region.first)
+    # Global position of the cell (1-based, in the whole lattice): the random
+    # numbers of a site then do not depend on the halo width, nor on how the
+    # lattice is split into tiles or MPI ranks.
+    g = global_cell_index(region, J)
 
-    # Convert storage-space indices to owned-region-local coordinates.
-    # This avoids making the RNG depend on the halo width.
-    local_i = UInt32(Int(I[1]) - first_tuple[1] + 1)
-    local_j = UInt32(Int(I[2]) - first_tuple[2] + 1)
-    nx = UInt32(region.full_size[1])
-
-    site = local_site_id_2d(local_i, local_j, nx)
+    # Lattice extent along x. This example runs on one block, where it is the
+    # block's own extent; on several blocks pass `size(phi, 1)` to the kernel.
+    nx = UInt64(region.full_size[1])
 
     # ctr0 identifies the site.
     # ctr1 identifies the Monte Carlo update stage.
-    ctr0 = site
+    ctr0 = UInt64(g[1] - 1) + nx * UInt64(g[2] - 1)
     ctr1 = pack_u32_pair(sweep, color)
 
     return ctr0, ctr1
@@ -132,7 +121,7 @@ end
             # We use:
             #   r1 -> proposal
             #   r2 -> acceptance
-            ctr0, ctr1 = phi4_counter_2d(region, I, sweep, color)
+            ctr0, ctr1 = phi4_counter_2d(region, J, sweep, color)
             r1, r2, _, _ = randu01_f32(ctr0, ctr1, key)
 
             # Symmetric uniform proposal:

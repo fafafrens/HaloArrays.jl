@@ -14,10 +14,11 @@ them after selecting an individual field.
 - `interior_cells(ranges, color)`: branch-free checkerboard
   subranges for nearest-neighbor in-place updates.
 """
-struct CellRanges{A,Halo}
+struct CellRanges{A,Halo,G}
     owned_cells::A
     halo::Halo
     parity_offset::Int   # storage↔global sum-parity offset for this tile/rank
+    global_offset::G     # global index minus storage coordinate, per dimension, for this tile/rank
 end
 
 # A cell's color is its GLOBAL parity `mod(sum(global_index), 2)`, kept consistent
@@ -32,8 +33,9 @@ function CellRanges(halo, tile_id::Integer)
     # `_geometry_field` picks the reference field (a collection's fields share
     # geometry), so the origin works for single arrays and collections.
     origin = interior_to_global_index(_geometry_field(halo), tile_id, map(_ -> 1, sr))
-    parity_offset = mod(sum(origin) - sum(Tuple(first(indices))), 2)
-    return CellRanges(indices, halo_width(halo), parity_offset)
+    global_offset = map(-, origin, Tuple(first(indices)))
+    parity_offset = mod(sum(global_offset), 2)
+    return CellRanges(indices, halo_width(halo), parity_offset, global_offset)
 end
 
 """

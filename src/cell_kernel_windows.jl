@@ -3,11 +3,18 @@
 
 Compact interior-cell metadata for launch-style loops. `first` is the first
 interior cell in storage coordinates and `size` is the interior-cell extent.
+`global_offset` is the global index minus the storage coordinate of a cell (see
+[`global_cell_index`](@ref)); it is zero for a window built directly from index
+ranges and set by [`interior_cell_window`](@ref).
 """
 struct CellWindow{N}
     first::CartesianIndex{N}
     size::NTuple{N,Int}
+    global_offset::NTuple{N,Int}
 end
+
+@inline CellWindow(first::CartesianIndex{N}, size::NTuple{N,Int}) where {N} =
+    CellWindow(first, size, ntuple(_ -> 0, Val(N)))
 
 """
     CellCheckerboard
@@ -26,10 +33,12 @@ struct CellCheckerboard{N,C}
     color::Int
     compressed_dim::Int
     parity::Int   # storage↔global sum-parity offset (CellRanges.parity_offset): anchors `color` to global parity
+    global_offset::NTuple{N,Int}   # global index minus storage coordinate (CellRanges.global_offset)
 end
 
-@inline CellWindow(indices::CartesianIndices{N}) where {N} =
-    CellWindow(first(indices), size(indices))
+@inline CellWindow(indices::CartesianIndices{N};
+                   global_offset::NTuple{N,Integer}=ntuple(_ -> 0, Val(N))) where {N} =
+    CellWindow(first(indices), size(indices), map(Int, global_offset))
 
 @inline function _check_cell_compressed_dim(::Val{N}, compressed_dim::Integer) where {N}
     dim = Int(compressed_dim)
@@ -43,7 +52,8 @@ end
                                          full_size::NTuple{N,Int},
                                          color::Integer,
                                          compressed_dim::Integer,
-                                         parity::Integer=0) where {N}
+                                         parity::Integer=0,
+                                         global_offset::NTuple{N,Integer}=ntuple(_ -> 0, Val(N))) where {N}
     checked_color = _check_loop_color(color)
     compressed = _check_cell_compressed_dim(Val(N), compressed_dim)
     return CellCheckerboard{N,compressed}(
@@ -53,6 +63,7 @@ end
         checked_color,
         compressed,
         Int(parity),
+        map(Int, global_offset),
     )
 end
 
@@ -123,7 +134,8 @@ end
 @inline function CellCheckerboard(indices::CartesianIndices{N},
                                          color::Integer,
                                          compressed_dim::Integer=1;
-                                         parity::Integer=0) where {N}
+                                         parity::Integer=0,
+                                         global_offset::NTuple{N,Integer}=ntuple(_ -> 0, Val(N))) where {N}
     checked_color = _check_loop_color(color)
     compressed = _check_cell_compressed_dim(Val(N), compressed_dim)
     full_size = size(indices)
@@ -136,6 +148,7 @@ end
         checked_color,
         compressed,
         Int(parity),
+        global_offset,
     )
 end
 
@@ -144,7 +157,8 @@ end
 
 Return compact launch metadata for the interior-cell region.
 """
-@inline interior_cell_window(ranges::CellRanges) = CellWindow(interior_cells(ranges))
+@inline interior_cell_window(ranges::CellRanges) =
+    CellWindow(interior_cells(ranges); global_offset=ranges.global_offset)
 
 """
     interior_cell_window(ranges, color; compressed_dim=1)
@@ -162,7 +176,7 @@ physical cell index and check the compressed dimension upper bound.
                                       color::Integer,
                                       compressed_dim::Integer) =
     CellCheckerboard(interior_cells(ranges), color, compressed_dim;
-                     parity=ranges.parity_offset)
+                     parity=ranges.parity_offset, global_offset=ranges.global_offset)
 @inline interior_cell_window(ranges::CellRanges,
                                       color::Integer,
                                       ::Dim{D}) where {D} =
@@ -198,6 +212,7 @@ struct LinearCellWindow{N,C,T<:Integer}
     first_coords::NTuple{N,T}  # storage coordinates of `first` (checkerboard parity)
     extent::T                  # interior extent along C (checkerboard bound check)
     color::T                   # storage parity of the requested color (global color, parity offset applied)
+    global_offset::NTuple{N,T} # global index minus storage coordinate, per dimension
 end
 
 @inline function _column_major_strides(::Type{T}, sz::NTuple{N,Int}) where {T,N}
@@ -256,7 +271,8 @@ function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N};
                                    _column_major_strides(T, size(data)),
                                    region.size,
                                    map(T, Tuple(region.first)),
-                                   zero(T), zero(T))
+                                   zero(T), zero(T),
+                                   map(T, region.global_offset))
 end
 
 function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N}, color::Integer;
@@ -294,7 +310,8 @@ function _linear_cell_window(region::CellCheckerboard{N,C}, data::AbstractArray{
                                    region.size,
                                    map(T, Tuple(region.first)),
                                    T(region.full_size[C]),
-                                   T(storage_color))
+                                   T(storage_color),
+                                   map(T, region.global_offset))
 end
 
 """
@@ -355,3 +372,69 @@ end
 
 @inline is_cell_linear_index_inbounds(w::LinearCellWindow{N}, J::CartesianIndex{N}) where {N} =
     is_cell_linear_index_inbounds(w, Tuple(J))
+
+"""
+    cell_coordinates(w, J)
+
+Storage coordinates of the cell that the launch index `J` of a
+[`LinearCellWindow`](@ref) maps to, as a tuple in the window's index type: the
+cell whose linear index is [`cell_linear_index`](@ref)`(w, J)`, without a
+division. It is the counterpart of [`cell_index`](@ref) for a linear window, for
+kernels that also need the position of the cell.
+"""
+@inline cell_coordinates(w::LinearCellWindow{N,0,T}, J::NTuple{N,<:Integer}) where {N,T} =
+    ntuple(d -> w.first_coords[d] + T(J[d]) - one(T), Val(N))
+
+@inline function cell_coordinates(w::LinearCellWindow{N,C,T}, J::NTuple{N,<:Integer}) where {N,C,T}
+    off, delta = _linear_offset(w, J)
+    return ntuple(d -> w.first_coords[d] + off[d] + (d == C ? delta : zero(T)), Val(N))
+end
+
+@inline cell_coordinates(w::LinearCellWindow{N}, J::CartesianIndex{N}) where {N} =
+    cell_coordinates(w, Tuple(J))
+
+"""
+    global_cell_index(region, J)
+
+**Global** index of the cell that the launch index `J` maps to: its position in
+the whole domain, 1-based, the same on every tile and MPI rank (the value of
+[`interior_to_global_index`](@ref) for that cell). `region` is a
+[`CellWindow`](@ref), a [`CellCheckerboard`](@ref) or a
+[`LinearCellWindow`](@ref) built from a halo array or its [`CellRanges`](@ref);
+the result is a tuple, in the index type of a linear window.
+
+Use it inside a kernel for anything that must not depend on the decomposition:
+a position-dependent coefficient, or the counter of a counter-based random
+number generator.
+
+```julia
+@kernel function update!(x, w, gsize, key, sweep)
+    J = @index(Global, NTuple)
+    if is_cell_linear_index_inbounds(w, J)
+        i = cell_linear_index(w, J)
+        g = global_cell_index(w, J)                       # (gx, gy) in the whole domain
+        site = UInt64(g[1] - 1) + UInt64(gsize[1]) * UInt64(g[2] - 1)
+        r = random_numbers(site, sweep, key)              # same on 1 block or many
+        ...
+    end
+end
+```
+
+For a checkerboard window check the in-bounds guard first, as for the cell
+itself. A window built directly from index ranges, not from a halo array, has a
+zero offset and returns the storage coordinates.
+"""
+@inline function global_cell_index(region::Union{CellWindow{N},CellCheckerboard{N}},
+                                   J::NTuple{N,<:Integer}) where {N}
+    I = cell_index(region, J)
+    return ntuple(d -> I[d] + region.global_offset[d], Val(N))
+end
+
+@inline function global_cell_index(w::LinearCellWindow{N}, J::NTuple{N,<:Integer}) where {N}
+    I = cell_coordinates(w, J)
+    return ntuple(d -> I[d] + w.global_offset[d], Val(N))
+end
+
+@inline global_cell_index(region::Union{CellWindow{N},CellCheckerboard{N},LinearCellWindow{N}},
+                          J::CartesianIndex{N}) where {N} =
+    global_cell_index(region, Tuple(J))
