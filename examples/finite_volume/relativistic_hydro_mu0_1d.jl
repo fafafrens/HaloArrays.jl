@@ -85,23 +85,22 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ─── Field access (conserved fields M, E) ─────────────────────────────────────
-
-@inline conserved_cell(d, I) = SVector(d.M[I], d.E[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.M[I] += scale * U[1]
-    d.E[I] += scale * U[2]
-    return d
-end
-
 # ─── RHS and SSP-RK2 ──────────────────────────────────────────────────────────
 
 function rel_rhs!(du, u, eos, dx)
     fill!(du, 0.0)
     synchronize_halo!(u)              # :repeating fills the outflow ghosts
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), FaceRanges(u), 1, inv(dx),
-        (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)
+    fr = FaceRanges(u)
+    tile_foreach(u) do t
+        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+        e, scale = unit_vector(fr, 1), inv(dx)
+        @inbounds for IL in interior_faces(fr, 1)
+            IR = IL + e
+            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+            siteview(d, IL) .-= F
+            siteview(d, IR) .+= F
+        end
+    end
     return du
 end
 
@@ -119,7 +118,7 @@ function cfl_dt(u, eos, dx, cfl)
     d = field_storages(u)
     amax = 0.0
     for I in CartesianIndices(interior_range(u.E))
-        amax = max(amax, max_wave_speed(eos, conserved_cell(d, I)))
+        amax = max(amax, max_wave_speed(eos, sitevector(d, I)))
     end
     return cfl * dx / max(amax, 1.0e-14)
 end
@@ -128,7 +127,7 @@ function diagnostics(u, eos, dx)
     d = field_storages(u)
     energy = 0.0; vmax = 0.0; tmax = 0.0
     for I in CartesianIndices(interior_range(u.E))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         T, v = prim_from_cons(eos, U)
         energy += U[2] * dx            # ∫ E dx = ∫ T^00 dx
         vmax    = max(vmax, abs(v))
@@ -179,7 +178,7 @@ function run_mu0_sod(; a=1.0, nx=400, cfl=0.4, t_end=0.4)
     d = field_storages(u)
     h = halo_width(u.E)
     i_probe = h + round(Int, 0.75 * nx)
-    T_probe, _ = prim_from_cons(eos, conserved_cell(d, CartesianIndex(i_probe)))
+    T_probe, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
     T_right0 = temperature(eos, 0.1)
     @printf("  T at x≈0.75 = %.4f  (initial right = %.4f, shock heats it)\n", T_probe, T_right0)
     @printf("  vmax        = %.4f  (> 0 confirms bulk motion)\n", vmax)

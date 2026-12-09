@@ -129,7 +129,7 @@ end
         range_struct = HaloArrays.FaceRanges(ha)
         @test collect(HaloArrays.interior_faces(range_struct, 1)) == collect(CartesianIndices((1:5, 2:6)))
 
-        # accumulate_flux_divergence! is conservative on a 2-D uniform field:
+        # The face loop is conservative on a 2-D uniform field:
         # a per-direction sweep must give zero update in every row/column,
         # including the last transverse one (regression for the dim-aware fix).
         u = LocalHaloArray(Float64, (6, 6), 1; boundary_condition=:repeating)
@@ -137,8 +137,14 @@ end
         synchronize_halo!(u)
         du = similar(u); fill!(parent(du), 0.0)
         fr = FaceRanges(u)
-        accumulate_flux_divergence!(parent(du), parent(u), fr, 1, 1.0, (a, b) -> 0.5 * (a + b))
-        accumulate_flux_divergence!(parent(du), parent(u), fr, 2, 1.0, (a, b) -> 0.5 * (a + b))
+        for dim in 1:2
+            e = unit_vector(fr, dim)
+            for IL in interior_faces(fr, dim)
+                F = 0.5 * (parent(u)[IL] + parent(u)[IL + e])
+                parent(du)[IL] -= F
+                parent(du)[IL + e] += F
+            end
+        end
         @test maximum(abs, interior_view(du)) == 0.0
         @test HaloArrays.unit_vector(range_struct, 1) == CartesianIndex(1, 0)
 
@@ -193,72 +199,68 @@ end
         @test Set(vcat(oc0, oc1)) == Set(collect(interior_faces(one_cell_ranges, 1)))
     end
 
-    @testset "accumulate_flux_divergence!" begin
+    @testset "conservative face loop with sitevector / siteview" begin
         nx = 5
+        flux(L, R) = 0.5 * (L + R)
+        # The loop of the manual, on every backend: one tile storage lookup,
+        # sitevector to read both sides of a face, siteview to scatter.
+        function flux_divergence!(du, u, scale)
+            fr = FaceRanges(u)
+            tile_foreach(u) do t
+                s, d = tile_parent(u, t), tile_parent(du, t)
+                e = unit_vector(fr, 1)
+                @inbounds for IL in interior_faces(fr, 1)
+                    IR = IL + e
+                    F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
+                    siteview(d, IL) .-= F
+                    siteview(d, IR) .+= F
+                end
+            end
+            return du
+        end
+        # Reference on a padded vector: every face scatters onto both cells
+        # (the boundary faces write the ghost cells too, in-bounds and harmless).
+        function reference(p)
+            ref = zeros(length(p))
+            for IL in 1:(length(p) - 1)
+                F = flux(p[IL], p[IL + 1])
+                ref[IL] -= F; ref[IL + 1] += F
+            end
+            return ref
+        end
+
+        # Single field.
         u = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
         interior_view(u) .= [1.0, 2.0, 4.0, 7.0, 11.0]
         synchronize_halo!(u)
-        ranges = FaceRanges(u)
-        flux(uL, uR) = 0.5 * (uL + uR)
-
-        # Reference: scatter every face's flux onto both cells (boundary faces
-        # write the ghost cells too, which is in-bounds and harmless).
-        pu = parent(u)
-        ref = zeros(nx + 2)
-        for IL in 1:(nx + 1)
-            F = flux(pu[IL], pu[IL + 1])
-            ref[IL]     -= F
-            ref[IL + 1] += F
-        end
-
-        # Scalar default read/scatter.
-        du = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
+        du = similar(u); fill!(parent(du), 0.0)
+        @test flux_divergence!(du, u, 1.0) === du
+        @test parent(du) ≈ reference(parent(u))
         fill!(parent(du), 0.0)
-        @test accumulate_flux_divergence!(parent(du), parent(u), ranges, 1, 1.0, flux) ===
-              parent(du)
-        @test parent(du) ≈ ref
+        @test parent(flux_divergence!(du, u, 2.0)) ≈ 2.0 .* reference(parent(u))
 
-        # Dim{D} accepted as well, scale applied.
-        du2 = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
-        fill!(parent(du2), 0.0)
-        accumulate_flux_divergence!(parent(du2), parent(u), ranges, Dim(1), 2.0, flux)
-        @test parent(du2) ≈ 2.0 .* ref
+        # Two fields: each component matches its own scalar update.
+        w = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; fields=(:a, :b), boundary_condition=:repeating)
+        interior_view(w.a) .= [1.0, 2.0, 4.0, 7.0, 11.0]
+        interior_view(w.b) .= [10.0, 20.0, 30.0, 40.0, 50.0]
+        synchronize_halo!(w)
+        dw = similar(w); foreach(f -> fill!(parent(f), 0.0), eachfield(dw))
+        flux_divergence!(dw, w, 1.0)
+        @test parent(dw.a) ≈ reference(parent(w.a))
+        @test parent(dw.b) ≈ reference(parent(w.b))
 
-        # do-block form (flux closure lands in the first argument slot)
-        du3 = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
-        fill!(parent(du3), 0.0)
-        accumulate_flux_divergence!(parent(du3), parent(u), ranges, 1, 1.0) do uL, uR
-            0.5 * (uL + uR)
-        end
-        @test parent(du3) ≈ ref
-
-        # Custom read/scatter (two-field state via a tuple of arrays).
-        v = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
-        interior_view(v) .= [10.0, 20.0, 30.0, 40.0, 50.0]
-        synchronize_halo!(v)
-        dua = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
-        dub = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:repeating)
-        fill!(parent(dua), 0.0); fill!(parent(dub), 0.0)
-
-        read2(d, I) = (d[1][I], d[2][I])
-        flux2(L, R) = (0.5 * (L[1] + R[1]), 0.5 * (L[2] + R[2]))
-        function scatter2!(d, I, s, F)
-            d[1][I] += s * F[1]
-            d[2][I] += s * F[2]
-            return d
-        end
-        accumulate_flux_divergence!((parent(dua), parent(dub)), (parent(u), parent(v)),
-            ranges, 1, 1.0, flux2, read2, scatter2!)
-
-        ref_v = zeros(nx + 2)
-        pv = parent(v)
-        for IL in 1:(nx + 1)
-            F = flux(pv[IL], pv[IL + 1])
-            ref_v[IL]     -= F
-            ref_v[IL + 1] += F
-        end
-        @test parent(dua) ≈ ref      # first component matches the scalar field u
-        @test parent(dub) ≈ ref_v    # second component matches the scalar field v
+        # Threaded tiles: same interior update as the single block, no allocation
+        # in the kernel on the serial thread backend.
+        wt = MultiHaloArray(ThreadedHaloArray, Float64, (1,), 1; dims=(nx,), fields=(:a, :b),
+                            boundary_condition=:repeating, thread_backend=SerialBackend())
+        fill_from_global_indices!(I -> (interior_view(w.a)[I[1]], interior_view(w.b)[I[1]]), wt)
+        synchronize_halo!(wt)
+        dwt = similar(wt); fill!(dwt, 0.0)
+        flux_divergence!(dwt, wt, 1.0)
+        @test gather_haloarray(dwt.a) ≈ interior_view(dw.a)
+        @test gather_haloarray(dwt.b) ≈ interior_view(dw.b)
+        @test @allocated(flux_divergence!(dwt, wt, 1.0)) == 0
+        @test !isdefined(HaloArrays, :accumulate_flux_divergence!)
     end
 
     @testset "owned cell ranges" begin

@@ -10,7 +10,7 @@
 #   N = n W,   Mⁱ = w W² vⁱ,   E = w W² − p,   v² = vₓ²+v_y²+v_z².
 #
 # Recovery is a 2×2 Newton in (T, μ) using |M|² = Mₓ²+M_y²+M_z²; then vⁱ = Mⁱ/X.
-# The update is three `accumulate_flux_divergence!` sweeps with Mignone–Bodo
+# The update is three explicit face sweeps (`sitevector` / `siteview`) with Mignone–Bodo
 # directional wave speeds. A centred over-density/over-pressure sphere drives a
 # spherical blast; both charge and energy are conserved. (Newton recovery is
 # heavier than the μ=0 closed form, hence the smaller default grid.)
@@ -108,24 +108,21 @@ end
            0.5 * smax * (UR - UL)
 end
 
-@inline conserved_cell(d, I) = SVector(d.N[I], d.Mx[I], d.My[I], d.Mz[I], d.E[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.N[I]  += scale * U[1]
-    d.Mx[I] += scale * U[2]
-    d.My[I] += scale * U[3]
-    d.Mz[I] += scale * U[4]
-    d.E[I]  += scale * U[5]
-    return d
-end
-
 function rel_rhs!(du, u, eos, dx, dy, dz)
     fill!(du, 0.0)
     synchronize_halo!(u)
     fr = FaceRanges(u)
-    for (dim, scale) in ((1, inv(dx)), (2, inv(dy)), (3, inv(dz)))
-        accumulate_flux_divergence!(field_storages(du), field_storages(u), fr, dim, scale,
-            (UL, UR) -> rusanov_flux(eos, UL, UR, dim), conserved_cell, add_conserved!)
+    tile_foreach(u) do t
+        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+        for (dim, scale) in ((1, inv(dx)), (2, inv(dy)), (3, inv(dz)))
+            e = unit_vector(fr, dim)
+            @inbounds for IL in interior_faces(fr, dim)
+                IR = IL + e
+                F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR), dim)
+                siteview(d, IL) .-= F
+                siteview(d, IR) .+= F
+            end
+        end
     end
     return du
 end
@@ -142,7 +139,7 @@ function cfl_dt(u, eos, dx, dy, dz, cfl)
     d = field_storages(u)
     amax = 0.0
     for I in CartesianIndices(interior_range(u.E))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         amax = max(amax, max_wave_speed(eos, U, 1) / dx +
                          max_wave_speed(eos, U, 2) / dy +
                          max_wave_speed(eos, U, 3) / dz)
@@ -154,7 +151,7 @@ function diagnostics(u, eos, dV)
     d = field_storages(u)
     charge = 0.0; energy = 0.0; vmax = 0.0
     for I in CartesianIndices(interior_range(u.E))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         _, _, vx, vy, vz = prim_from_cons(eos, U)
         charge += U[1] * dV
         energy += U[5] * dV
@@ -166,7 +163,7 @@ end
 function probe_n(u, eos, i, j, k)
     d = field_storages(u)
     h = halo_width(u.E)
-    T, μ, _, _, _ = prim_from_cons(eos, conserved_cell(d, CartesianIndex(i + h, j + h, k + h)))
+    T, μ, _, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i + h, j + h, k + h)))
     return charge_density(eos, T, μ)
 end
 

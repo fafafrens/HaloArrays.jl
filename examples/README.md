@@ -177,7 +177,8 @@ julia --project=. examples/finite_volume/relativistic_hydro_Tmu_3d.jl        # w
 ```
 
 The multi-D runs evolve a centred over-pressure disk/sphere into a circular/
-spherical blast with one `accumulate_flux_divergence!` sweep per axis; energy
+spherical blast with one explicit face sweep per axis (`sitevector` reads both
+sides of a face, `siteview` scatters the flux); energy
 (and, for the charge version, the charge) is conserved to ~machine precision and
 the result is symmetric across axes.
 

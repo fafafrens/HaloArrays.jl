@@ -42,8 +42,8 @@ common API isn't buried among the advanced kernel and threading internals.
 
 ## Finite-volume kernels
 
-- [`FaceRanges`](@ref) + [`accumulate_flux_divergence!`](@ref) — the
-  conservative face-flux update in one call
+- [`FaceRanges`](@ref) + [`interior_faces`](@ref) — the faces of the
+  conservative face-flux update, one loop per direction
 - [`CellRanges`](@ref) — owned-cell iteration for source terms and updates
 - [`siteview`](@ref) — a lazy, writable array of all fields at a local storage
   index, shaped like the fields (a 2×2 matrix for `(2, 2, nx, ny, nz)` fields);

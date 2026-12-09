@@ -18,8 +18,6 @@ ideal_hydro_boundary_conditions(boundary_condition) = (;
     energy=boundary_condition,
 )
 
-conserved_cell(data, I) = SVector(data.rho[I], data.mx[I], data.my[I], data.energy[I])
-
 function primitive(U, gamma)
     rho = max(U[1], eps(eltype(U)))
     vx = U[2] / rho
@@ -53,22 +51,14 @@ function rusanov_flux(UL, UR, dim, gamma)
            0.5 * speed * (UR - UL)
 end
 
-function add_conserved!(data, I, scale, U)
-    data.rho[I] += scale * U[1]
-    data.mx[I] += scale * U[2]
-    data.my[I] += scale * U[3]
-    data.energy[I] += scale * U[4]
-    return data
-end
-
 function apply_hydro_fluxes!(du_data, u_data, ranges::FaceRanges, dim, scale, gamma)
     offset = unit_vector(ranges, dim)
 
     @inbounds for IL in interior_faces(ranges, dim)
         IR = IL + offset
-        flux = rusanov_flux(conserved_cell(u_data, IL), conserved_cell(u_data, IR), dim, gamma)
-        add_conserved!(du_data, IL, -scale, flux)
-        add_conserved!(du_data, IR, scale, flux)
+        F = scale * rusanov_flux(sitevector(u_data, IL), sitevector(u_data, IR), dim, gamma)
+        siteview(du_data, IL) .-= F
+        siteview(du_data, IR) .+= F
     end
 
     return du_data

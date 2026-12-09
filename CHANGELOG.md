@@ -6,6 +6,45 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** `accumulate_flux_divergence!` is removed, with its `read` /
+  `scatter!` hooks and its `do`-block form. The conservative flux update is an
+  explicit face loop over `sitevector` / `siteview`, which needs no hand-written
+  per-field accessors and is the same on every backend.
+
+  Before:
+
+  ```julia
+  conserved_cell(d, I) = SVector(d.Mx[I], d.My[I], d.E[I])
+  add_conserved!(d, I, s, U) = (d.Mx[I] += s * U[1]; d.My[I] += s * U[2]; d.E[I] += s * U[3]; d)
+
+  accumulate_flux_divergence!(field_storages(du), field_storages(u), FaceRanges(u), dim, inv(dx),
+      flux, conserved_cell, add_conserved!)
+  ```
+
+  After:
+
+  ```julia
+  fr = FaceRanges(u)
+  tile_foreach(u) do t
+      s, d = tile_parent(u, t), tile_parent(du, t)      # the tile, looked up once
+      e, scale = unit_vector(fr, dim), inv(dx)
+      @inbounds for IL in interior_faces(fr, dim)
+          IR = IL + e
+          F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
+          siteview(d, IL) .-= F
+          siteview(d, IR) .+= F
+      end
+  end
+  ```
+
+  A single-field update `accumulate_flux_divergence!(parent(du), parent(u), fr,
+  dim, inv(dx), flux)` is the same loop; there `sitevector(s, IL)` is an
+  `SVector{1}`, or index the arrays directly, `d[IL] -= F; d[IR] += F`. The
+  relativistic hydro examples, the ideal hydro example (`examples/hydro/`) and
+  the two benchmarks (`bench_relhydro_mu0_2d.jl`, `bench_cylindrical_threaded.jl`)
+  use the loop and no longer define `conserved_cell` / `add_conserved!`.
+
 ### Added
 - `sitevector` and `siteview` accept the storage of one tile, as
   `tile_parent(state, t)` returns it: a padded array, or a tuple or `NamedTuple`

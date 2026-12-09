@@ -110,29 +110,27 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ─── Field access (conserved fields N, M, E) ──────────────────────────────────
-
-@inline conserved_cell(d, I) = SVector(d.N[I], d.M[I], d.E[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.N[I] += scale * U[1]
-    d.M[I] += scale * U[2]
-    d.E[I] += scale * U[3]
-    return d
-end
-
 # ─── ODE right-hand side ──────────────────────────────────────────────────────
 #
-# du = ∂ₜU = −∂ₓF.  accumulate_flux_divergence! builds exactly that (it already
-# carries the minus sign of the conservative scatter), so this is a drop-in
-# ODEProblem RHS.  params = (eos, dx); t is unused (autonomous system).
+# du = ∂ₜU = −∂ₓF.  The face loop builds exactly that (the scatter, `-=` on the
+# lower cell and `+=` on the upper one, carries the minus sign), so this is a
+# drop-in ODEProblem RHS.  params = (eos, dx); t is unused (autonomous system).
 
 function rhs!(du, u, params, t)
     eos, dx = params
     fill!(du, 0.0)
     synchronize_halo!(u)              # :repeating fills the outflow ghosts
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), FaceRanges(u), 1, inv(dx),
-        (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)
+    fr = FaceRanges(u)
+    tile_foreach(u) do tile
+        s, d = tile_parent(u, tile), tile_parent(du, tile)   # the tile, looked up once
+        e, scale = unit_vector(fr, 1), inv(dx)
+        @inbounds for IL in interior_faces(fr, 1)
+            IR = IL + e
+            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+            siteview(d, IL) .-= F
+            siteview(d, IR) .+= F
+        end
+    end
     return nothing
 end
 
@@ -142,7 +140,7 @@ function diagnostics(u, eos, dx)
     d = field_storages(u)
     charge = 0.0; energy = 0.0; vmax = 0.0
     for I in CartesianIndices(interior_range(u.N))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         _, _, v = prim_from_cons(eos, U)
         charge += U[1] * dx
         energy += U[3] * dx
@@ -193,7 +191,7 @@ function run_Tmu_diffeq(; A=1.0, nx=400, cfl=0.4, t_end=0.4)
     d = field_storages(u)
     h = halo_width(u.N)
     i_probe = h + round(Int, 0.75 * nx)
-    T_p, μ_p, _ = prim_from_cons(eos, conserved_cell(d, CartesianIndex(i_probe)))
+    T_p, μ_p, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
     n_probe = charge_density(eos, T_p, μ_p)
     @printf("  n at x≈0.75 = %.4f  (initial right = 0.125, shock raises it)\n", n_probe)
     println(n_probe > 0.125 && vmax > 0.0 ?

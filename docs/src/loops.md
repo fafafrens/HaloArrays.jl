@@ -115,9 +115,9 @@ end
 
 At the two boundary faces one of the two writes lands on a ghost cell of `du`.
 That cell is allocated, nobody reads it, and the next `synchronize_halo!(du)`
-overwrites it, so the loop has no branch. [`accumulate_flux_divergence!`](@ref)
-is exactly this loop in one call, with `read` and `scatter!` hooks for
-multi-field states and a `do`-block form for the flux.
+overwrites it, so the loop has no branch. For a multi-field state the same
+loop reads and scatters every field at once through [`sitevector`](@ref) and
+[`siteview`](@ref), see [Several fields at one cell](@ref).
 
 ### Face colours
 
@@ -156,15 +156,23 @@ for I in interior_cells(cr)
 end
 ```
 
-The same two calls are the `read` and `scatter!` hooks of
-[`accumulate_flux_divergence!`](@ref) for a multi-field flux, where the
-numerical flux takes and returns an `SVector`:
+The same two calls make the conservative flux update of a multi-field state,
+where the numerical flux takes and returns an `SVector`. Resolve the tile once
+with [`tile_parent`](@ref) and index its storage, so the loop is the same on
+every backend and as fast as per-field reads and stores written by hand:
 
 ```julia
 fr = FaceRanges(state)
-accumulate_flux_divergence!(hll_flux, field_storages(dstate), field_storages(state), fr, dim, inv_dx;
-    read     = (_, I) -> sitevector(state, I),
-    scatter! = (_, I, s, F) -> (siteview(dstate, I) .+= s .* F))
+tile_foreach(state) do t
+    s, d = tile_parent(state, t), tile_parent(dstate, t)       # the tile, looked up once
+    e, scale = unit_vector(fr, dim), inv(dx)
+    @inbounds for IL in interior_faces(fr, dim)
+        IR = IL + e
+        F  = scale * hll_flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
+end
 ```
 
 On a `ThreadedHaloArray` collection the accessors need the tile. In a tile
@@ -275,7 +283,7 @@ and the check returns `true`.
 |:------|:-------|
 | out-of-place stencil, source term, any read-neighbours-write-elsewhere | `interior_cells(cr)`, or `CellWindow` on a GPU |
 | in-place nearest-neighbour update (Gauss–Seidel, SOR, Metropolis) | `interior_cells(cr, color)`, or `CellCheckerboard`; `synchronize_halo!` between the colours |
-| conservative flux update | `interior_faces(fr, d)` or `accumulate_flux_divergence!`; `FaceWindow` on a GPU |
+| conservative flux update | `interior_faces(fr, d)`, with `sitevector` / `siteview` for several fields; `FaceWindow` on a GPU |
 | the same with a parallel scatter and no atomics | `interior_faces(fr, d, color)`, or `FaceCheckerboard` |
 | all fields of a collection at one cell | `sitevector` to read, `siteview` to write, at the loop's storage index |
 | nearest-neighbour stencil on a GPU | `LinearCellWindow` with `cell_strides` |
