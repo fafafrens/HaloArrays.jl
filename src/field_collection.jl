@@ -387,8 +387,7 @@ gives a suitable one for a flat collection.
 
 ```julia
 cache = similar(field_storages(u))
-field_storages!(cache, u)          # no allocation
-accumulate_flux_divergence!(field_storages!(cache2, du), cache, ranges, 1, inv(dx), flux, read, scatter!)
+field_storages!(cache, u)          # no allocation: `cache[k]` is the padded array of field k
 ```
 """
 function field_storages!(dest, c::FieldCollection)

@@ -107,30 +107,15 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ─── Field access (works on a tile's NamedTuple of arrays) ────────────────────
-
-@inline conserved_cell(d, I) = SVector(d.N[I], d.M[I], d.E[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.N[I] += scale * U[1]
-    d.M[I] += scale * U[2]
-    d.E[I] += scale * U[3]
-    return d
-end
-
 # ─── Per-tile geometric source (SETS du on one tile's owned cells) ────────────
 #
 # `r_of(I)` maps a storage-frame owned index in this tile to its physical radius.
 
 @inline function set_geometric_source_tile!(du_data, u_data, eos, cells, r_of)
     @inbounds for I in cells
-        U = conserved_cell(u_data, I)
+        U = sitevector(u_data, I)
         _, _, v = prim_from_cons(eos, U)
-        r = r_of(I)
-        S = SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
-        du_data.N[I] = S[1]
-        du_data.M[I] = S[2]
-        du_data.E[I] = S[3]
+        siteview(du_data, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r_of(I))
     end
     return du_data
 end
@@ -139,20 +124,24 @@ end
 
 function rel_rhs!(du, u, eos, r_min, dr)
     synchronize_halo!(u)                       # inter-tile copies + axis/outflow BC
-    ranges = FaceRanges(u)
-    cells  = interior_cells(CellRanges(u))    # per-tile owned cells (same each tile)
-    h      = halo_width(u.N)
+    fr    = FaceRanges(u)
+    cells = interior_cells(CellRanges(u))     # per-tile owned cells (same each tile)
+    h     = halo_width(u.N)
 
-    tile_foreach(thread_backend(u.N), tile_id -> begin
-        du_data = tile_parent(du, tile_id)     # NamedTuple of this tile's arrays
-        u_data  = tile_parent(u, tile_id)
+    tile_foreach(u) do t                       # on the state's thread backend
+        s, d = tile_parent(u, t), tile_parent(du, t)   # NamedTuples of this tile's arrays
         # global index of this tile's first owned cell − 1, via the uniform API
-        offset  = interior_to_global_index(u.N, tile_id, (1,))[1] - 1
-        set_geometric_source_tile!(du_data, u_data, eos, cells,
+        offset = interior_to_global_index(u.N, t, (1,))[1] - 1
+        set_geometric_source_tile!(d, s, eos, cells,
             I -> r_min + (offset + (I[1] - h) - 0.5) * dr)        # du = S(U, r)
-        accumulate_flux_divergence!(du_data, u_data, ranges, 1, inv(dr),
-            (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)  # += -∂_r F
-    end, 1:tile_count(u); scheduler=:static)
+        e, scale = unit_vector(fr, 1), inv(dr)
+        @inbounds for IL in interior_faces(fr, 1)       # du += -∂_r F
+            IR = IL + e
+            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+            siteview(d, IL) .-= F
+            siteview(d, IR) .+= F
+        end
+    end
 
     return du
 end
@@ -175,7 +164,7 @@ function diagnostics(u, eos, r_min, dr)
         d = tile_parent(u, tile_id)
         offset = interior_to_global_index(u.N, tile_id, (1,))[1] - 1
         @inbounds for I in cells
-            U = conserved_cell(d, I)
+            U = sitevector(d, I)
             _, _, v = prim_from_cons(eos, U)
             r = r_min + (offset + (I[1] - h) - 0.5) * dr
             charge += U[1] * r * dr

@@ -523,18 +523,29 @@ the summary.
 
 [`FaceRanges`](@ref)`(u)` gives the index ranges for finite-volume face updates,
 in parent-storage indices (for kernels working on `parent(u)`/`parent(du)`). The
-high-level [`accumulate_flux_divergence!`](@ref) does the whole flux-divergence
-update for one direction:
+flux-divergence update for one direction is a loop over
+[`interior_faces`](@ref)`(ranges, dim)`, every face touching the interior along
+`dim`: pair each lower cell `IL` with `IL + unit_vector(ranges, dim)`, read the
+state on both sides with [`sitevector`](@ref) and scatter the flux onto both
+cells with [`siteview`](@ref) (the two boundary faces also write a ghost cell,
+which is in-bounds and harmless):
 
 ```julia
 fr = FaceRanges(u)
-accumulate_flux_divergence!(parent(du), parent(u), fr, dim, inv(dx), numerical_flux)
+tile_foreach(u) do t
+    s, d = tile_parent(u, t), tile_parent(du, t)       # the tile, looked up once
+    e, scale = unit_vector(fr, dim), inv(dx)
+    @inbounds for IL in interior_faces(fr, dim)
+        IR = IL + e
+        F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
+end
 ```
 
-Or write the loop explicitly with [`interior_faces`](@ref)`(ranges, dim)` — every
-face touching the interior along `dim` — pairing each lower cell `IL` with
-`IL + unit_vector(ranges, dim)` and scattering the flux onto both cells (the two
-boundary faces also write a ghost cell, which is in-bounds and harmless). For a
+`u` is a single array or a `MultiHaloArray`; `flux` takes and returns an
+`SVector` with one entry per field. For a
 race-free *parallel* scatter, loop one checkerboard color at a time with
 `interior_faces(ranges, dim, color)`.
 

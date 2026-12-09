@@ -196,7 +196,9 @@ function laplacian!(du, u, inv_h2)
 end
 ```
 
-Finite volume: `FaceRanges` + `accumulate_flux_divergence!`. GPU and coloured
+Finite volume: `FaceRanges` + `interior_faces`, reading and scattering all
+fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F` on
+`s, d = tile_parent(u, t), tile_parent(du, t)`. GPU and coloured
 sweeps: `CellWindow`, `CellCheckerboard`, `FaceWindow`, `FaceCheckerboard`,
 `LinearCellWindow` / `linear_cell_window` (see `docs/src/loops.md`).
 Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,

@@ -120,23 +120,13 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ─── Field access on the NamedTuple returned by field_storages(state) ─────────────────
-
-@inline conserved_cell(d, I) = SVector(d.D[I], d.S[I], d.tau[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.D[I]   += scale * U[1]
-    d.S[I]   += scale * U[2]
-    d.tau[I] += scale * U[3]
-    return d
-end
-
 # ─── RHS and SSP-RK2 time stepping ────────────────────────────────────────────
 #
-# The whole left/internal/right conservative face update is one library call:
-# `accumulate_flux_divergence!` evaluates `rusanov_flux` per face and scatters
-# it onto the owned cells, reading/writing the (D,S,τ) state via `conserved_cell`
-# and `add_conserved!`.
+# The conservative update is one face loop: `interior_faces` gives every face
+# touching the interior (the two boundary faces included), `sitevector` reads
+# the (D,S,τ) state on both sides as an `SVector`, and `siteview` scatters the
+# Rusanov flux with opposite signs onto the two cells. The tile storage is
+# looked up once with `tile_parent`, so the same loop serves every backend.
 #
 # `apply_bc!` is the caller's boundary strategy.  For a per-field BC
 # (e.g. :repeating) `synchronize_halo!` already fills the ghosts, so pass a
@@ -147,8 +137,17 @@ function rel_rhs!(du, u, eos, apply_bc!, dx)
     fill!(du, 0.0)
     synchronize_halo!(u)
     apply_bc!(u)
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), FaceRanges(u), 1, inv(dx),
-        (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)
+    fr = FaceRanges(u)
+    tile_foreach(u) do t
+        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+        e, scale = unit_vector(fr, 1), inv(dx)
+        @inbounds for IL in interior_faces(fr, 1)
+            IR = IL + e
+            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+            siteview(d, IL) .-= F
+            siteview(d, IR) .+= F
+        end
+    end
     return du
 end
 
@@ -166,7 +165,7 @@ function cfl_dt(u, eos, dx, cfl)
     d = field_storages(u)
     amax = 0.0
     for I in CartesianIndices(interior_range(u.D))
-        amax = max(amax, max_wave_speed(eos, conserved_cell(d, I)))
+        amax = max(amax, max_wave_speed(eos, sitevector(d, I)))
     end
     return cfl * dx / max(amax, 1.0e-14)
 end
@@ -175,7 +174,7 @@ function diagnostics(u, eos, dx)
     d = field_storages(u)
     mass = 0.0; energy = 0.0; vmax = 0.0
     for I in CartesianIndices(interior_range(u.D))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         _, v, _ = prim_from_cons(eos, U)
         mass   += U[1] * dx
         energy += (U[3] + U[1]) * dx
@@ -229,7 +228,7 @@ function run_relativistic_sod(make_state, apply_bc!;
     d = field_storages(u)
     h = halo_width(u.D)
     i_probe = h + round(Int, 0.75 * nx)
-    ρ_probe, _, _ = prim_from_cons(eos, conserved_cell(d, CartesianIndex(i_probe)))
+    ρ_probe, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
     @printf("  ρ at x≈0.75 = %.4f  (initial right = 0.125, shock raises it)\n", ρ_probe)
     println(ρ_probe > 0.125 && vmax > 0.0 ?
         "  ✓ shock formed: right side compressed and flow is moving" :

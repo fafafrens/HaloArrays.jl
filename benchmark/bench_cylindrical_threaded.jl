@@ -68,41 +68,28 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-@inline conserved_cell(d, I) = SVector(d.N[I], d.M[I], d.E[I])
-@inline function add_conserved!(d, I, scale, U)
-    d.N[I] += scale * U[1]; d.M[I] += scale * U[2]; d.E[I] += scale * U[3]; return d
-end
-@inline function set_source_tile!(du_data, u_data, eos, cells, r_of)
-    @inbounds for I in cells
-        U = conserved_cell(u_data, I); _, _, v = prim_from_cons(eos, U); r = r_of(I)
-        S = SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
-        du_data.N[I] = S[1]; du_data.M[I] = S[2]; du_data.E[I] = S[3]
+# ── RHS: geometric source, then the Rusanov flux divergence. One function for
+# the serial and the threaded state (a LocalHaloArray has one tile); the tile
+# storage is looked up once and read/written through sitevector / siteview.
+function rel_rhs!(du, u, eos, r_min, dr)
+    synchronize_halo!(u)
+    fr = FaceRanges(u); cells = interior_cells(CellRanges(u)); h = halo_width(u.N)
+    tile_foreach(u) do t
+        s, d = tile_parent(u, t), tile_parent(du, t)
+        offset = interior_to_global_index(u.N, t, (1,))[1] - 1
+        @inbounds for I in cells                                  # du = S(U, r)
+            U = sitevector(s, I); _, _, v = prim_from_cons(eos, U)
+            r = r_min + (offset + (I[1] - h) - 0.5) * dr
+            siteview(d, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
+        end
+        e, scale = unit_vector(fr, 1), inv(dr)
+        @inbounds for IL in interior_faces(fr, 1)                 # du += -∂_r F
+            IR = IL + e
+            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+            siteview(d, IL) .-= F
+            siteview(d, IR) .+= F
+        end
     end
-    return du_data
-end
-
-# ── serial RHS / step ──
-function rel_rhs_serial!(du, u, eos, r_min, dr)
-    synchronize_halo!(u)
-    h = halo_width(u.N)
-    set_source_tile!(field_storages(du), field_storages(u), eos, interior_cells(CellRanges(u)),
-        I -> r_min + (I[1] - h - 0.5) * dr)
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), FaceRanges(u), 1, inv(dr),
-        (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)
-    return du
-end
-
-# ── threaded RHS / step ──
-function rel_rhs_threaded!(du, u, eos, r_min, dr)
-    synchronize_halo!(u)
-    ranges = FaceRanges(u); cells = interior_cells(CellRanges(u)); h = halo_width(u.N)
-    tile_foreach(thread_backend(u.N), tile_id -> begin
-        du_data = tile_parent(du, tile_id); u_data = tile_parent(u, tile_id)
-        offset = interior_to_global_index(u.N, tile_id, (1,))[1] - 1
-        set_source_tile!(du_data, u_data, eos, cells, I -> r_min + (offset + (I[1] - h) - 0.5) * dr)
-        accumulate_flux_divergence!(du_data, u_data, ranges, 1, inv(dr),
-            (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)
-    end, 1:tile_count(u); scheduler=:static)
     return du
 end
 
@@ -145,7 +132,7 @@ function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, 
         interior_view(us.N)[i] = U[1]; interior_view(us.M)[i] = U[2]; interior_view(us.E)[i] = U[3]
     end
     synchronize_halo!(us)
-    serial_ms = 1e3 * time_steps(rel_rhs_serial!, us, similar(us), similar(us), eos, r_min, dr, dt, nsteps)
+    serial_ms = 1e3 * time_steps(rel_rhs!, us, similar(us), similar(us), eos, r_min, dr, dt, nsteps)
 
     # threaded state (nt tiles)
     ut = MultiHaloArray(ThreadedHaloArray, Float64, (nx ÷ nt,), 1; dims=(nt,), boundary_conditions=(
@@ -160,7 +147,7 @@ function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, 
         end
     end
     synchronize_halo!(ut)
-    threaded_ms = 1e3 * time_steps(rel_rhs_threaded!, ut, similar(ut), similar(ut), eos, r_min, dr, dt, nsteps)
+    threaded_ms = 1e3 * time_steps(rel_rhs!, ut, similar(ut), similar(ut), eos, r_min, dr, dt, nsteps)
 
     @printf("threads=%-2d  nx=%-6d  serial=%7.3f ms/step  threaded=%7.3f ms/step  speedup=%.2fx\n",
         nt, nx, serial_ms, threaded_ms, serial_ms / threaded_ms)

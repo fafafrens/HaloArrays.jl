@@ -20,7 +20,7 @@
 #   3X² − 4E X + |M|² = 0  ⇒  X = (2E + √(4E²−3|M|²))/3,  p = X−E,  vⁱ = Mⁱ/X.
 #
 # Fluxes are direction-aware (T^ij = Mⁱ vʲ + p δ^ij, energy flux T^0j = Mʲ), and
-# the per-cell update is two `accumulate_flux_divergence!` sweeps (x then y).
+# the per-cell update is two explicit face sweeps (x then y).
 # The signal speed uses the directional relativistic eigenvalues
 # (Mignone & Bodo 2005), which reduce to (vₙ ± c_s)/(1 ± vₙ c_s) when the
 # transverse velocity vanishes.
@@ -98,20 +98,10 @@ end
            0.5 * smax * (UR - UL)
 end
 
-# ─── Field access (conserved fields Mx, My, E) ────────────────────────────────
-
-@inline conserved_cell(d, I) = SVector(d.Mx[I], d.My[I], d.E[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.Mx[I] += scale * U[1]
-    d.My[I] += scale * U[2]
-    d.E[I]  += scale * U[3]
-    return d
-end
-
 # ─── RHS (x then y sweep) and SSP-RK2 ─────────────────────────────────────────
 #
-# Two conservative `accumulate_flux_divergence!` sweeps (x then y). The internal
+# Two conservative face sweeps (x then y): `sitevector` reads both sides of a
+# face, `siteview` scatters the flux onto the two cells. The internal
 # faces are direction-aware (transverse-full), so a uniform state gives zero
 # update everywhere, including the edges.
 
@@ -119,10 +109,18 @@ function rel_rhs!(du, u, eos, dx, dy)
     fill!(du, 0.0)
     synchronize_halo!(u)                  # :repeating fills the outflow ghosts
     fr = FaceRanges(u)
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), fr, 1, inv(dx),
-        (UL, UR) -> rusanov_flux(eos, UL, UR, 1), conserved_cell, add_conserved!)
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), fr, 2, inv(dy),
-        (UL, UR) -> rusanov_flux(eos, UL, UR, 2), conserved_cell, add_conserved!)
+    tile_foreach(u) do t
+        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+        for (dim, scale) in ((1, inv(dx)), (2, inv(dy)))
+            e = unit_vector(fr, dim)
+            @inbounds for IL in interior_faces(fr, dim)
+                IR = IL + e
+                F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR), dim)
+                siteview(d, IL) .-= F
+                siteview(d, IR) .+= F
+            end
+        end
+    end
     return du
 end
 
@@ -140,7 +138,7 @@ function cfl_dt(u, eos, dx, dy, cfl)
     d = field_storages(u)
     amax = 0.0
     for I in CartesianIndices(interior_range(u.E))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         amax = max(amax, max_wave_speed(eos, U, 1) / dx + max_wave_speed(eos, U, 2) / dy)
     end
     return cfl / max(amax, 1.0e-14)
@@ -150,7 +148,7 @@ function diagnostics(u, eos, dx, dy)
     d = field_storages(u)
     energy = 0.0; vmax = 0.0; tmax = 0.0
     for I in CartesianIndices(interior_range(u.E))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         T, vx, vy = prim_from_cons(eos, U)
         energy += U[3] * dx * dy           # ∫ T^00 dV
         vmax    = max(vmax, sqrt(vx^2 + vy^2))
@@ -163,7 +161,7 @@ end
 function probe_T(u, eos, i, j)
     d = field_storages(u)
     h = halo_width(u.E)
-    T, _, _ = prim_from_cons(eos, conserved_cell(d, CartesianIndex(i + h, j + h)))
+    T, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i + h, j + h)))
     return T
 end
 

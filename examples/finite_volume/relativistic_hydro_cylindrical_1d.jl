@@ -125,22 +125,10 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ─── Field access ─────────────────────────────────────────────────────────────
-
-@inline conserved_cell(d, I) = SVector(d.N[I], d.M[I], d.E[I])
-
-@inline function add_conserved!(d, I, scale, U)
-    d.N[I] += scale * U[1]
-    d.M[I] += scale * U[2]
-    d.E[I] += scale * U[3]
-    return d
-end
-
 # ─── Geometric source (coupled + positional, cell loop) ───────────────────────
 #
 # du[I] = S(U_I, r_I)  with  S = −(α/r)(Nv, Mv, M).  This SETS du — it is the
-# first contribution to the RHS, so it replaces the fill!(du,0) + accumulate
-# pair; the flux divergence is then added on top.  Iterates owned cells via
+# first contribution to the RHS, so no fill!(du, 0) is needed; the flux divergence is then added on top.  Iterates owned cells via
 # interior_cells(CellRanges(u)) — the cell analogue of the face loop.  Because
 # it reads ONLY owned cells (never ghosts), it can run while the halo exchange
 # is still in flight (see rel_rhs!).
@@ -150,13 +138,10 @@ function add_geometric_source!(du, u, eos, r_min, dr)
     u_data  = field_storages(u)
     h = halo_width(u.N)
     @inbounds for I in interior_cells(CellRanges(u))
-        U = conserved_cell(u_data, I)
+        U = sitevector(u_data, I)
         _, _, v = prim_from_cons(eos, U)
         r = r_min + (I[1] - h - 0.5) * dr
-        S = SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
-        du_data.N[I] = S[1]
-        du_data.M[I] = S[2]
-        du_data.E[I] = S[3]
+        siteview(du_data, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
     end
     return du
 end
@@ -173,8 +158,17 @@ function rel_rhs!(du, u, eos, r_min, dr)
     add_geometric_source!(du, u, eos, r_min, dr)     # du = S(U, r)  — overlaps comm
     finish_halo_exchange!(u)                         # wait for exchange
     boundary_condition!(u)                           # axis / outflow physical edges
-    accumulate_flux_divergence!(field_storages(du), field_storages(u), FaceRanges(u), 1, inv(dr),
-        (UL, UR) -> rusanov_flux(eos, UL, UR), conserved_cell, add_conserved!)  # du += -∂_r F
+    fr = FaceRanges(u)
+    tile_foreach(u) do t                             # du += -∂_r F
+        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+        e, scale = unit_vector(fr, 1), inv(dr)
+        @inbounds for IL in interior_faces(fr, 1)
+            IR = IL + e
+            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+            siteview(d, IL) .-= F
+            siteview(d, IR) .+= F
+        end
+    end
     return du
 end
 
@@ -193,7 +187,7 @@ function diagnostics(u, eos, r_min, dr)
     h = halo_width(u.N)
     charge = 0.0; energy = 0.0; vmax = 0.0
     @inbounds for I in interior_cells(CellRanges(u))
-        U = conserved_cell(d, I)
+        U = sitevector(d, I)
         _, _, v = prim_from_cons(eos, U)
         r = r_min + (I[1] - h - 0.5) * dr
         charge += U[1] * r * dr        # ∫ N r dr
