@@ -71,6 +71,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the hand-written `accumulate_flux_divergence!` hooks; serial 163 / 154 /
   160 ms. The tile storage of an `Array`-backed `ArrayOfHaloArray` (an array of
   arrays, a runtime field count) is refused with an `ArgumentError`.
+- On tile storage, `sitevector` and `siteview` also accept a linear storage
+  index (`cell_linear_index` of a `LinearCellWindow`), with neighbours at
+  `i ± cell_strides(w)[d]`: one offset per cell for all fields. In a Metal
+  kernel for an O(4) checkerboard Metropolis sweep in 3-D this matches
+  hand-written per-field access; the `CartesianIndex` form, where every field
+  converts its own index, was 1.4 to 1.5 times slower.
 
 ### Fixed
 - `examples/heat/RUNNING_ON_LEONARDO.md`: the run commands now export

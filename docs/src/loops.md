@@ -272,6 +272,15 @@ end
 update!(backend)(parent(u), w, m2; ndrange=w.size)
 ```
 
+With several fields, [`sitevector`](@ref) and [`siteview`](@ref) take the same
+linear index on the storage of the tile (`ϕ = tile_parent(state, 1)`, a tuple
+or `NamedTuple` of padded arrays): `sitevector(ϕ, i)` reads every field at the
+cell, `sitevector(ϕ, i + s[d])` at a neighbour, and `siteview(ϕ, i) .= q`
+writes. One offset serves all fields. With a `CartesianIndex` each field
+converts its own index: an O(4) checkerboard Metropolis sweep in 3-D on Metal
+(four fields, six neighbours) ran 1.4 to 1.5 times slower that way, and the
+linear form matched hand-written per-field access.
+
 Note the two in-bounds guards differ: [`is_cell_index_inbounds`](@ref) takes
 the reconstructed storage cell, [`is_cell_linear_index_inbounds`](@ref) takes
 the launch index, before any conversion. A full linear window needs no guard

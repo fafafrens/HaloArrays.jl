@@ -225,6 +225,19 @@ tile_foreach(u) do t
     end
 end
 ```
+
+On tile storage `I` may also be a linear storage index, as
+[`cell_linear_index`](@ref) returns it, for both `sitevector` and `siteview`:
+one offset per cell serves every field, and a neighbour is at `i ± stride`
+([`cell_strides`](@ref)). This is the form for a GPU kernel over a
+[`LinearCellWindow`](@ref); with a `CartesianIndex` each field computes its
+own offset.
+
+```julia
+i, s = cell_linear_index(w, J), cell_strides(w)
+σ = sum(map(sμ -> sitevector(ϕ, i + sμ) + sitevector(ϕ, i - sμ), s))
+siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
+```
 """
 Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex,
         tile::Union{Nothing,Integer}=nothing) =
@@ -298,9 +311,14 @@ _leaf_mightalias(f::DenseArray, a) = Base.mightalias(f, a)
 _leaf_mightalias(s::_TileFields, a) = any(f -> _leaf_mightalias(f, a), Tuple(s))
 _storage_mightalias(s::_TileSite, ::Nothing, a) = _leaf_mightalias(s.storage, a)
 
-@inline siteview(storage::_TileStorage, I::CartesianIndex) =
+# `I` is a storage cell or a linear storage index (`cell_linear_index`): the
+# linear form computes one offset per site instead of one per field, which is
+# what a GPU kernel over a `LinearCellWindow` wants.
+const _SiteIndex = Union{CartesianIndex,Integer}
+
+@inline siteview(storage::_TileStorage, I::_SiteIndex) =
     SiteView{_leaf_eltype(storage),1,_TileSite{typeof(storage)},typeof(I),Nothing}(
         _TileSite(storage), I, nothing)
 
-Base.@propagate_inbounds sitevector(storage::_TileStorage, I::CartesianIndex) =
+Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
     SVector(_site_values(storage, I))
