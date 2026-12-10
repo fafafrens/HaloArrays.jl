@@ -12,7 +12,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every tile and MPI rank, so a position-dependent coefficient or the counter of
   a counter-based random number generator no longer depends on the
   decomposition. `cell_coordinates(w, J)` gives the storage coordinates of the
-  cell for a `LinearCellWindow`.
+  cell for a `LinearCellWindow`. The `index_type` of a `LinearCellWindow` must
+  therefore hold the global index of the block's last cell as well as
+  `length(data)` (an `ArgumentError` otherwise); unsigned types keep working.
 - `CellRanges` and the three cell windows store `global_offset`, the global
   index minus the storage coordinate. The positional constructors of
   `CellWindow` and `CellCheckerboard` still work and give a zero offset; code

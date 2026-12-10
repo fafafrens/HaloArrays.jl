@@ -212,7 +212,7 @@ struct LinearCellWindow{N,C,T<:Integer}
     first_coords::NTuple{N,T}  # storage coordinates of `first` (checkerboard parity)
     extent::T                  # interior extent along C (checkerboard bound check)
     color::T                   # storage parity of the requested color (global color, parity offset applied)
-    global_offset::NTuple{N,T} # global index minus storage coordinate, per dimension
+    global_offset::NTuple{N,T} # global index minus storage coordinate, per dimension, modulo T
 end
 
 @inline function _column_major_strides(::Type{T}, sz::NTuple{N,Int}) where {T,N}
@@ -231,6 +231,23 @@ function _check_linear_index_type(::Type{T}, data::AbstractArray) where {T}
     return nothing
 end
 
+# The index type must also hold the global index of every cell of the region
+# (`global_cell_index`): the last one is the largest.
+@inline _interior_extent(region::CellWindow) = region.size
+@inline _interior_extent(region::CellCheckerboard) = region.full_size
+function _check_global_index_type(::Type{T}, region) where {T}
+    last_global = Tuple(region.first) .+ _interior_extent(region) .- 1 .+ region.global_offset
+    all(<=(typemax(T)), last_global) || throw(ArgumentError(
+        "the global cell index $(last_global) of this block does not fit index_type=$T; pass index_type=Int"))
+    return nothing
+end
+
+# The offset is negative on the first block (minus the halo width), which an
+# unsigned index type cannot hold: store it modulo `T`. `global_cell_index` adds
+# it with the same wrapping arithmetic, so the sum is the true global index,
+# which `_check_global_index_type` guarantees to fit.
+@inline _wrapped_offset(::Type{T}, offset::NTuple{N,Int}) where {T,N} = map(o -> o % T, offset)
+
 """
     linear_cell_window(ranges, data; index_type=Int32)
     linear_cell_window(ranges, data, color; compressed_dim=1, index_type=Int32)
@@ -246,7 +263,8 @@ array, or [`tile_parent`](@ref) of a tile), for all cells or for one checkerboar
 one-tile shorthand for `linear_cell_window(CellRanges(u), tile_parent(u, 1), ...)`
 (a `LocalHaloArray`, an MPI `HaloArray`, or a `ThreadedHaloArray` with one
 tile); with more tiles build one window per tile. `index_type` must hold
-`length(data)`.
+`length(data)` and the global index of the block's last cell (an
+`ArgumentError` otherwise); it may be unsigned.
 
 ```julia
 w = linear_cell_window(u, color)              # host, once per color
@@ -267,12 +285,13 @@ function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N};
                             index_type::Type{T}=Int32) where {N,T<:Integer}
     _check_linear_index_type(T, data)
     region = interior_cell_window(ranges)
+    _check_global_index_type(T, region)
     return LinearCellWindow{N,0,T}(T(LinearIndices(size(data))[region.first]),
                                    _column_major_strides(T, size(data)),
                                    region.size,
                                    map(T, Tuple(region.first)),
                                    zero(T), zero(T),
-                                   map(T, region.global_offset))
+                                   _wrapped_offset(T, region.global_offset))
 end
 
 function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N}, color::Integer;
@@ -304,6 +323,7 @@ end
 
 function _linear_cell_window(region::CellCheckerboard{N,C}, data::AbstractArray{<:Any,N},
                              ::Type{T}) where {N,C,T}
+    _check_global_index_type(T, region)
     storage_color = (region.color - region.parity) & 1
     return LinearCellWindow{N,C,T}(T(LinearIndices(size(data))[region.first]),
                                    _column_major_strides(T, size(data)),
@@ -311,7 +331,7 @@ function _linear_cell_window(region::CellCheckerboard{N,C}, data::AbstractArray{
                                    map(T, Tuple(region.first)),
                                    T(region.full_size[C]),
                                    T(storage_color),
-                                   map(T, region.global_offset))
+                                   _wrapped_offset(T, region.global_offset))
 end
 
 """

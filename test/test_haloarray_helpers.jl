@@ -798,6 +798,33 @@ end
         m = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
         wm = linear_cell_window(CellRanges(m), tile_parent(m, 1).a)
         @test global_cell_index(wm, (2, 3)) == (2, 3)
+        # unsigned index types: the offset of the first block is negative (minus the
+        # halo width) and is stored modulo the index type; the global index is exact
+        u8 = LocalHaloArray(Float64, (6, 5), 2; boundary_condition=:periodic)
+        ref = linear_cell_window(u8; index_type=Int)
+        for T in (UInt8, UInt16, UInt32, UInt64, Int8, Int16)
+            wT = linear_cell_window(u8; index_type=T)
+            wTc = linear_cell_window(u8, 1; index_type=T)
+            refc = linear_cell_window(u8, 1; index_type=Int)
+            for J in CartesianIndices(ref.size)
+                g = @inferred global_cell_index(wT, Tuple(J))
+                @test g isa NTuple{2,T}
+                @test g == global_cell_index(ref, J) == Tuple(J)
+                @test cell_linear_index(wT, J) == cell_linear_index(ref, J)
+            end
+            for J in CartesianIndices(refc.size)
+                is_cell_linear_index_inbounds(refc, J) || continue
+                @test global_cell_index(wTc, J) == global_cell_index(refc, J)
+            end
+        end
+        # the index type must hold the global index of the block, not only its storage:
+        # 40 tiles of 4 cells, the last tile's cells are 157:160 in the domain
+        long = ThreadedHaloArray(Float64, (4,), 1; dims=(40,), boundary_condition=:periodic)
+        @test global_cell_index(linear_cell_window(CellRanges(long, 1), tile_parent(long, 1); index_type=Int8), (4,)) == (4,)
+        @test global_cell_index(linear_cell_window(CellRanges(long, 31), tile_parent(long, 31); index_type=Int8), (4,)) == (124,)
+        @test_throws ArgumentError linear_cell_window(CellRanges(long, 40), tile_parent(long, 40); index_type=Int8)
+        @test_throws ArgumentError linear_cell_window(CellRanges(long, 40), tile_parent(long, 40), 0; index_type=Int8)
+        @test global_cell_index(linear_cell_window(CellRanges(long, 40), tile_parent(long, 40); index_type=UInt8), (4,)) == (160,)
         # a window built from bare index ranges has no offset: storage coordinates
         bare = CellWindow(CartesianIndices((2:5, 2:4)))
         @test global_cell_index(bare, (1, 1)) == (2, 2)
