@@ -120,6 +120,8 @@ export interior_view,
     cell_linear_index,
     is_cell_linear_index_inbounds,
     cell_strides,
+    cell_coordinates,
+    global_cell_index,
     unit_vector,
     interior_to_global_index,
     fill_from_global_indices!

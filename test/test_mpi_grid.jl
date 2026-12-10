@@ -51,3 +51,34 @@ using HaloArrays
         end
     end
 end
+
+# The global index a kernel sees must be the same however the domain is split:
+# every rank maps each of its launch indices to the global cell that
+# interior_to_global_index gives, with the global checkerboard colour.
+@testset "MPI global_cell_index" begin
+    comm = MPI.COMM_WORLD
+    nr   = MPI.Comm_size(comm)
+    owned = (3, 4)                        # odd extent: ranks differ in parity offset
+    topo = CartesianTopology(comm, (nr, 1); periodic=(true, true))
+    u = HaloArray(Float64, owned, 2, topo; boundary_condition=:periodic)
+    h = halo_width(u)
+    cr = CellRanges(u)
+    for color in 0:1
+        cb = interior_cell_window(cr, color)
+        w  = linear_cell_window(u, color)
+        for J in CartesianIndices(w.size)
+            is_cell_linear_index_inbounds(w, J) || continue
+            I = cell_index(cb, J)
+            g = interior_to_global_index(u, Tuple(I) .- h)
+            @test global_cell_index(cb, Tuple(J)) == g
+            @test global_cell_index(w, Tuple(J)) == g
+            @test cell_coordinates(w, Tuple(J)) == Tuple(I)
+            @test mod(sum(g), 2) == color
+        end
+    end
+    full = interior_cell_window(cr)
+    mine = [global_cell_index(full, Tuple(J)) for J in CartesianIndices(full.size)]
+    everyone = MPI.Allreduce(length(mine), +, comm)
+    @test everyone == prod(size(u))
+    @test all(g -> all(1 .<= g .<= size(u)), mine)
+end

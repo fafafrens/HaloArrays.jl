@@ -281,6 +281,33 @@ converts its own index: an O(4) checkerboard Metropolis sweep in 3-D on Metal
 (four fields, six neighbours) ran 1.4 to 1.5 times slower that way, and the
 linear form matched hand-written per-field access.
 
+### Global position in a kernel
+
+Every cell window carries the block's offset between storage and global
+coordinates, so [`global_cell_index`](@ref)`(region, J)` is the position of the
+work item's cell in the whole domain, the value `interior_to_global_index`
+gives on the host. It is the same on one block, on every tile and on every MPI
+rank. Use it for whatever must not depend on the decomposition: a coefficient
+that varies in space, or the counter of a counter-based random number
+generator, so that a Monte Carlo run gives the same fields on 1 or 4 ranks.
+
+```julia
+g    = global_cell_index(w, J)                    # in the kernel; (gx, gy, gz)
+site = UInt64(g[1] - 1) + GX * (UInt64(g[2] - 1) + GY * UInt64(g[3] - 1))   # GX, GY: size(u), passed in
+```
+
+For a `LinearCellWindow`, [`cell_coordinates`](@ref)`(w, J)` gives the storage
+coordinates of the cell (the counterpart of `cell_index`); neither needs a
+division.
+
+Closures in a kernel body, such as the `map(sμ -> ..., s)` above, should be
+marked `@inline` once they capture several arrays: `map(@inline(sμ ->
+sitevector(ϕ, i + sμ) + sitevector(ϕ, i - sμ)), s)`. Left to the compiler, such
+a closure can stay a real function call that passes its captures through stack
+memory. An O(4) Metropolis sweep on an A100 ran 7 times slower that way (0.45
+against 0.06 ns per site), with no error or warning; `@device_code_llvm` shows
+the calls and the `alloca`s.
+
 Note the two in-bounds guards differ: [`is_cell_index_inbounds`](@ref) takes
 the reconstructed storage cell, [`is_cell_linear_index_inbounds`](@ref) takes
 the launch index, before any conversion. A full linear window needs no guard
