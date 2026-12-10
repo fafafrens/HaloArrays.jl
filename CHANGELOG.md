@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.1] — 2026-12-10
+
 ### Added
 - `global_cell_index(region, J)`: the global index of a kernel work item's cell,
   for `CellWindow`, `CellCheckerboard` and `LinearCellWindow`. It is the same on
