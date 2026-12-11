@@ -139,9 +139,9 @@ end
         hand   = min_ns_per_read(read_hand!, c)
         static = min_ns_per_read(read_static!, c)
         @test static <= 3 * hand + 2.0           # +2 ns absolute slack at the ns scale
-        # And well under the cost of materialising a Vector from the view.
-        @test static < min_ns_per_read(read_vector!, c)
-        @info "sitevector timing" hand_ns = hand sitevector_ns = static
+        # `collect(siteview(...))` is reported for contrast only: with one load per
+        # leaf the compiler can now elide the Vector, so it is no longer slower.
+        @info "sitevector timing" hand_ns = hand sitevector_ns = static collect_ns = min_ns_per_read(read_vector!, c)
     end
 
     @testset "on tile storage: tile_parent(state, t)" begin

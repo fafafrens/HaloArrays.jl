@@ -33,21 +33,15 @@ _check_field_count(x, n) = nothing
 @inline _field_broadcast(bc_flat::Broadcasted, i) =
     _map_operands(x -> _field_leaf(x, i), bc_flat, MultiHaloArrayStyle)
 
-# `g(field, broadcast_for_that_field)` for every field. For a field tuple the
-# calls are written out one per field, each with its position as a literal, so
-# every field and its operands are picked statically: fields of different types
-# (boundary conditions are type parameters) stay inferred, and the walk is
-# allocation-free for any number of fields. (A `first`/`Base.tail` recursion
-# is not: from four fields on the compiler stops inlining it and heap-allocates
-# the shortened tuples, quadratically in the field count.) A field array is
-# homogeneous and keeps the plain loop.
-@generated function _each_field_broadcast(g::G, out::Tuple{Vararg{Any,N}}, bc_flat::Broadcasted) where {G,N}
-    calls = (:(g(out[$i], _field_broadcast(bc_flat, Val($i)))) for i in 1:N)
-    return quote
-        $(Expr(:meta, :inline))
-        $(calls...)
-        return nothing
-    end
+# `g(field, broadcast_for_that_field)` for every field. A field tuple pairs each
+# field with its position as a type (`Val(1)`, `Val(2)`, ...), so every field
+# and its operands are picked statically: fields of different types (boundary
+# conditions are type parameters) stay inferred, and the walk is allocation-free
+# for any number of fields. A field array is homogeneous and keeps the plain loop.
+@inline _field_positions(::Tuple{Vararg{Any,N}}) where {N} = ntuple(Val, Val(N))
+@inline function _each_field_broadcast(g::G, out::Tuple, bc_flat::Broadcasted) where {G}
+    _static_map((field, position) -> (g(field, _field_broadcast(bc_flat, position)); nothing), out, _field_positions(out))
+    return nothing
 end
 @inline function _each_field_broadcast(g::G, out::AbstractArray, bc_flat::Broadcasted) where {G}
     for i in eachindex(out)

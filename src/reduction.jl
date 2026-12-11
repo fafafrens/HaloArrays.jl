@@ -270,9 +270,9 @@ end
 # Field-wise short-circuit all/any for any collection kind (named or indexed):
 # reduce over fields, each field reducing over its own interior.
 Base.all(f::F, c::FieldCollection) where {F} =
-    _static_all(field -> all(f, field), _fields(c))
+    _static_mapreduce(field -> all(f, field), &, _fields(c))
 Base.any(f::F, c::FieldCollection) where {F} =
-    _static_any(field -> any(f, field), _fields(c))
+    _static_mapreduce(field -> any(f, field), |, _fields(c))
 
 for func in (:mapreduce, :mapfoldl, :mapfoldr)
     @eval function Base.$func(
