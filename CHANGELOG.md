@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Broadcast on a `MultiHaloArray` of four or more fields allocated, growing
+  quadratically with the field count: `@. u1 = u + dt * du` took 96 B for 4
+  fields, 992 B for 11 and 2352 B for 16 on single-block fields, and 640 B /
+  7.4 kB / 18.7 kB on threaded fields, per call and independent of the grid
+  size. The field walk is now written out per field and allocates nothing for
+  any number of fields.
+
 ## [0.17.1] — 2026-12-10
 
 ### Added
