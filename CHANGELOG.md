@@ -23,6 +23,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2-D face scatter of 4 fields at 1024², 8 tiles, 2.52 ms against 2.54 ms, and
   11.1 ms for the three-argument accessors.
 
+## [0.17.2] — 2026-12-11
+
 ### Fixed
 - Broadcast on a `MultiHaloArray` of four or more fields allocated, growing
   quadratically with the field count: `@. u1 = u + dt * du` took 96 B for 4
