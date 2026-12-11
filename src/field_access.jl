@@ -336,29 +336,23 @@ Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
 # store per component, each with its position as a literal, so the walk is
 # resolved at compile time. Shape checks and alias handling are Base's
 # (`preprocess`); a site with a run-time field count keeps Base's loop.
-Base.@assume_effects :foldable _static_leaf_count(::Type{<:AbstractSingleHaloArray}) = 1
-Base.@assume_effects :foldable _static_leaf_count(::Type{<:DenseArray}) = 1
-Base.@assume_effects :foldable _static_leaf_count(::Type{<:FieldCollection{T,D,S,C}}) where
-        {T,D,S,C<:_TileFields} = _static_leaf_count(C)
-Base.@assume_effects :foldable _static_leaf_count(::Type{C}) where {C<:_TileFields} =
-    _sum_leaf_counts(map(_static_leaf_count, fieldtypes(C)))
-Base.@assume_effects :foldable _static_leaf_count(::Type{_TileSite{S}}) where {S} = _static_leaf_count(S)
+#
+# The count is read from the state's type while the method is generated, not
+# by the optimiser: a GPU compiler does not fold such a computation, and the
+# kernel would fail to compile.
+_static_leaf_count(::Type{<:AbstractSingleHaloArray}) = 1
+_static_leaf_count(::Type{<:DenseArray}) = 1
+_static_leaf_count(::Type{<:FieldCollection{T,D,S,C}}) where {T,D,S,C<:_TileFields} = _static_leaf_count(C)
+_static_leaf_count(::Type{C}) where {C<:_TileFields} = _sum_leaf_counts(map(_static_leaf_count, fieldtypes(C)))
+_static_leaf_count(::Type{_TileSite{S}}) where {S} = _static_leaf_count(S)
 _static_leaf_count(::Type) = nothing            # an Array-backed field container: run-time count
 _sum_leaf_counts(counts::Tuple{Vararg{Int}}) = sum(counts; init = 0)
 _sum_leaf_counts(::Tuple) = nothing             # a run-time count somewhere below
 
-@inline _site_length(q::SiteView) = _static_length(_static_leaf_count(typeof(q.state)))
-@inline _static_length(n::Int) = Val(n)
-@inline _static_length(::Nothing) = nothing
-
-@inline Base.copyto!(q::SiteView{T,1}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T} =
-    _site_copyto!(_site_length(q), q, bc)
-
-_site_copyto!(::Nothing, q::SiteView, bc::Base.Broadcast.Broadcasted{Nothing}) =
-    invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc)
-
-@generated function _site_copyto!(::Val{N}, q::SiteView, bc::Base.Broadcast.Broadcasted{Nothing}) where {N}
-    stores = (:(q[$k] = src[$k]) for k in 1:N)
+@generated function Base.copyto!(q::SiteView{T,1,S}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,S}
+    n = _static_leaf_count(S)
+    n === nothing && return :(invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc))
+    stores = (:(q[$k] = src[$k]) for k in 1:n)
     return quote
         $(Expr(:meta, :inline))
         axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))

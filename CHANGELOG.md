@@ -22,7 +22,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collections, single arrays, tile storage): 115 (173) and 6.5 (12) ns per
   cell, the same as per-field stores written by hand. A collection whose
   fields are held in an `Array`, and matrix-shaped sites, keep the generic
-  loop. On a threaded collection, take `tile_parent(u, t)` once per tile as
+  loop. Checked in a Metal kernel for 1 to 16 fields. On a threaded collection, take `tile_parent(u, t)` once per tile as
   before: the tile lookup is a separate cost.
 
 ## [0.17.1] — 2026-12-10
