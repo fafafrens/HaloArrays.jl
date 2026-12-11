@@ -178,7 +178,7 @@ end
 On a `ThreadedHaloArray` collection the accessors need the tile. In a tile
 loop, resolve it once with [`tile_parent`](@ref) and index its storage; both
 accessors take what `tile_parent(state, t)` returns (a padded array, or a tuple
-or `NamedTuple` of them, nested like the collection):
+or `NamedTuple` of them):
 
 ```julia
 tile_foreach(state) do t
@@ -197,9 +197,23 @@ relativistic flux loop ran 2.7 times slower that way. Keep the three-argument
 forms for setup, diagnostics and read-only loops.
 
 `sitevector` needs a compile-time field count, so it serves a `MultiHaloArray`
-(nested or not) and a single array; an `ArrayOfHaloArray` backed by an `Array`
+of single arrays and a single array; an `ArrayOfHaloArray` backed by an `Array`
 has a runtime field count and uses `SVector{N}(siteview(state, I))` with `N`
 written out.
+
+Both accessors take one level of fields. With a nested state, such as
+`u = MultiHaloArray((; c, w))` where `c` and `w` are collections, peel the
+sub-collections together with the tile and work on each:
+
+```julia
+tile_foreach(u) do t
+    s, d = tile_parent(u, t), tile_parent(du, t)
+    @inbounds for I in interior_cells(CellRanges(u, t))
+        siteview(d.c, I) .= rhs_c(sitevector(s.c, I), sitevector(s.w, I))
+        siteview(d.w, I) .= rhs_w(sitevector(s.c, I), sitevector(s.w, I))
+    end
+end
+```
 
 ## Kernel windows
 

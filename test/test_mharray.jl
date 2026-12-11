@@ -256,15 +256,17 @@ end
     @test axes(nested_fields) == (Base.OneTo(2), Base.OneTo(2), Base.OneTo(3), Base.OneTo(2))
     @test halo_width(nested_fields) == 1
     @test nested_fields[:q] === q && nested_fields.p === p
-    # full indexing: outer, inner, spatial — and the same through siteview
+    # full indexing: outer, inner, spatial
     @test nested_fields[1, 2, 3, 1] == q[2][3, 1] == 231
     @test nested_fields[2, 1, 1, 2] == u[1, 2]
     nested_fields[2, 2, 1, 1] = 7.5
     @test p[2][1, 1] == 7.5
-    sv = siteview(nested_fields, CartesianIndex(2, 2))   # storage index of cell (1, 1)
-    @test size(sv) == (2, 2)
-    @test sv == [nested_fields[i, j, 1, 1] for i in 1:2, j in 1:2]
-    sv[1, 1] = 42.0
+    # site access takes one level: the sub-collection first
+    @test_throws ArgumentError siteview(nested_fields, CartesianIndex(2, 2))
+    sv = siteview(nested_fields.q, CartesianIndex(2, 2))   # storage index of cell (1, 1)
+    @test size(sv) == (2,)
+    @test sv == [nested_fields[1, j, 1, 1] for j in 1:2]
+    sv[1] = 42.0
     @test q[1][1, 1] == 42.0
     # fill_from_global_indices!: one value per leaf, column-major field order
     fill_from_global_indices!(I -> (1.0, 2.0, 3.0, 4.0), nested_fields)
@@ -304,7 +306,8 @@ end
     ga = gather_haloarray(aa)
     @test size(ga) == (2, 2, 3, 2)
     @test ga[1, 2, 3, 1] == q[2][3, 1] && ga[2, 1, 1, 2] == p[1][1, 2]
-    @test size(siteview(aa, CartesianIndex(2, 2))) == (2, 2)
+    @test_throws ArgumentError siteview(aa, CartesianIndex(2, 2))    # one level: siteview(aa[1], I)
+    @test size(siteview(aa[1], CartesianIndex(2, 2))) == (2,)
     @test size(HaloArrays.getdata(sum(aa; dims=3))) == (2, 2, 2)      # spatial axis, not the inner field axis
     # similar with explicit dims: container axes first, then the field's own dims
     @test size(similar(nested_fields, Float32, (2, 2, 3, 2))) == (2, 2, 3, 2)
@@ -320,12 +323,12 @@ end
     @test field_storages!(cache, nested_fields) === cache
     @test cache[1] === parent(q[1]) && cache[2] === parent(p[1]) && cache[4] === parent(p[2])
     @test_throws DimensionMismatch field_storages!(Vector{Matrix{Float64}}(undef, 2), nested_fields)
-    # alias checks descend to the leaves: self-aliased site operations are detected
-    sq = siteview(nested_fields, CartesianIndex(2, 2))
+    # alias checks reach the field arrays: self-aliased site operations are detected
+    sq = siteview(nested_fields.q, CartesianIndex(2, 2))
     @test Base.mightalias(sq, parent(q[1])) && !Base.mightalias(sq, zeros(2))
-    @test Base.mightalias(sq, siteview(nested_fields, CartesianIndex(3, 2)))
+    @test Base.mightalias(sq, siteview(nested_fields.q, CartesianIndex(3, 2)))
     sq .= sq .+ 1                               # broadcast with alias preprocessing
-    @test sq[1, 1] == q[1][1, 1]
+    @test sq[1] == q[1][1, 1]
     geo = cell_geometry(nested_fields, UniformAxis(0, 1), UniformAxis(0, 1))
     @test size(parent(geo)) == (4, 3, 2)
 
@@ -362,14 +365,16 @@ end
     c = MultiHaloArray((; z))
 
     # A nested container with no field axes still stacks. Short indexing must
-    # preserve that container, while full indexing and siteview reach its leaf.
+    # preserve that container, while full indexing reaches its leaf; site
+    # access takes the container itself.
     @test field_shape(c) == (1,) && size(c) == (1, 4)
     @test c[1] === z
     @test c[1, 3] == u[3] == 3.0
     c[1, 3] = 7.0
     @test u[3] == 7.0
-    q = siteview(c, CartesianIndex(4))
-    @test collect(q) == [7.0]
+    @test_throws ArgumentError siteview(c, CartesianIndex(4))
+    q = siteview(c.z, CartesianIndex(4))
+    @test collect(q) == fill(7.0)
     q[1] = 9.0
     @test u[3] == 9.0
 
@@ -422,13 +427,15 @@ end
         @test w[3][2, 2] == -1.0
 
         I = CartesianIndex(2, 2)                 # storage index of cell (1, 1)
-        q = siteview(r, I, tile)
-        @test size(q) == (11,)
-        @test collect(q) == [r[k, 1, 1 + (backend === :threaded ? 2 : 0)] for k in 1:11]
-        q[6] = 42.0
-        @test parent(w[1]) isa AbstractArray && w[1][1, 1 + (backend === :threaded ? 2 : 0)] == 42.0
-        sitesum(r, I, tile) = sum(siteview(r, I, tile))
-        @test _allocation_free(sitesum, r, I, tile)
+        # site access takes one level: the sub-collection first
+        @test_throws ArgumentError siteview(r, I, tile)
+        q = siteview(v, I, tile)
+        @test size(q) == (4,)
+        @test collect(q) == [r[k, 1, 1 + (backend === :threaded ? 2 : 0)] for k in 2:5]
+        q[4] = 42.0
+        @test v.d[1, 1 + (backend === :threaded ? 2 : 0)] == 42.0
+        sitesum(v, I, tile) = sum(siteview(v, I, tile))
+        @test _allocation_free(sitesum, v, I, tile)
 
         fill!(r, 2.0)
         @test sum(r) == 2 * length(r)
@@ -518,3 +525,59 @@ _bc_scale!(u) = (u .*= 2.0; nothing)
     @test @allocated(_bc_update!(v, u, w, 0.5)) == 0
     @test all(==(2.0), interior_view(v.e))
 end
+
+_ops33_axpy!(v, u) = (axpy!(0.5, u, v); nothing)
+_ops33_fill!(v) = (fill!(v, 1.0); nothing)
+_ops33_copy!(v, u) = (copyto!(v, u); nothing)
+_ops33_sync!(u) = (synchronize_halo!(u); nothing)
+# these return nothing: `@allocated` of a call returning a Float64 counts its box on Julia 1.10
+_ops33_scalars(u, v) = (dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf); nothing)
+_ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
+
+@testset "Collections of more than 32 fields" begin
+    # Base stops specialising tuple operations above 32 elements; every walk
+    # over the fields is written out per field instead.
+    states = (
+        k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                            fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+        k -> MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
+                            thread_backend=SerialBackend(),
+                            fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+    )
+    for mk in states, k in (32, 33, 40)
+        u, v, w = mk(k), mk(k), mk(k)
+        fill_from_global_indices!(I -> ntuple(f -> Float64(f + I[1] + 10I[2]), k), u)
+        ref = [Float64(f + i + 10j) for i in 1:6, j in 1:5, f in 1:k]
+        field(c, f) = gather_haloarray(getfield(c, :arrays)[f])
+        @test isconcretetype(Base.return_types(tile_parent, (typeof(u), Int))[1])
+        @test tile_parent(u, 1) isa NamedTuple && length(tile_parent(u, 1)) == k
+
+        _ops33_fill!(v); _ops33_copy!(w, u); _ops33_axpy!(v, u); _bc_update!(w, u, v, 2.0); _ops33_sync!(u)
+        _ops33_fill!(v)
+        @test all(field(v, f) == ones(6, 5) for f in 1:k)
+        _ops33_copy!(w, u)
+        @test all(field(w, f) == ref[:, :, f] for f in 1:k)
+        _ops33_axpy!(v, u)
+        @test all(field(v, f) == 1 .+ 0.5 .* ref[:, :, f] for f in 1:k)
+        _bc_update!(w, u, v, 2.0)
+        @test all(field(w, f) == ref[:, :, f] .+ 2 .* (1 .+ 0.5 .* ref[:, :, f]) for f in 1:k)
+        @test sum(u) ≈ sum(ref) && maximum(u) == maximum(ref) && norm(u) ≈ norm(ref)
+        @test norm(u, 1) ≈ sum(abs, ref) && norm(u, Inf) == maximum(abs, ref)
+        @test dot(u, w) ≈ sum(ref .* (ref .+ 2 .* (1 .+ 0.5 .* ref)))
+        @test all(>(0), u) && !any(<(0), u) && any(==(ref[1, 1, k]), u)
+        @test mapreduce(abs2, +, u) ≈ sum(abs2, ref)
+        c = copy(u)
+        @test all(field(c, f) == ref[:, :, f] for f in 1:k) && propertynames(c) == propertynames(u)
+
+        _ops33_scalars(u, v); _ops33_tile(u)
+        @test @allocated(_ops33_fill!(v)) == 0
+        @test @allocated(_ops33_copy!(w, u)) == 0
+        @test @allocated(_ops33_axpy!(v, u)) == 0
+        @test @allocated(_bc_update!(w, u, v, 2.0)) == 0
+        @test @allocated(_ops33_sync!(u)) == 0
+        @test @allocated(_ops33_scalars(u, v)) == 0
+        @test @allocated(_ops33_tile(u)) == 0
+    end
+    @test_throws DimensionMismatch dot(states[1](33), states[1](34))
+end
+

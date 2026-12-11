@@ -481,7 +481,7 @@ free!(::HaloArray) = throw(ArgumentError(
 _free_result_comm!(h::HaloArray) = (MPI.free(h.topology.cart_comm); nothing)
 _free_result_comm!(::AbstractSerialHaloArray) = nothing   # serial fields own no comm
 _free_result_comm!(c::AbstractHaloCollection) =
-    (foreach(_free_result_comm!, _fields(c)); nothing)
+    (_foreach_unrolled(_free_result_comm!, _fields(c)); nothing)
 
 # Compatibility name; the generic collection method above covers both
 # MultiHaloArray and ArrayOfHaloArray.

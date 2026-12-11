@@ -200,7 +200,7 @@ end
 # is the NamedTuple of raw storages, for ArrayOfHaloArray the field array itself
 # — a test-asserted contract.)
 
-@inline _fields(c::FieldCollection)      = values(getfield(c, :arrays))
+@inline _fields(c::FieldCollection)      = _field_tuple(getfield(c, :arrays))
 @inline _first_field(c::FieldCollection) = first(_fields(c))
 # Number of axes of the field container itself (1 for a NamedTuple).
 @inline _container_ndims(::NamedTuple) = 1
@@ -215,14 +215,14 @@ end
 # Number of leaf arrays of a field.
 @inline _leaf_count(::AbstractSingleHaloArray) = 1
 @inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
-@inline _map_fields(g, c::FieldCollection) = _rebuild_collection(map(g, getfield(c, :arrays)))
+@inline _map_fields(g::G, c::FieldCollection) where {G} = _rebuild_collection(_static_map(g, getfield(c, :arrays)))
 @inline _check_same_fields(dest::FieldCollection, src::FieldCollection) =
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
         throw(DimensionMismatch("collection copyto! requires matching field layout"))
 
 # One tile accessor for both flavors: the result keeps the container kind.
 @inline tile_parent(c::FieldCollection, tile_id::Integer) =
-    map(a -> tile_parent(a, tile_id), getfield(c, :arrays))
+    _static_map(a -> tile_parent(a, tile_id), getfield(c, :arrays))
 
 # ---- indexing: field axes first, then spatial axes --------------------------
 # The container's own axes come first (1 for named collections); the rest of

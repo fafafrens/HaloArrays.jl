@@ -92,7 +92,7 @@ vec(m) .= buf               # flat view for broadcasting with flat buffers
 
 When a kernel works with static arrays, `sitevector(u, I[, tile])` reads the
 same fields as an `SVector{N}`, with `N` known at compile time from the type of
-`u` (a `MultiHaloArray`, nested or not, or a single halo array), so the field
+`u` (a `MultiHaloArray` of single arrays, or a single halo array), so the field
 count is not repeated at every read:
 
 ```julia
@@ -105,9 +105,17 @@ siteview(u, I) .= 2 .* q    # write back through the view
 
 It compiles to one load per field, like `SVector{4}(siteview(u, I))` written by
 hand. An `ArrayOfHaloArray` backed by an `Array` has a runtime field count, so
-on its own or nested inside a `MultiHaloArray` it is not supported: the call
-throws an `ArgumentError`, and the explicit `SVector{N}(siteview(...))` form
-stays the one to use there.
+it is not supported: the call throws an `ArgumentError`, and the explicit
+`SVector{N}(siteview(...))` form stays the one to use there.
+
+Site access takes one level of fields. For a nested state, take the
+sub-collection first:
+
+```julia
+u = MultiHaloArray((; c, w))      # c and w are collections
+qc = sitevector(u.c, I)           # not sitevector(u, I), which is refused
+siteview(u.w, I) .= 0
+```
 
 Single halo arrays are also supported, yielding a one-component vector:
 

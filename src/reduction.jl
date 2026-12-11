@@ -110,7 +110,7 @@ _local_sum(f::F, u) where {F} =
     _mapreduce_tile(t -> _interior_acc(f, tile_parent(u, t), interior_range(u, t)), +, u)
 # A collection's local sum is the sum over its fields (recursively: a field
 # may itself be a collection), so `norm` on a state combines across ranks once.
-_local_sum(f::F, c::AbstractHaloCollection) where {F} = sum(field -> _local_sum(f, field), eachfield(c))
+_local_sum(f::F, c::AbstractHaloCollection) where {F} = _static_mapreduce(field -> _local_sum(f, field), +, eachfield(c))
 # `_interior_dot` indexes BOTH parents with x's range under @inbounds/@simd —
 # guard first (a mismatch would be an out-of-bounds read / silently partial dot,
 # where Base's `dot` throws). Covers `dot` on every backend (MPI included).
@@ -121,7 +121,7 @@ end
 # A collection's local product is the sum over fields; the tuple broadcast
 # rejects a field-count mismatch, as `dot` on collections does.
 _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
-    sum(_local_dot.(eachfield(x), eachfield(y)))
+    _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
 _local_any(f::F, u) where {F} = _mapreduce_tile(t -> any(f, interior_view(u, t)), |, u)
 _local_all(f::F, u) where {F} = _mapreduce_tile(t -> all(f, interior_view(u, t)), &, u)
 _local_equal(x, y) = _mapreduce_tile(t -> interior_view(x, t) == interior_view(y, t), &, x)
@@ -243,7 +243,8 @@ end
 function Base.mapreduce(f::F, op::OP, c::AbstractHaloCollection; kws...) where {F, OP}
     dims = _dims_kwarg(kws, 1)
     dims === nothing || return _mapreduce_dims(f, op, c, dims)
-    return mapreduce(field -> mapreduce(f, op, field), op, eachfield(c); kws...)
+    r = _static_mapreduce(field -> mapreduce(f, op, field), op, eachfield(c))
+    return haskey(kws, :init) ? op(kws[:init], r) : r
 end
 
 for func in (:mapfoldl, :mapfoldr)
@@ -269,9 +270,9 @@ end
 # Field-wise short-circuit all/any for any collection kind (named or indexed):
 # reduce over fields, each field reducing over its own interior.
 Base.all(f::F, c::FieldCollection) where {F} =
-    all(field -> all(f, field), _fields(c))
+    _static_mapreduce(field -> all(f, field), &, _fields(c))
 Base.any(f::F, c::FieldCollection) where {F} =
-    any(field -> any(f, field), _fields(c))
+    _static_mapreduce(field -> any(f, field), |, _fields(c))
 
 for func in (:mapreduce, :mapfoldl, :mapfoldr)
     @eval function Base.$func(
