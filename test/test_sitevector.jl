@@ -250,4 +250,95 @@ end
         @test @allocated(tile_kernel!(dxs, xs)) == 0
         @test @allocated(tile_kernel!(dl, c)) == 0
     end
+
+    @testset "static writes into a site: one store per field, any field count" begin
+        # A face scatter in the natural form, on the halo arrays themselves.
+        function scatter!(du, u, a)
+            fr = FaceRanges(u)
+            e = unit_vector(fr, 1)
+            @inbounds for IL in interior_faces(fr, 1)
+                IR = IL + e
+                F = a * (sitevector(u, IL) + sitevector(u, IR))
+                siteview(du, IL) .-= F
+                siteview(du, IR) .+= F
+            end
+            return nothing
+        end
+        function scatter_tile!(du, u, a)
+            fr = FaceRanges(u)
+            tile_foreach(u) do t
+                s, d = tile_parent(u, t), tile_parent(du, t)
+                e = unit_vector(fr, 1)
+                @inbounds for IL in interior_faces(fr, 1)
+                    IR = IL + e
+                    F = a * (sitevector(s, IL) + sitevector(s, IR))
+                    siteview(d, IL) .-= F
+                    siteview(d, IR) .+= F
+                end
+            end
+            return nothing
+        end
+        for k in (1, 4, 11, 16)
+            mk() = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                                  fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
+            x, dx, dt = mk(), mk(), mk()
+            fill_from_global_indices!(J -> ntuple(f -> Float64(f * J[1] + 10J[2]), k), x)
+            synchronize_halo!(x)
+            foreach(f -> fill!(parent(f), 0.0), eachfield(dx)); foreach(f -> fill!(parent(f), 0.0), eachfield(dt))
+            scatter!(dx, x, 0.5); scatter_tile!(dt, x, 0.5)
+            # reference: per-field loops on the padded arrays
+            fr = FaceRanges(x); e = unit_vector(fr, 1)
+            for (f, df) in zip(eachfield(x), eachfield(dx))
+                ref = zero(parent(f))
+                for IL in interior_faces(fr, 1)
+                    F = 0.5 * (parent(f)[IL] + parent(f)[IL + e])
+                    ref[IL] -= F; ref[IL + e] += F
+                end
+                @test parent(df) == ref
+            end
+            @test all(parent(a) == parent(b) for (a, b) in zip(eachfield(dx), eachfield(dt)))
+            @test @allocated(scatter!(dx, x, 0.5)) == 0
+            @test @allocated(scatter_tile!(dt, x, 0.5)) == 0
+        end
+
+        # Every assignment form, on the collection and on its tile storage.
+        m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                           fields=ntuple(i -> Symbol(:f, i), 11), boundary_condition=:periodic)
+        J = first(interior_cells(CellRanges(m)))
+        v = SVector{11}(1.0:11.0)
+        for q in (siteview(m, J), siteview(tile_parent(m, 1), J))
+            q .= v;            @test q == v
+            q .+= v;           @test q == 2 .* v
+            q .-= 0.5 .* v;    @test q == 1.5 .* v
+            q .*= 2;           @test q == 3 .* v
+            q .= collect(v);   @test q == v                    # an ordinary Vector
+            q .= 7.0;          @test all(==(7.0), q)            # a scalar
+            q .= q .+ v;       @test q == 7 .+ v
+            @test_throws DimensionMismatch q .= SVector(1.0, 2.0)
+            @test_throws DimensionMismatch q .+= ones(3)
+            @test_throws ArgumentError q .= view(q, 11:-1:1)    # aliasing still needs an explicit copy
+            q .= copy(view(q, 11:-1:1)); @test q == reverse(7 .+ v)
+        end
+        @test sitevector(m, J) == reverse(7 .+ v)
+
+        # Mixed element types convert per field; nested collections count their leaves.
+        f32 = LocalHaloArray(Float32, (6, 5), 1; boundary_condition=:periodic)
+        mixed = MultiHaloArray((; a = copy(c.E), b = f32, n = MultiHaloArray((; x = copy(c.E), y = copy(c.E)))))
+        qm = siteview(mixed, I)
+        qm .= SVector(1.5, 2.5, 3.5, 4.5)
+        @test parent(f32)[I] === 2.5f0
+        @test sitevector(mixed, I) === SVector(1.5, 2.5, 3.5, 4.5)
+        qm .-= SVector(1.0, 1.0, 1.0, 1.0)
+        @test sitevector(mixed, I) === SVector(0.5, 1.5, 2.5, 3.5)
+
+        # An Array-backed collection has a run-time field count: Base's loop, same results.
+        arr = ArrayOfHaloArray(LocalHaloArray, Float64, (4,), (6, 5), 1; boundary_condition=:periodic)
+        qa = siteview(arr, I)
+        qa .= SVector(1.0, 2.0, 3.0, 4.0); qa .+= SVector(1.0, 1.0, 1.0, 1.0)
+        @test qa == [2.0, 3.0, 4.0, 5.0]
+        mat = ArrayOfHaloArray(LocalHaloArray, Float64, (2, 2), (6, 5), 1; boundary_condition=:periodic)
+        qmat = siteview(mat, I)
+        qmat .= [1.0 3.0; 2.0 4.0]; qmat .*= 2
+        @test qmat == [2.0 6.0; 4.0 8.0]
+    end
 end

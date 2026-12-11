@@ -6,6 +6,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Broadcast on a `MultiHaloArray` of four or more fields allocated, growing
+  quadratically with the field count: `@. u1 = u + dt * du` took 96 B for 4
+  fields, 992 B for 11 and 2352 B for 16 on single-block fields, and 640 B /
+  7.4 kB / 18.7 kB on threaded fields, per call and independent of the grid
+  size. The field walk is now written out per field and allocates nothing for
+  any number of fields.
+- A broadcast assignment into a site, `siteview(du, I) .-= F`, was slow on a
+  collection: each component write searched the field tuple at run time, about
+  n² comparisons per site for n fields. A face scatter on the halo arrays
+  themselves cost 233 ns per cell with 11 fields in 2-D (476 in 3-D) and 25
+  (42) with 4 fields. The assignment is now written out as one store per
+  field whenever the field count is part of the type (tuple-backed
+  collections, single arrays, tile storage): 115 (173) and 6.5 (12) ns per
+  cell, the same as per-field stores written by hand. A collection whose
+  fields are held in an `Array`, and matrix-shaped sites, keep the generic
+  loop. Checked in a Metal kernel for 1 to 16 fields. On a threaded collection, take `tile_parent(u, t)` once per tile as
+  before: the tile lookup is a separate cost.
+
 ## [0.17.1] — 2026-12-10
 
 ### Added

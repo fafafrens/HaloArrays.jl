@@ -479,3 +479,42 @@ end
     @test_throws DimensionMismatch rotate!(copy(m2), m3, 0.6, 0.8)
     @test_throws DimensionMismatch reflect!(copy(m2), m3, 0.6, 0.8)
 end
+
+# Measured through functions, so `@allocated` sees the compiled broadcast only.
+_bc_update!(v, u, w, a) = (@. v = u + a * w; nothing)
+_bc_copy!(v, u) = (@. v = u; nothing)
+_bc_scale!(u) = (u .*= 2.0; nothing)
+
+@testset "Broadcast on a collection of many fields does not allocate" begin
+    # The field walk is written out per field; a first/tail recursion allocated
+    # from four fields on, quadratically in the field count (992 B for 11 fields).
+    states = (
+        k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                            fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+        k -> MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
+                            thread_backend=SerialBackend(),
+                            fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+    )
+    for mk in states, k in (1, 3, 4, 11, 16)
+        u, v, w = mk(k), mk(k), mk(k)
+        fill_from_global_indices!(I -> ntuple(f -> Float64(f + I[1] + 10I[2]), k), u)
+        fill!(w, 1.0)
+        _bc_update!(v, u, w, 0.5); _bc_copy!(v, u); _bc_scale!(v)
+        @test @allocated(_bc_update!(v, u, w, 0.5)) == 0
+        @test @allocated(_bc_copy!(v, u)) == 0
+        @test @allocated(_bc_scale!(v)) == 0
+        # and every field gets its own operands
+        _bc_update!(v, u, w, 0.5)
+        @test all(gather_haloarray(getfield(v, :arrays)[f]) == gather_haloarray(getfield(u, :arrays)[f]) .+ 0.5
+                  for f in 1:k)
+    end
+    # fields of different types (boundary conditions are type parameters)
+    a = LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:periodic)
+    b = LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:repeating)
+    mixed() = MultiHaloArray((; a=copy(a), b=copy(b), c=copy(a), d=copy(b), e=copy(a)))
+    u, v, w = mixed(), mixed(), mixed()
+    fill!(u, 1.0); fill!(w, 2.0)
+    _bc_update!(v, u, w, 0.5)
+    @test @allocated(_bc_update!(v, u, w, 0.5)) == 0
+    @test all(==(2.0), interior_view(v.e))
+end
