@@ -6,6 +6,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- `sitevector` and `siteview` broke down on states of more than 32 fields:
+  Base stops specialising tuple operations above 32 elements, and the
+  accessors walked the field tuple. At 33 fields a site read took 1 µs and
+  1.1 kB, a site write 41 µs and 38 kB, per cell (on tile storage the write
+  already at 32 fields). Every site operation is now generated from the list
+  of leaf arrays of the state's type, one line per field: at 33 fields a read
+  takes 5 ns and a write 9 ns, with no allocation, and 88 fields 43 and 140 ns.
+  The same code serves single arrays, collections (nested, stacked or with a
+  leaf axis), tile storage and GPU kernels (checked on Metal at 33 fields);
+  speed at small field counts is unchanged. A component read or write with a
+  run-time index (`q[k]`) no longer walks the tuple either.
+
 ## [0.17.2] — 2026-12-11
 
 ### Fixed

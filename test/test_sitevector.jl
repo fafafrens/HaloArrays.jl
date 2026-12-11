@@ -341,4 +341,71 @@ end
         qmat .= [1.0 3.0; 2.0 4.0]; qmat .*= 2
         @test qmat == [2.0 6.0; 4.0 8.0]
     end
+
+    @testset "more than 32 fields: no cliff" begin
+        # Base stops specialising tuple operations above 32 elements. A walk
+        # over the field tuple then allocated per cell and ran thousands of
+        # times slower (33 fields: 41 µs and 38 kB per site write).
+        rd(s, cr) = (a = 0.0; @inbounds for J in interior_cells(cr); a += sum(sitevector(s, J)); end; a)
+        wr!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .= v; end; nothing)
+        acc!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .-= v; end; nothing)
+        idx!(d, cr, v) = (@inbounds for J in interior_cells(cr); q = siteview(d, J); for k in eachindex(q); q[k] += v[k]; end; end; nothing)
+        for k in (32, 33, 40)
+            m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                               fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
+            cr = CellRanges(m); v = SVector{k}(ntuple(Float64, k)); J = first(interior_cells(cr))
+            for target in (m, tile_parent(m, 1))
+                wr!(target, cr, v)
+                @test sitevector(target, J) === v
+                @test rd(target, cr) == 30 * sum(v)
+                acc!(target, cr, v)
+                @test all(iszero, sitevector(target, J))
+                idx!(target, cr, v)                                # run-time component index
+                @test sitevector(target, J) === v
+                @test collect(siteview(target, J)) == collect(v)
+                @test @allocated(rd(target, cr)) == 0
+                @test @allocated(wr!(target, cr, v)) == 0
+                @test @allocated(acc!(target, cr, v)) == 0
+                @test @allocated(idx!(target, cr, v)) == 0
+            end
+            @test all(parent(getfield(m, :arrays)[f])[J] == f for f in 1:k)   # component k is field k
+            @test_throws BoundsError siteview(m, J)[k + 1]
+            @test_throws BoundsError siteview(tile_parent(m, 1), J)[0] = 1.0
+        end
+        # threaded fields, with the tile argument and on tile storage
+        t = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
+                           fields=ntuple(i -> Symbol(:f, i), 33), boundary_condition=:periodic)
+        v = SVector{33}(ntuple(Float64, 33))
+        for tile in 1:2
+            J = first(interior_cells(CellRanges(t, tile)))
+            siteview(t, J, tile) .= tile .* v
+            @test sitevector(tile_parent(t, tile), J) === tile .* v
+            @test sitevector(t, J, tile) === tile .* v
+        end
+    end
+
+    @testset "site order of nested collections" begin
+        # stacked (equal shapes): leaf 1 of every field, then leaf 2; with a
+        # leaf axis (different shapes): one field after the other.
+        a() = LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:periodic)
+        pair() = MultiHaloArray((; x=a(), y=a()))
+        stacked = MultiHaloArray((; p=pair(), q=pair(), r=pair()))
+        ragged = MultiHaloArray((; p=a(), q=pair(), r=MultiHaloArray((; x=a(), y=a(), z=a()))))
+        J = first(interior_cells(CellRanges(stacked)))
+        for (c, order) in ((stacked, (c -> c.p.x, c -> c.q.x, c -> c.r.x, c -> c.p.y, c -> c.q.y, c -> c.r.y)),
+                           (ragged, (c -> c.p, c -> c.q.x, c -> c.q.y, c -> c.r.x, c -> c.r.y, c -> c.r.z)))
+            q = siteview(c, J)
+            for k in 1:6
+                q[k] = 10.0k
+                @test parent(order[k](c))[J] == 10.0k
+                @test q[k] == 10.0k
+            end
+            @test sitevector(c, J) === SVector(10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+            @test Base.mightalias(q, parent(order[4](c))) && !Base.mightalias(q, zeros(3))
+            @test length(Base.dataids(q)) == 6
+        end
+        # tile storage is always one field after the other
+        qs = siteview(tile_parent(stacked, 1), J)
+        @test collect(qs) == [10.0, 40.0, 20.0, 50.0, 30.0, 60.0]
+    end
 end

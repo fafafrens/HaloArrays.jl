@@ -108,28 +108,8 @@ Base.@propagate_inbounds function Base.setindex!(q::SiteView, value, k::Int)
     return q
 end
 
-# Read/write leaf `k` at the site through `_leaf_field`. A collection with a
-# leaf axis has fields of different types, so it walks its field tuple at the
-# value level instead (each step returns an element, not a leaf array of a
-# different type, which would put a type union in the hot loop).
-# These carry the caller's @inbounds to the storage access: without it every
-# site access is bounds-checked and the loop stops vectorising (2-3x slower).
-Base.@propagate_inbounds _site_get(state, k::Int, tile, I) = _cell_storage(_leaf_field(state, k), tile)[I]
-Base.@propagate_inbounds _site_get(state::FieldCollection{T,D,S,C,LeafAxis}, k::Int, tile, I) where {T,D,S,C} =
-    _concat_get(_site_fields(state), k, tile, I)
-Base.@propagate_inbounds _site_set!(state, v, k::Int, tile, I) = (_cell_storage(_leaf_field(state, k), tile)[I] = v; nothing)
-Base.@propagate_inbounds _site_set!(state::FieldCollection{T,D,S,C,LeafAxis}, v, k::Int, tile, I) where {T,D,S,C} =
-    _concat_set!(_site_fields(state), v, k, tile, I)
-_concat_get(::Tuple{}, k::Int, tile, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _concat_get(fields::Tuple, k::Int, tile, I)
-    f = first(fields); n = _leaf_count(f)
-    return k <= n ? _site_get(f, k, tile, I) : _concat_get(Base.tail(fields), k - n, tile, I)
-end
-_concat_set!(::Tuple{}, v, k::Int, tile, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _concat_set!(fields::Tuple, v, k::Int, tile, I)
-    f = first(fields); n = _leaf_count(f)
-    return k <= n ? _site_set!(f, v, k, tile, I) : _concat_set!(Base.tail(fields), v, k - n, tile, I)
-end
+# `_site_get` / `_site_set!` read and write leaf `k` at the site; they are
+# generated per state type at the end of this file ("Leaves of a site").
 
 Base.similar(::SiteView, ::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
 Base.copy(q::SiteView) = copyto!(similar(q), q)
@@ -138,45 +118,18 @@ Base.unaliascopy(::SiteView) = throw(ArgumentError(
 
 # Expose backing storage identity to Julia's alias handling, including SubArrays
 # of site views and collections that share fields in different orders.
-Base.dataids(q::SiteView) = _site_dataids(_site_fields(q.state), q.tile)
-
-# Tuple fields (single arrays, MultiHaloArray) give a statically sized id tuple;
-# a nested field contributes the ids of its own fields.
-@inline _storage_dataids(a::AbstractSingleHaloArray, tile) = Base.dataids(_cell_storage(a, tile))
-@inline _storage_dataids(c::AbstractHaloCollection, tile) = _site_dataids(_site_fields(c), tile)
-@inline _site_dataids(::Tuple{}, _) = ()
-@inline _site_dataids(fields::Tuple, tile) =
-    (_storage_dataids(first(fields), tile)..., _site_dataids(Base.tail(fields), tile)...)
-# Array field containers have a runtime field count, so their id tuple allocates.
-_site_dataids(fields, tile) = Tuple(id for field in fields
-    for id in _storage_dataids(field, tile))
-
-# Avoid allocating a runtime-sized tuple of storage ids on ordinary copies and
-# broadcasts. dataids remains the fallback for wrappers such as SubArray.
-# The checks descend to the leaves, like `_storage_dataids`.
-_storage_mightalias(f::AbstractSingleHaloArray, tile, a) = Base.mightalias(_cell_storage(f, tile), a)
-_storage_mightalias(c::AbstractHaloCollection, tile, a) =
-    any(field -> _storage_mightalias(field, tile, a), _site_fields(c))
+# `Base.dataids(::SiteView)` and `_storage_mightalias` are generated per state
+# type at the end of this file ("Leaves of a site").
 Base.mightalias(q::SiteView, a::AbstractArray) = _storage_mightalias(q.state, q.tile, a)
 Base.mightalias(a::AbstractArray, q::SiteView) = Base.mightalias(q, a)
 Base.mightalias(q::SiteView, r::SiteView) = _storage_mightalias(q.state, q.tile, r)
 
 # ─── Static site vectors ─────────────────────────────────────────────────────
-# The number of leaf fields of a state whose field containers are tuples or
-# NamedTuples all the way down to the single arrays (a MultiHaloArray, nested
-# or not): every container is a type parameter, so the count is a property of
-# the type. `_n_leaf_type` walks the type tree; `:foldable` lets the compiler
-# evaluate the call on the concrete type at compile time, so `SVector` gets a
-# static length. Without it, inference follows the recursion itself and gives
-# up on nested collections (recursion limit), leaving the length dynamic. A
-# collection with an Array-backed field container anywhere in the tree has a
-# runtime field count: the walk reaches that container and throws a clear
-# ArgumentError, with the explicit form to use instead.
-Base.@assume_effects :foldable _n_leaf_type(::Type{<:AbstractSingleHaloArray}) = 1
-Base.@assume_effects :foldable _n_leaf_type(::Type{<:FieldCollection{T,D,S,C}}) where
-        {T,D,S,C<:Union{Tuple,NamedTuple}} =
-    sum(_n_leaf_type, fieldtypes(C); init = 0)
-_n_leaf_type(::Type{S}) where {S<:FieldCollection} = throw(ArgumentError(
+# `sitevector` needs the number of leaves in the type of the state: field
+# containers that are tuples or NamedTuples down to the single arrays. A
+# collection with an Array-backed container anywhere in the tree has a runtime
+# field count and is refused with the explicit form to use instead.
+@noinline _throw_runtime_field_count(::Type{S}) where {S} = throw(ArgumentError(
     "sitevector needs the field count in the type: `$(nameof(S))` with field container " *
     "`$(nameof(fieldtype(S, :arrays)))` has a runtime number of fields (an Array-backed " *
     "ArrayOfHaloArray, possibly nested inside a MultiHaloArray). Use " *
@@ -239,9 +192,10 @@ i, s = cell_linear_index(w, J), cell_strides(w)
 siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
 ```
 """
-Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex,
-        tile::Union{Nothing,Integer}=nothing) =
-    SVector{_n_leaf_type(typeof(state))}(siteview(state, I, tile))
+Base.@propagate_inbounds sitevector(state::AbstractHaloArray{T}, I::CartesianIndex,
+        tile::Union{Nothing,Integer}=nothing) where {T} =
+    _static_site(T, _site_values(state, tile, I))
+@inline _static_site(::Type{T}, values::NTuple{N,Any}) where {T,N} = SVector{N,T}(values)
 
 # ─── Site access on the storage of one tile ──────────────────────────────────
 # `tile_parent(state, t)` resolves the tile once: a padded array for a single
@@ -258,58 +212,12 @@ struct _TileSite{S<:_TileStorage}
     storage::S
 end
 
-@inline _n_leaves(::DenseArray) = 1
-@inline _n_leaves(s::NamedTuple) = _n_leaves(Tuple(s))
-@inline _n_leaves(::Tuple{}) = 0
-@inline _n_leaves(s::Tuple) = _n_leaves(first(s)) + _n_leaves(Base.tail(s))
-
-@inline _leaf_eltype(a::DenseArray) = eltype(a)
-# The tile storage of an Array-backed ArrayOfHaloArray is an array of arrays: a
-# runtime field count, which the tuple walks below cannot unroll.
-_leaf_eltype(::DenseArray{<:DenseArray}) = _throw_array_of_storages()
 @noinline _throw_array_of_storages() = throw(ArgumentError(
     "site access on tile storage needs a padded array or a tuple/NamedTuple of them; " *
     "an array of arrays (the tile storage of an Array-backed ArrayOfHaloArray) has a " *
     "runtime number of fields. Use `siteview(state, I, tile)` on the collection."))
-@inline _leaf_eltype(s::_TileFields) = promote_type(map(_leaf_eltype, Tuple(s))...)
 
-# The values of every leaf at `I`, as one flat tuple in declaration order.
-Base.@propagate_inbounds _site_values(a::DenseArray, I) = (a[I],)
-_site_values(::DenseArray{<:DenseArray}, I) = _throw_array_of_storages()
-Base.@propagate_inbounds _site_values(s::NamedTuple, I) = _site_values(Tuple(s), I)
-@inline _site_values(::Tuple{}, I) = ()
-Base.@propagate_inbounds _site_values(s::Tuple, I) =
-    (_site_values(first(s), I)..., _site_values(Base.tail(s), I)...)
-
-# Leaf `k` at `I`: the walk of `_concat_get`, on arrays instead of fields.
-Base.@propagate_inbounds _leaf_get(a::DenseArray, k::Int, I) = a[I]
-Base.@propagate_inbounds _leaf_get(s::NamedTuple, k::Int, I) = _leaf_get(Tuple(s), k, I)
-_leaf_get(::Tuple{}, k::Int, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _leaf_get(s::Tuple, k::Int, I)
-    f = first(s); n = _n_leaves(f)
-    return k <= n ? _leaf_get(f, k, I) : _leaf_get(Base.tail(s), k - n, I)
-end
-Base.@propagate_inbounds _leaf_set!(a::DenseArray, v, k::Int, I) = (a[I] = v; nothing)
-Base.@propagate_inbounds _leaf_set!(s::NamedTuple, v, k::Int, I) = _leaf_set!(Tuple(s), v, k, I)
-_leaf_set!(::Tuple{}, v, k::Int, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _leaf_set!(s::Tuple, v, k::Int, I)
-    f = first(s); n = _n_leaves(f)
-    return k <= n ? _leaf_set!(f, v, k, I) : _leaf_set!(Base.tail(s), v, k - n, I)
-end
-
-@inline _site_size(s::_TileSite) = (_n_leaves(s.storage),)
-Base.@propagate_inbounds _site_get(s::_TileSite, k::Int, ::Nothing, I) = _leaf_get(s.storage, k, I)
-Base.@propagate_inbounds _site_set!(s::_TileSite, v, k::Int, ::Nothing, I) = _leaf_set!(s.storage, v, k, I)
 Base.parent(q::SiteView{T,N,<:_TileSite}) where {T,N} = q.state.storage
-
-@inline _leaf_dataids(a::DenseArray) = Base.dataids(a)
-@inline _leaf_dataids(s::NamedTuple) = _leaf_dataids(Tuple(s))
-@inline _leaf_dataids(::Tuple{}) = ()
-@inline _leaf_dataids(s::Tuple) = (_leaf_dataids(first(s))..., _leaf_dataids(Base.tail(s))...)
-Base.dataids(q::SiteView{T,N,<:_TileSite}) where {T,N} = _leaf_dataids(q.state.storage)
-_leaf_mightalias(f::DenseArray, a) = Base.mightalias(f, a)
-_leaf_mightalias(s::_TileFields, a) = any(f -> _leaf_mightalias(f, a), Tuple(s))
-_storage_mightalias(s::_TileSite, ::Nothing, a) = _leaf_mightalias(s.storage, a)
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
 # linear form computes one offset per site instead of one per field, which is
@@ -321,42 +229,134 @@ const _SiteIndex = Union{CartesianIndex,Integer}
         _TileSite(storage), I, nothing)
 
 Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
-    SVector(_site_values(storage, I))
+    SVector(_site_values(_TileSite(storage), nothing, I))
+
+# ─── Leaves of a site ────────────────────────────────────────────────────────
+# A site has one component per leaf array of its state: a single array has one,
+# a collection one per field, a nested collection those of its fields, tile
+# storage one per array. Everything that touches the components (reading one,
+# writing one, reading them all, the broadcast assignment, alias detection) is
+# generated from the list of leaves of the state's TYPE: one line per leaf,
+# each reaching its array through literal field positions.
+#
+# The alternatives all fail somewhere. Indexing the field tuple with a run-time
+# component number is type-unstable when the fields differ in type (boundary
+# conditions are type parameters). Walking it with `first`/`Base.tail` costs n²
+# comparisons per site in a broadcast and, from 33 fields on, falls off a
+# cliff: Base stops specialising tuple operations above 32 elements, and a
+# site access became thousands of times slower and allocated per cell. Leaving
+# a field count to constant folding does not compile in a GPU kernel.
+#
+# `_leaves(S, ex)` is called while a method is generated. It returns, in site
+# order, `(expression of the leaf array, element type)` for a state of type `S`
+# reached by the expression `ex`, with `tile` naming the tile; or `nothing`
+# when the number of leaves is not in the type (an `Array` of fields).
+_leaves(::Type{A}, ex) where {A<:AbstractSingleHaloArray} = Any[(:(_cell_storage($ex, tile)), eltype(A))]
+_leaves(::Type{A}, ex) where {A<:DenseArray} = Any[(ex, eltype(A))]
+_leaves(::Type{<:DenseArray{<:DenseArray}}, ex) = nothing
+_leaves(::Type{_TileSite{S}}, ex) where {S} = _leaves(S, :(getfield($ex, :storage)))
+_leaves(::Type{C}, ex) where {C<:_TileFields} =
+    _concat_leaves(Any[_leaves(fieldtype(C, i), :(getfield($ex, $i))) for i in 1:fieldcount(C)])
+_leaves(::Type{<:FieldCollection{T,D,S,C,L}}, ex) where {T,D,S,C<:_TileFields,L} =
+    _order_leaves(L, Any[_leaves(fieldtype(C, i), :(getfield(getfield($ex, :arrays), $i))) for i in 1:fieldcount(C)])
+_leaves(::Type, ex) = nothing
+
+_concat_leaves(per_field) = any(isnothing, per_field) ? nothing : reduce(vcat, per_field; init = Any[])
+# A collection with a leaf axis lists its fields' leaves one field after the
+# other; a stacked one takes leaf 1 of every field, then leaf 2, and so on
+# (`_leaf_in`): its fields all have the same number of leaves.
+_order_leaves(::Type{LeafAxis}, per_field) = _concat_leaves(per_field)
+function _order_leaves(::Type{Stacked}, per_field)
+    any(isnothing, per_field) && return nothing
+    isempty(per_field) && return Any[]
+    return Any[field[j] for j in 1:length(first(per_field)) for field in per_field]
+end
+
+# The site of a state whose leaves are not in its type goes through the field
+# container at run time.
+Base.@propagate_inbounds _dynamic_site_get(state, k, tile, I) = _cell_storage(_leaf_field(state, k), tile)[I]
+Base.@propagate_inbounds _dynamic_site_set!(state, v, k, tile, I) = (_cell_storage(_leaf_field(state, k), tile)[I] = v; nothing)
+_dynamic_site_values(state::_TileSite, tile, I) = _throw_array_of_storages()
+_dynamic_site_values(state, tile, I) = _throw_runtime_field_count(typeof(state))
+_dynamic_mightalias(state::_TileSite, tile, a) = _throw_array_of_storages()
+_dynamic_mightalias(state, tile, a) = any(field -> _storage_mightalias(field, tile, a), _site_fields(state))
+_dynamic_dataids(state, tile) = Tuple(id for field in _site_fields(state) for id in _field_dataids(field, tile))
+_field_dataids(field::AbstractSingleHaloArray, tile) = Base.dataids(_cell_storage(field, tile))
+_field_dataids(field::AbstractHaloCollection, tile) = _site_dataids(field, tile)
+
+const _site_meta = Expr(:meta, :inline, :propagate_inbounds)
+
+# Leaf `k` at the site: a chain of comparisons against literal positions. With
+# a literal `k`, as in the generated assignment below, it folds to one access.
+@generated function _site_get(state, k::Int, tile, I)
+    leaves = _leaves(state, :state)
+    leaves === nothing && return :($_site_meta; _dynamic_site_get(state, k, tile, I))
+    chain = :(throw(BoundsError(state, k)))
+    for j in length(leaves):-1:1
+        chain = :(k == $j ? $(leaves[j][1])[I] : $chain)
+    end
+    return :($_site_meta; $chain)
+end
+@generated function _site_set!(state, v, k::Int, tile, I)
+    leaves = _leaves(state, :state)
+    leaves === nothing && return :($_site_meta; _dynamic_site_set!(state, v, k, tile, I))
+    chain = :(throw(BoundsError(state, k)))
+    for j in length(leaves):-1:1
+        chain = :(k == $j ? ($(leaves[j][1])[I] = v; nothing) : $chain)
+    end
+    return :($_site_meta; $chain)
+end
+
+# Every leaf at the site, as one tuple in site order.
+@generated function _site_values(state, tile, I)
+    leaves = _leaves(state, :state)
+    leaves === nothing && return :(_dynamic_site_values(state, tile, I))
+    return :($_site_meta; tuple($((:($(arr)[I]) for (arr, _) in leaves)...)))
+end
+
+# Number and common element type of the leaves of tile storage.
+@generated function _n_leaves(storage::_TileStorage)
+    leaves = _leaves(storage, :storage)
+    return leaves === nothing ? :(_throw_array_of_storages()) : length(leaves)
+end
+@generated function _leaf_eltype(storage::_TileStorage)
+    leaves = _leaves(storage, :storage)
+    return leaves === nothing ? :(_throw_array_of_storages()) : promote_type(map(last, leaves)...)
+end
+@inline _site_size(s::_TileSite) = (_n_leaves(s.storage),)
+
+# Alias detection, for Base's broadcast: does any leaf share memory with `a`?
+@generated function _storage_mightalias(state, tile, a)
+    leaves = _leaves(state, :state)
+    leaves === nothing && return :(_dynamic_mightalias(state, tile, a))
+    any_leaf = false
+    for (arr, _) in reverse(leaves)
+        any_leaf = :(Base.mightalias($arr, a) || $any_leaf)
+    end
+    return any_leaf
+end
+@generated function _site_dataids(state, tile)
+    leaves = _leaves(state, :state)
+    leaves === nothing && return :(_dynamic_dataids(state, tile))
+    return :(tuple($((:(Base.dataids($arr)...) for (arr, _) in leaves)...)))
+end
+Base.dataids(q::SiteView) = _site_dataids(q.state, q.tile)
 
 # ─── Static writes into a site ───────────────────────────────────────────────
 # `siteview(d, I) .-= F` is, in Base, the loop `q[k] = q[k] - F[k]` over a
-# run-time `k`, and every `q[k]` has to find which field holds component `k`
-# by walking the field tuple (the fields have different types, so the tuple
-# cannot be indexed with a run-time `k`). That walk costs about n² comparisons
-# per site for n fields: a face scatter of 11 fields ran 2 to 3 times slower
-# than per-field stores written by hand, and 4 times slower with 4 fields.
-#
-# When the number of leaf fields is part of the type (tuple-backed collections,
-# single arrays, tile storage) the same assignment is written out here one
-# store per component, each with its position as a literal, so the walk is
-# resolved at compile time. Shape checks and alias handling are Base's
-# (`preprocess`); a site with a run-time field count keeps Base's loop.
-#
-# The count is read from the state's type while the method is generated, not
-# by the optimiser: a GPU compiler does not fold such a computation, and the
-# kernel would fail to compile.
-_static_leaf_count(::Type{<:AbstractSingleHaloArray}) = 1
-_static_leaf_count(::Type{<:DenseArray}) = 1
-_static_leaf_count(::Type{<:FieldCollection{T,D,S,C}}) where {T,D,S,C<:_TileFields} = _static_leaf_count(C)
-_static_leaf_count(::Type{C}) where {C<:_TileFields} = _sum_leaf_counts(map(_static_leaf_count, fieldtypes(C)))
-_static_leaf_count(::Type{_TileSite{S}}) where {S} = _static_leaf_count(S)
-_static_leaf_count(::Type) = nothing            # an Array-backed field container: run-time count
-_sum_leaf_counts(counts::Tuple{Vararg{Int}}) = sum(counts; init = 0)
-_sum_leaf_counts(::Tuple) = nothing             # a run-time count somewhere below
-
+# run-time `k`. Here the assignment is written out as one store per leaf, each
+# straight into its array. Shape checks and alias handling are Base's
+# (`preprocess`); a site with a run-time field count, and a matrix-shaped
+# site, keep Base's loop.
 @generated function Base.copyto!(q::SiteView{T,1,S}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,S}
-    n = _static_leaf_count(S)
-    n === nothing && return :(invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc))
-    stores = (:(q[$k] = src[$k]) for k in 1:n)
+    leaves = _leaves(S, :state)
+    leaves === nothing && return :(invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc))
+    stores = (:($(leaves[k][1])[I] = src[$k]) for k in 1:length(leaves))
     return quote
         $(Expr(:meta, :inline))
         axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
         src = Base.Broadcast.preprocess(q, bc)
+        state, tile, I = q.state, q.tile, q.index
         @inbounds begin
             $(stores...)
         end
