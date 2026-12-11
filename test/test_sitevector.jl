@@ -125,9 +125,10 @@ end
         t = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(1, 1),
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         du = similar(c); fill!(du, 0.0)
-        read_static!(acc, c); read_static!(acc, u.w); read_static!(acc, t, 1); kernel!(du, c, I)
+        uw = u.w                                   # a field of a nested state, taken once
+        read_static!(acc, c); read_static!(acc, uw); read_static!(acc, t, 1); kernel!(du, c, I)
         @test @allocated(read_static!(acc, c)) == 0
-        @test @allocated(read_static!(acc, u.w)) == 0                  # a field of a nested state
+        @test @allocated(read_static!(acc, uw)) == 0
         @test @allocated(read_static!(acc, t, 1)) == 0                 # threaded, with tile
         @test @allocated(kernel!(du, c, I)) == 0
         @test siteview(du, I) == -4 .* siteview(c, I)
