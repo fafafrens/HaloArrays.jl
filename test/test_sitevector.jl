@@ -347,6 +347,7 @@ end
         # over the field tuple then allocated per cell and ran thousands of
         # times slower (33 fields: 41 µs and 38 kB per site write).
         rd(s, cr) = (a = 0.0; @inbounds for J in interior_cells(cr); a += sum(sitevector(s, J)); end; a)
+        rd0(s, cr) = (rd(s, cr); nothing)      # `@allocated` of a call returning a Float64 counts its box on Julia 1.10
         wr!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .= v; end; nothing)
         acc!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .-= v; end; nothing)
         idx!(d, cr, v) = (@inbounds for J in interior_cells(cr); q = siteview(d, J); for k in eachindex(q); q[k] += v[k]; end; end; nothing)
@@ -363,7 +364,8 @@ end
                 idx!(target, cr, v)                                # run-time component index
                 @test sitevector(target, J) === v
                 @test collect(siteview(target, J)) == collect(v)
-                @test @allocated(rd(target, cr)) == 0
+                rd0(target, cr)                                    # compiled before it is measured
+                @test @allocated(rd0(target, cr)) == 0
                 @test @allocated(wr!(target, cr, v)) == 0
                 @test @allocated(acc!(target, cr, v)) == 0
                 @test @allocated(idx!(target, cr, v)) == 0

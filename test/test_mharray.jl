@@ -523,8 +523,9 @@ _ops33_axpy!(v, u) = (axpy!(0.5, u, v); nothing)
 _ops33_fill!(v) = (fill!(v, 1.0); nothing)
 _ops33_copy!(v, u) = (copyto!(v, u); nothing)
 _ops33_sync!(u) = (synchronize_halo!(u); nothing)
-_ops33_scalars(u, v) = dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf)
-_ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))))
+# these return nothing: `@allocated` of a call returning a Float64 counts its box on Julia 1.10
+_ops33_scalars(u, v) = (dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf); nothing)
+_ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
 
 @testset "Collections of more than 32 fields" begin
     # Base stops specialising tuple operations above 32 elements; every walk
