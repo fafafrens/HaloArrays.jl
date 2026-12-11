@@ -26,6 +26,7 @@ src/maybehaloarray.jl        MaybeHaloArray (root-only results), is_active
 src/boundary.jl              boundary conditions as per-cell rules bc(u, k)
 src/halo_exchange.jl         synchronize_halo!, halo_exchange!, split start/finish
 src/cell_ranges.jl, face_ranges.jl                    CellRanges, FaceRanges
+src/block.jl                 HaloBlock, foreach_block, mapreduce_block: one kernel per block
 src/cell_kernel_windows.jl, face_kernel_windows.jl    windows/checkerboards for kernels
 src/interior_broadcast*.jl   broadcast over the interior
 src/reduction.jl             reductions, DimReductionPlan, reduce!
@@ -195,6 +196,11 @@ function laplacian!(du, u, inv_h2)
     return du
 end
 ```
+
+The same without tiles, storage or ranges in user code: `foreach_block(du, u) do d, s`
+hands the kernel one `HaloBlock` per array (`interior_cells(s)`,
+`interior_faces(s, dim)`, `unit_vector(s, dim)`, `s[I]`, `sitevector(s, I)`,
+`siteview(d, I)`, `s.field`, `global_index(s, I)`, `interior_cell_window(s)`).
 
 Finite volume: `FaceRanges` + `interior_faces`, reading and scattering all
 fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F` on
