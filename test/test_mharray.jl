@@ -518,3 +518,58 @@ _bc_scale!(u) = (u .*= 2.0; nothing)
     @test @allocated(_bc_update!(v, u, w, 0.5)) == 0
     @test all(==(2.0), interior_view(v.e))
 end
+
+_ops33_axpy!(v, u) = (axpy!(0.5, u, v); nothing)
+_ops33_fill!(v) = (fill!(v, 1.0); nothing)
+_ops33_copy!(v, u) = (copyto!(v, u); nothing)
+_ops33_sync!(u) = (synchronize_halo!(u); nothing)
+_ops33_scalars(u, v) = dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf)
+_ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))))
+
+@testset "Collections of more than 32 fields" begin
+    # Base stops specialising tuple operations above 32 elements; every walk
+    # over the fields is written out per field instead.
+    states = (
+        k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                            fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+        k -> MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
+                            thread_backend=SerialBackend(),
+                            fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+    )
+    for mk in states, k in (32, 33, 40)
+        u, v, w = mk(k), mk(k), mk(k)
+        fill_from_global_indices!(I -> ntuple(f -> Float64(f + I[1] + 10I[2]), k), u)
+        ref = [Float64(f + i + 10j) for i in 1:6, j in 1:5, f in 1:k]
+        field(c, f) = gather_haloarray(getfield(c, :arrays)[f])
+        @test isconcretetype(Base.return_types(tile_parent, (typeof(u), Int))[1])
+        @test tile_parent(u, 1) isa NamedTuple && length(tile_parent(u, 1)) == k
+
+        _ops33_fill!(v); _ops33_copy!(w, u); _ops33_axpy!(v, u); _bc_update!(w, u, v, 2.0); _ops33_sync!(u)
+        _ops33_fill!(v)
+        @test all(field(v, f) == ones(6, 5) for f in 1:k)
+        _ops33_copy!(w, u)
+        @test all(field(w, f) == ref[:, :, f] for f in 1:k)
+        _ops33_axpy!(v, u)
+        @test all(field(v, f) == 1 .+ 0.5 .* ref[:, :, f] for f in 1:k)
+        _bc_update!(w, u, v, 2.0)
+        @test all(field(w, f) == ref[:, :, f] .+ 2 .* (1 .+ 0.5 .* ref[:, :, f]) for f in 1:k)
+        @test sum(u) ≈ sum(ref) && maximum(u) == maximum(ref) && norm(u) ≈ norm(ref)
+        @test norm(u, 1) ≈ sum(abs, ref) && norm(u, Inf) == maximum(abs, ref)
+        @test dot(u, w) ≈ sum(ref .* (ref .+ 2 .* (1 .+ 0.5 .* ref)))
+        @test all(>(0), u) && !any(<(0), u) && any(==(ref[1, 1, k]), u)
+        @test mapreduce(abs2, +, u) ≈ sum(abs2, ref)
+        c = copy(u)
+        @test all(field(c, f) == ref[:, :, f] for f in 1:k) && propertynames(c) == propertynames(u)
+
+        _ops33_scalars(u, v); _ops33_tile(u)
+        @test @allocated(_ops33_fill!(v)) == 0
+        @test @allocated(_ops33_copy!(w, u)) == 0
+        @test @allocated(_ops33_axpy!(v, u)) == 0
+        @test @allocated(_bc_update!(w, u, v, 2.0)) == 0
+        @test @allocated(_ops33_sync!(u)) == 0
+        @test @allocated(_ops33_scalars(u, v)) == 0
+        @test @allocated(_ops33_tile(u)) == 0
+    end
+    @test_throws DimensionMismatch dot(states[1](33), states[1](34))
+end
+

@@ -18,6 +18,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leaf axis), tile storage and GPU kernels (checked on Metal at 33 fields);
   speed at small field counts is unchanged. A component read or write with a
   run-time index (`q[k]`) no longer walks the tuple either.
+- The same limit in the rest of the collection code. `tile_parent` of a
+  collection of 32 or more fields returned an abstract type, so a tile loop
+  written the recommended way (`s, d = tile_parent(u, t), tile_parent(du, t)`)
+  dispatched at run time on every access: a 33-field right-hand side cost
+  about 800 ns and 3.6 kB per cell. Above 32 fields broadcast and `axpy!`
+  allocated 36 kB per call, `fill!`, `copyto!`, `synchronize_halo!`, `dot`,
+  `norm` and `sum` 0.5 to 1.1 kB. Every walk over the fields of a collection
+  (`tile_parent`, the bulk operations, the reductions, `all`/`any`, `copy`)
+  now writes one call per field for any field count, and none of them
+  allocates at 33 or 48 fields.
 
 ## [0.17.2] — 2026-12-11
 
