@@ -6,18 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** `sitevector` and `siteview` take one level of fields. A state
+  whose fields are themselves collections (`u = MultiHaloArray((; c, w))` with
+  `c`, `w` collections) is refused with an `ArgumentError`; take the
+  sub-collection first: `sitevector(u.c, I)`, `siteview(du.w, I) .-= F`, and on
+  tile storage `sitevector(tile_parent(u, t).c, I)`. A site is then one
+  component per field, in field order, on the state and on its tile storage
+  alike (the two used to order the components of a stacked nested collection
+  differently). Nested states are unchanged everywhere else: broadcast,
+  reductions, `synchronize_halo!`, indexing, time steppers.
+
 ### Fixed
 - `sitevector` and `siteview` broke down on states of more than 32 fields:
   Base stops specialising tuple operations above 32 elements, and the
   accessors walked the field tuple. At 33 fields a site read took 1 µs and
   1.1 kB, a site write 41 µs and 38 kB, per cell (on tile storage the write
-  already at 32 fields). Every site operation is now generated from the list
-  of leaf arrays of the state's type, one line per field: at 33 fields a read
-  takes 5 ns and a write 9 ns, with no allocation, and 88 fields 43 and 140 ns.
-  The same code serves single arrays, collections (nested, stacked or with a
-  leaf axis), tile storage and GPU kernels (checked on Metal at 33 fields);
-  speed at small field counts is unchanged. A component read or write with a
-  run-time index (`q[k]`) no longer walks the tuple either.
+  already at 32 fields). A site is now the tuple of its field arrays, built
+  with a field walk that has no length limit, and every site operation is
+  ordinary code on that tuple: at 33 fields a read takes 5 ns and a write
+  9 ns, with no allocation. The same code serves single arrays, collections,
+  tile storage and GPU kernels (checked on Metal at 33 fields); speed at small
+  field counts is unchanged.
 - The same limit in the rest of the collection code. `tile_parent` of a
   collection of 32 or more fields returned an abstract type, so a tile loop
   written the recommended way (`s, d = tile_parent(u, t), tile_parent(du, t)`)
