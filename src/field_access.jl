@@ -322,3 +322,50 @@ const _SiteIndex = Union{CartesianIndex,Integer}
 
 Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
     SVector(_site_values(storage, I))
+
+# ─── Static writes into a site ───────────────────────────────────────────────
+# `siteview(d, I) .-= F` is, in Base, the loop `q[k] = q[k] - F[k]` over a
+# run-time `k`, and every `q[k]` has to find which field holds component `k`
+# by walking the field tuple (the fields have different types, so the tuple
+# cannot be indexed with a run-time `k`). That walk costs about n² comparisons
+# per site for n fields: a face scatter of 11 fields ran 2 to 3 times slower
+# than per-field stores written by hand, and 4 times slower with 4 fields.
+#
+# When the number of leaf fields is part of the type (tuple-backed collections,
+# single arrays, tile storage) the same assignment is written out here one
+# store per component, each with its position as a literal, so the walk is
+# resolved at compile time. Shape checks and alias handling are Base's
+# (`preprocess`); a site with a run-time field count keeps Base's loop.
+Base.@assume_effects :foldable _static_leaf_count(::Type{<:AbstractSingleHaloArray}) = 1
+Base.@assume_effects :foldable _static_leaf_count(::Type{<:DenseArray}) = 1
+Base.@assume_effects :foldable _static_leaf_count(::Type{<:FieldCollection{T,D,S,C}}) where
+        {T,D,S,C<:_TileFields} = _static_leaf_count(C)
+Base.@assume_effects :foldable _static_leaf_count(::Type{C}) where {C<:_TileFields} =
+    _sum_leaf_counts(map(_static_leaf_count, fieldtypes(C)))
+Base.@assume_effects :foldable _static_leaf_count(::Type{_TileSite{S}}) where {S} = _static_leaf_count(S)
+_static_leaf_count(::Type) = nothing            # an Array-backed field container: run-time count
+_sum_leaf_counts(counts::Tuple{Vararg{Int}}) = sum(counts; init = 0)
+_sum_leaf_counts(::Tuple) = nothing             # a run-time count somewhere below
+
+@inline _site_length(q::SiteView) = _static_length(_static_leaf_count(typeof(q.state)))
+@inline _static_length(n::Int) = Val(n)
+@inline _static_length(::Nothing) = nothing
+
+@inline Base.copyto!(q::SiteView{T,1}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T} =
+    _site_copyto!(_site_length(q), q, bc)
+
+_site_copyto!(::Nothing, q::SiteView, bc::Base.Broadcast.Broadcasted{Nothing}) =
+    invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc)
+
+@generated function _site_copyto!(::Val{N}, q::SiteView, bc::Base.Broadcast.Broadcasted{Nothing}) where {N}
+    stores = (:(q[$k] = src[$k]) for k in 1:N)
+    return quote
+        $(Expr(:meta, :inline))
+        axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
+        src = Base.Broadcast.preprocess(q, bc)
+        @inbounds begin
+            $(stores...)
+        end
+        return q
+    end
+end
