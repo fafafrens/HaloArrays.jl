@@ -183,5 +183,13 @@ _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
         A = _read(path, "u")
         @test size(A) == (2, 6, 5) && A[2, :, :] == interior_view(u) && 2 .* A[1, :, :] == interior_view(u)
         rm(path; force=true)
+
+        t = ThreadedHaloArray(Float64, (3, 5), (2, 0); dims=(2, 1), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> Float64(I[1] + 10I[2]), t)
+        append_haloarray!(path, "t", t)
+        t .= 2 .* t
+        append_haloarray!(path, "t", t)
+        @test _read(path, "t") == A
+        rm(path; force=true)
     end
 end

@@ -247,6 +247,66 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
         @test gather_haloarray(du) == [p[i + 3, j] - 2p[i + 2, j] + p[i + 1, j] for i in 1:6, j in 1:5]
     end
 
+    @testset "kernel windows of a tile" begin
+        @testset "tile $ts widths $w" for (ts, w, td) in (((3, 2), (2, 1), (2, 2)), ((3, 2), (1, 0), (2, 2)),
+                                                           ((2, 4, 3), (0, 2, 1), (2, 1, 2)), ((2, 4, 3), (0, 0, 0), (2, 1, 2)))
+            u = ThreadedHaloArray(Float64, ts, w; dims=td, boundary_condition=:periodic)
+            fill_from_global_indices!(I -> Float64(sum(I)), u); total = sum(u)
+            # all cells once, then the two colours through each kind of window
+            foreach_block(u) do b
+                all_cells = interior_cell_window(b)
+                for J in CartesianIndices(all_cells.size)
+                    b[cell_index(all_cells, J)] += 1
+                end
+                for color in 0:1
+                    cw = interior_cell_window(b, color)
+                    for J in CartesianIndices(cw.size)
+                        I = cell_index(cw, J)
+                        is_cell_index_inbounds(cw, I) && (b[I] += 1)
+                    end
+                    lw = linear_cell_window(b, color)
+                    for J in CartesianIndices(lw.size)
+                        is_cell_linear_index_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
+                    end
+                end
+            end
+            @test sum(u) ≈ total + 3length(u)
+            # a window knows the global index of its cells
+            fill_from_global_indices!(I -> Float64(sum(I)), u)
+            global_ok = fill(true, tile_count(u))
+            tile_foreach(u) do t
+                cw = interior_cell_window(CellRanges(u, t)); p = tile_parent(u, t)
+                global_ok[t] = all(J -> p[cell_index(cw, J)] == sum(Tuple(global_cell_index(cw, J))), CartesianIndices(cw.size))
+            end
+            @test all(global_ok)
+            # face windows exist along the dimensions that have ghosts
+            synchronize_halo!(u)
+            for d in eachindex(w)
+                du = zero(u)
+                if w[d] == 0
+                    foreach_block(b -> (@test_throws ArgumentError interior_face_window(b, d)), u)
+                    continue
+                end
+                foreach_block(du, u) do db, b
+                    e = unit_vector(b, d)
+                    for color in 0:1
+                        fw = interior_face_window(b, d, color)
+                        for J in CartesianIndices(fw.size)
+                            IL = cell_index(fw, J)
+                            is_cell_index_inbounds(fw, IL) || continue
+                            F = b[IL + e] - b[IL]
+                            db[IL] += F; db[IL + e] -= F
+                        end
+                    end
+                end
+                r = LocalHaloArray(u); synchronize_halo!(r); p = parent(r)
+                ed = CartesianIndex(ntuple(k -> Int(k == d), length(w)))
+                lap = [p[I + ed] - 2p[I] + p[I - ed] for I in CartesianIndices(interior_range(r))]
+                @test gather_haloarray(du) ≈ lap
+            end
+        end
+    end
+
     @testset "collections and static cells" begin
         m = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), (2, 0); dims=(2, 1), fields=(:a, :b), boundary_condition=:periodic)
         @test halo_width(m) === (2, 0) && halo_width(m.a) === (2, 0)
