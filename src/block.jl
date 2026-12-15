@@ -1,0 +1,199 @@
+# ─── Block loops ─────────────────────────────────────────────────────────────
+# A kernel is written for ONE block: a padded array (or a tuple of them, one
+# per field) and the index ranges of the cells it owns. `foreach_block` runs
+# it on every block of the arrays it is given: once on a Local or MPI array,
+# once per tile, on the array's thread backend, on a threaded one.
+#
+# The block is resolved once, before the kernel's loop starts. That is what
+# makes the loop fast on threaded storage (a tile looked up inside a loop that
+# also stores into the fields is reloaded at every access), and it is why the
+# kernel never sees a tile number.
+
+"""
+    HaloBlock
+
+One block of a halo array, as [`foreach_block`](@ref) hands it to a kernel: the
+block's padded storage together with the ranges of the cells it owns. For a
+single array the storage is one array; for a collection it holds one array per
+field, nested like the collection.
+
+Inside the kernel, with `I` a storage index from the block's own ranges:
+
+| call | meaning |
+|---|---|
+| `interior_cells(b)`, `interior_cells(b, color)` | the cells this block owns |
+| `interior_faces(b, dim)`, `unit_vector(b, dim)` | the faces along `dim`, and the step across one |
+| `b[I]`, `b[I] = v` | one cell of a single-field block |
+| `sitevector(b, I)`, `siteview(b, I)` | all fields at one cell |
+| `b.name`, `eachfield(b)` | the block of one field of a collection |
+| `global_index(b, I)` | the global position of a cell |
+| `parent(b)` | the storage itself |
+| `interior_cell_window(b[, color])`, `interior_face_window(b, dim[, color])`, `linear_cell_window(b[, color])` | launch regions for GPU kernels: [`CellWindow`](@ref), [`CellCheckerboard`](@ref), [`FaceWindow`](@ref), [`FaceCheckerboard`](@ref), [`LinearCellWindow`](@ref) |
+| `CellRanges(b)`, `FaceRanges(b)` | the ranges themselves |
+
+Blocks of the arrays passed to one `foreach_block` call share their ranges, so
+an index taken from one block addresses the same cell in the others.
+"""
+struct HaloBlock{S,C<:CellRanges}
+    storage::S
+    cells::C
+end
+
+@inline _storage(b::HaloBlock) = getfield(b, :storage)
+@inline _cells(b::HaloBlock) = getfield(b, :cells)
+
+Base.parent(b::HaloBlock) = _storage(b)
+CellRanges(b::HaloBlock) = _cells(b)
+
+# The faces of a block follow from its cells: along `dim` the lower cells run
+# from one before the first owned cell to the last one.
+function FaceRanges(cells::CellRanges)
+    cells.halo >= 1 || throw(ArgumentError(
+        "face loops require halo width >= 1: the boundary faces scatter into the ghost cells"))
+    owned = cells.owned_cells.indices
+    N = length(owned)
+    faces = ntuple(dim -> CartesianIndices(ntuple(d -> d == dim ? ((first(owned[d]) - 1):last(owned[d])) : owned[d], Val(N))), Val(N))
+    return FaceRanges(faces, unit_vector(Val(N)), cells.halo)
+end
+FaceRanges(b::HaloBlock) = FaceRanges(_cells(b))
+
+interior_cells(b::HaloBlock) = interior_cells(_cells(b))
+interior_cells(b::HaloBlock, color::Integer) = interior_cells(_cells(b), color)
+interior_faces(b::HaloBlock, dim::Int) = interior_faces(FaceRanges(b), dim)
+interior_faces(b::HaloBlock, ::Dim{D}) where {D} = interior_faces(b, D)
+interior_faces(b::HaloBlock, dim::Int, color::Integer) = interior_faces(FaceRanges(b), dim, color)
+interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_faces(b, D, color)
+
+# Kernel windows and checkerboards of the block: the same launch metadata the
+# ranges give, so one object hands out every kind of loop region.
+@inline interior_cell_window(b::HaloBlock, args...; kwargs...) = interior_cell_window(_cells(b), args...; kwargs...)
+@inline interior_face_window(b::HaloBlock, args...) = interior_face_window(FaceRanges(b), args...)
+@inline linear_cell_window(b::HaloBlock, args...; kwargs...) =
+    linear_cell_window(_cells(b), _first_array(_storage(b)), args...; kwargs...)
+@inline _first_array(a::DenseArray) = a
+@inline _first_array(fields::_TileFields) = _first_array(first(fields))
+
+@inline _block_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = Val(N)
+@inline unit_vector(b::HaloBlock) = unit_vector(_block_ndims(b))
+@inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(_block_ndims(b), dim)
+@inline unit_vector(b::HaloBlock, ::Dim{D}) where {D} = unit_vector(b, D)
+
+"""
+    global_index(b::HaloBlock, I) -> CartesianIndex
+
+The global position of the cell at storage index `I` of block `b`.
+"""
+@inline global_index(b::HaloBlock, I::CartesianIndex) = CartesianIndex(map(+, Tuple(I), _cells(b).global_offset))
+
+# One cell of a single-field block.
+Base.@propagate_inbounds Base.getindex(b::HaloBlock{<:DenseArray}, I...) = _storage(b)[I...]
+Base.@propagate_inbounds Base.setindex!(b::HaloBlock{<:DenseArray}, v, I...) = (_storage(b)[I...] = v)
+
+# All fields at one cell: the tile-storage accessors (field_access.jl).
+Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_storage(b), I)
+@inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_storage(b), I)
+
+# The block of one field of a collection.
+@inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> HaloBlock(s, _cells(b)), _storage(b))
+@inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = HaloBlock(getproperty(_storage(b), name), _cells(b))
+Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
+
+# Into a GPU kernel: the storage is converted, the ranges are plain integers.
+Adapt.adapt_structure(to, b::HaloBlock) = HaloBlock(Adapt.adapt(to, _storage(b)), _cells(b))
+
+function Base.show(io::IO, b::HaloBlock)
+    print(io, "HaloBlock(", size(interior_cells(b)), " cells, halo width ", _cells(b).halo, ", storage ",
+          nameof(typeof(_storage(b))), ")")
+end
+
+# The arrays of one block loop are indexed with the same storage index, so they
+# must place their cells alike: the same owned range (same block size and halo
+# width) and, when threaded, the same tiling and thread backend.
+@inline _check_block_layout(u, ::Tuple{}, k) = nothing
+@inline function _check_block_layout(u, others::Tuple, k)
+    a = first(others)
+    _spatial_interior_range(a) == _spatial_interior_range(u) || throw(DimensionMismatch(
+        "block loop: argument $k owns storage cells $(_spatial_interior_range(a)), the first argument " *
+        "$(_spatial_interior_range(u)); a storage index would address different cells in the two"))
+    _check_block_tiling(_geometry_field(a), _geometry_field(u), k)
+    return _check_block_layout(u, Base.tail(others), k + 1)
+end
+@inline _check_block_tiling(a, ref, k) = nothing
+function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
+    a.topology.dims == ref.topology.dims || throw(DimensionMismatch(
+        "block loop: argument $k has tile grid $(a.topology.dims), the first argument $(ref.topology.dims)"))
+    thread_backend(a) === thread_backend(ref) || throw(ArgumentError(
+        "block loop: argument $k has thread backend $(thread_backend(a)), the first argument $(thread_backend(ref))"))
+    return nothing
+end
+
+@inline _blocks(arrays::Tuple, cells::CellRanges, t) = map(a -> HaloBlock(tile_parent(a, t), cells), arrays)
+
+"""
+    foreach_block(f, arrays...)
+
+Run the kernel `f` once per block, on the arrays' thread backend, passing one
+[`HaloBlock`](@ref) per array in the order the arrays were given. A Local or
+MPI array is one block; a threaded array has one block per tile, and they run
+concurrently, so `f` must only write to the blocks it receives.
+
+The kernel is the same on every backend and never handles a tile number:
+
+```julia
+foreach_block(du, u) do d, s                       # blocks of du and of u
+    e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+    @inbounds for I in interior_cells(s)
+        d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
+    end
+end
+```
+
+and for a multi-field state, a conservative face update:
+
+```julia
+foreach_block(dstate, state) do d, s
+    e = unit_vector(s, dim)
+    @inbounds for IL in interior_faces(s, dim)
+        IR = IL + e
+        F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
+end
+```
+
+The arrays must lay out their cells alike (same block size and halo width, and
+on threaded arrays the same tiling and thread backend), since one storage index
+addresses all of them; anything else is refused. Fill the ghost cells with
+[`synchronize_halo!`](@ref) before the loop, as always.
+"""
+function foreach_block(f::F, u::HaloArrayField, others::Vararg{HaloArrayField,N}) where {F,N}
+    _check_block_layout(u, others, 2)
+    arrays = (u, others...)
+    _foreach_tile(t -> (f(_blocks(arrays, CellRanges(u, t), t)...); nothing), u)
+    return nothing
+end
+
+"""
+    mapreduce_block(f, op, arrays...)
+
+Reduce `f(blocks...)` over the blocks of `arrays` with `op`, on the arrays'
+thread backend; the block-level counterpart of [`foreach_block`](@ref). The
+result covers this process only: on an MPI array, combine it across ranks
+yourself or use the global reductions (`sum`, `mapreduce`, `dot`).
+
+```julia
+total = mapreduce_block(+, u) do b
+    s = zero(eltype(u))
+    @inbounds for I in interior_cells(b)
+        s += b[I]^2
+    end
+    s
+end
+```
+"""
+function mapreduce_block(f::F, op::OP, u::HaloArrayField, others::Vararg{HaloArrayField,N}) where {F,OP,N}
+    _check_block_layout(u, others, 2)
+    arrays = (u, others...)
+    return _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(u, t), t)...), op, u)
+end

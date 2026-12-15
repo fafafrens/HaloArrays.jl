@@ -42,6 +42,9 @@ common API isn't buried among the advanced kernel and threading internals.
 
 ## Finite-volume kernels
 
+- [`foreach_block`](@ref) — run a kernel once per block, with one
+  [`HaloBlock`](@ref) per array: the storage and the ranges of that block, the
+  same on every backend, no tile number
 - [`FaceRanges`](@ref) + [`interior_faces`](@ref) — the faces of the
   conservative face-flux update, one loop per direction
 - [`CellRanges`](@ref) — owned-cell iteration for source terms and updates

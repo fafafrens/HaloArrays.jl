@@ -201,6 +201,72 @@ forms for setup, diagnostics and read-only loops.
 has a runtime field count and uses `SVector{N}(siteview(state, I))` with `N`
 written out.
 
+## Block loops
+
+Everything above is written against ranges you build and storage you fetch
+yourself. [`foreach_block`](@ref) does both for you: it runs a kernel once per
+block and hands it one [`HaloBlock`](@ref) per array, the block's storage
+together with its ranges. A Local or MPI array is one block; a threaded array
+has one per tile, run on its thread backend. The kernel never sees a tile
+number, and it is the same on every backend:
+
+```julia
+foreach_block(du, u) do d, s                       # the blocks of du and of u
+    e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+    @inbounds for I in interior_cells(s)
+        d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
+    end
+end
+```
+
+A block answers every question of the sections above:
+
+| on a block `b` | gives |
+|:---------------|:------|
+| `interior_cells(b)`, `interior_cells(b, color)` | the cells it owns, all or one colour |
+| `interior_faces(b, d)`, `interior_faces(b, d, color)`, `unit_vector(b, d)` | its faces, and the step across one |
+| `b[I]` | one cell of a single field |
+| `sitevector(b, I)`, `siteview(b, I)` | all fields at one cell |
+| `b.rho`, `eachfield(b)` | the block of one field of a collection |
+| `global_index(b, I)` | the global position of a cell |
+| `interior_cell_window(b[, color])`, `interior_face_window(b, d[, color])`, `linear_cell_window(b[, color])` | the kernel windows of [Kernel windows](@ref) |
+| `parent(b)`, `CellRanges(b)`, `FaceRanges(b)` | the storage and the ranges themselves |
+
+The conservative flux update of a multi-field state:
+
+```julia
+foreach_block(dstate, state) do d, s
+    e = unit_vector(s, dim)
+    @inbounds for IL in interior_faces(s, dim)
+        IR = IL + e
+        F  = scale * hll_flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
+end
+```
+
+and a GPU launch, where the blocks go into the kernel as they are and the
+window comes from the block:
+
+```julia
+foreach_block(dstate, state) do d, s
+    w = interior_cell_window(s)
+    update!(backend)(d, s, w; ndrange = w.size)    # in the kernel: sitevector(s, I), siteview(d, I)
+end
+```
+
+The arrays of one call are indexed with the same storage index, so they must
+lay out their cells alike: the same block size and halo width, and on threaded
+arrays the same tiling and thread backend. Anything else is refused before the
+kernel runs. [`mapreduce_block`](@ref)`(f, op, arrays...)` reduces a value per
+block over the blocks of this process.
+
+The block is resolved once, before the kernel's loop. That is the point of it
+on threaded storage: a loop that looks its tile up at every access, as
+`sitevector(state, I, t)` does, reloads it after every store (a 2-D
+relativistic flux loop ran 2.7 times slower that way).
+
 ## Kernel windows
 
 A `CartesianIndices` is a poor kernel argument. The windows are the same
@@ -323,4 +389,5 @@ and the check returns `true`.
 | the same with a parallel scatter and no atomics | `interior_faces(fr, d, color)`, or `FaceCheckerboard` |
 | all fields of a collection at one cell | `sitevector` to read, `siteview` to write, at the loop's storage index |
 | nearest-neighbour stencil on a GPU | `LinearCellWindow` with `cell_strides` |
+| any of the above without handling tiles, storage or ranges | `foreach_block(arrays...) do blocks... end`; the block gives the cells, faces, colours and windows |
 | several tiles | one `CellRanges(u, t)`, and one window, per tile |

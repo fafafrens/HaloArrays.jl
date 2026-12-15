@@ -25,6 +25,7 @@ include("interior_broadcast.jl")
 include("interior_broadcast_marray.jl")
 include("interior_broadcast_maybe.jl")
 include("boundary.jl")
+include("block.jl")
 include("halo_exchange.jl")
 include("gather.jl")
 include("reduction.jl")
@@ -90,6 +91,9 @@ export interior_view,
     halo_backend,
     thread_backend,
     tile_foreach,
+    foreach_block,
+    mapreduce_block,
+    HaloBlock,
     tile_mapreduce,
     field_shape,
     halo_width,
