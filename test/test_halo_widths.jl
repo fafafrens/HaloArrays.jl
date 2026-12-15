@@ -161,6 +161,10 @@ using StaticArrays
 
 end
 
+# Measured behind a function: at test scope `u` has no inferred type here (the
+# cases differ in dimension), and Julia 1.10 counts the dynamic call.
+_width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))
+
 # The same on tiles. The reference is the LocalHaloArray of the whole domain
 # with the same widths: every tile must hold the same interior and the same
 # face ghosts (the ghosts beyond two faces at once are not compared: tiles and
@@ -192,7 +196,7 @@ end
             end
         end
         @test all(same)
-        tb isa SerialBackend && @test (@allocated synchronize_halo!(u)) == 0
+        tb isa SerialBackend && @test _width_sync_allocations(u) == 0
 
         @test sum(u) ≈ sum(r) && norm(u) ≈ norm(r)
         v = similar(u); v .= 2 .* u .+ 1
