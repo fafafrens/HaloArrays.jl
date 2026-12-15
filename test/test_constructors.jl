@@ -50,11 +50,11 @@ end
     @test halo_width(a) === (1, 1)
 
     # a tuple of the wrong length has no method; unequal widths are refused on
-    # the threaded and MPI arrays for now
+    # the MPI array for now
     @test_throws MethodError LocalHaloArray(Float64, (4, 6), (1, 1, 1))
     @test_throws MethodError ThreadedHaloArray(Float64, (4, 6), (1,); dims=(1, 1))
     @test_throws ArgumentError LocalHaloArray(Float64, (4, 6), (1, -1))
-    @test_throws ArgumentError ThreadedHaloArray(Float64, (4, 6), (1, 2); dims=(1, 1))
+    @test_throws ArgumentError ThreadedHaloArray(Float64, (4, 6), (1, -1); dims=(1, 1))
     @test_throws ArgumentError HaloArray(Float64, (4, 6), (1, 0),
         CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(false, false)))
 

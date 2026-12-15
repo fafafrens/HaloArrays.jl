@@ -7,14 +7,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
-- A `LocalHaloArray` takes a halo width per dimension, including width 0:
-  `LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0))`. A dimension of width 0 has
-  no ghost cells: the halo refresh fills nothing along it and its boundary
-  condition is not used. Cell loops, broadcast, reductions (also along `dims`),
+- A `LocalHaloArray` or a `ThreadedHaloArray` takes a halo width per dimension,
+  including width 0: `LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0))`. A
+  dimension of width 0 has no ghost cells: the halo refresh fills nothing along
+  it (tiles exchange nothing across it) and its boundary condition is not used. Cell loops, broadcast, reductions (also along `dims`),
   gather, HDF5 output, collections, block loops, kernel windows and GPU storage
   work with any widths. A boundary rule receives distances up to the width of
-  its own dimension. `ThreadedHaloArray` and `HaloArray` still require equal
-  widths.
+  its own dimension. `HaloArray` still requires equal widths.
 - `foreach_block(f, arrays...)`: run a kernel once per block, passing one
   `HaloBlock` per array. A block is the storage of one tile (or of the whole
   Local or MPI array) together with its ranges, so a kernel no longer fetches

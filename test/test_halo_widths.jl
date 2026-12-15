@@ -159,8 +159,99 @@ using StaticArrays
         @test parent(u)[1, 2] == SVector(4.0, 2.0) && size(parent(u)) == (6, 3)
     end
 
-    @testset "the threaded conversion refuses widths it cannot hold yet" begin
-        u = LocalHaloArray(Float64, (4, 4), (1, 0))
-        @test_throws ArgumentError ThreadedHaloArray(u; dims=(2, 1))
+end
+
+# The same on tiles. The reference is the LocalHaloArray of the whole domain
+# with the same widths: every tile must hold the same interior and the same
+# face ghosts (the ghosts beyond two faces at once are not compared: tiles and
+# a single block fill those corners in a different order, with any widths).
+@testset "halo width per dimension (ThreadedHaloArray)" begin
+    f(I) = Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I)))
+    bcs = ((Reflecting(), Repeating()), (:periodic, :periodic), (Extrapolation(2), Antireflecting()))
+    cases = (((6, 4), (2, 1), (2, 2)), ((6, 4), (1, 0), (2, 2)), ((6, 4), (0, 2), (3, 1)), ((6, 4), (0, 0), (2, 2)),
+             ((4, 4, 6), (2, 0, 1), (2, 2, 1)), ((4, 4, 6), (0, 0, 2), (1, 2, 2)), ((4, 4, 6), (1, 2, 3), (2, 1, 2)))
+
+    @testset "$(nameof(typeof(tb))) $sz widths $w tiles $td" for tb in (SerialBackend(), ThreadsBackend()), (sz, w, td) in cases
+        N = length(sz); bc = bcs[1:N]; ts = sz .÷ td
+        u = ThreadedHaloArray(Float64, ts, w; dims=td, boundary_condition=bc, thread_backend=tb)
+        r = LocalHaloArray(Float64, sz, w; boundary_condition=bc)
+        fill_from_global_indices!(f, u); fill_from_global_indices!(f, r)
+        synchronize_halo!(u); synchronize_halo!(r)
+        @test halo_width(u) === w && all(d -> halo_width(u, d) == w[d], 1:N)
+        @test storage_size(u) == ts .+ 2 .* w && size(u) == sz
+        @test size(tile_parent(u, 1)) == ts .+ 2 .* w
+
+        same = fill(true, tile_count(u))
+        tile_foreach(u) do t
+            p = tile_parent(u, t)
+            first_owned = Tuple(first(interior_cells(CellRanges(u, t))))
+            shift = interior_to_global_index(u, t, first_owned .- w) .+ w .- first_owned
+            for I in CartesianIndices(p)
+                count(d -> !(w[d] < I[d] <= w[d] + ts[d]), 1:N) <= 1 || continue
+                same[t] &= p[I] == parent(r)[(Tuple(I) .+ shift)...]
+            end
+        end
+        @test all(same)
+        tb isa SerialBackend && @test (@allocated synchronize_halo!(u)) == 0
+
+        @test sum(u) ≈ sum(r) && norm(u) ≈ norm(r)
+        v = similar(u); v .= 2 .* u .+ 1
+        @test halo_width(v) === w && sum(v) ≈ 2sum(r) + prod(sz) && dot(u, v) ≈ dot(interior_view(r), 2 .* interior_view(r) .+ 1)
+        @test halo_width(copy(u)) === w && halo_width(zero(u)) === w
+        @test gather_haloarray(u) == interior_view(r)
+        @test occursin(string(w), repr(MIME("text/plain"), u))
+
+        q = reduce!(DimReductionPlan(u, 1), identity, +, u)
+        @test halo_width(q) === w[2:end]
+        @test gather_haloarray(q) ≈ dropdims(sum(interior_view(r); dims=1); dims=1)
+
+        # to one block and back
+        l = LocalHaloArray(u)
+        @test halo_width(l) === w && interior_view(l) == interior_view(r)
+        u2 = ThreadedHaloArray(r; dims=td)
+        @test halo_width(u2) === w && gather_haloarray(u2) == interior_view(r)
+
+        # the block loop and the two colours cover every cell once
+        foreach_block(u) do b
+            for color in 0:1, sub in interior_cells(b, color), I in sub
+                b[I] += 1
+            end
+        end
+        @test sum(u) ≈ sum(r) + prod(sz)
+    end
+
+    @testset "a tile is at least as large as the width of each dimension" begin
+        @test ThreadedHaloArray(Float64, (1, 4), (0, 2); dims=(2, 1)) isa ThreadedHaloArray
+        @test_throws ArgumentError ThreadedHaloArray(Float64, (1, 4), (2, 0); dims=(2, 1))
+    end
+
+    @testset "face loops: along the dimensions that have ghosts" begin
+        u = ThreadedHaloArray(Float64, (3, 5), (2, 0); dims=(2, 1), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> Float64(I[1]^2 + I[2]), u); synchronize_halo!(u)
+        du = zero(u)
+        foreach_block(du, u) do d, s
+            @test size(interior_faces(s, 1)) == (4, 5)
+            @test_throws ArgumentError interior_faces(s, 2)
+            e = unit_vector(s, 1)
+            for IL in interior_faces(s, 1)
+                F = s[IL + e] - s[IL]
+                d[IL] += F; d[IL + e] -= F
+            end
+        end
+        r = LocalHaloArray(u); synchronize_halo!(r); p = parent(r)
+        @test abs(sum(du)) < 1e-12
+        @test gather_haloarray(du) == [p[i + 3, j] - 2p[i + 2, j] + p[i + 1, j] for i in 1:6, j in 1:5]
+    end
+
+    @testset "collections and static cells" begin
+        m = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), (2, 0); dims=(2, 1), fields=(:a, :b), boundary_condition=:periodic)
+        @test halo_width(m) === (2, 0) && halo_width(m.a) === (2, 0)
+        fill_from_global_indices!(I -> (1.0 * I[1], 10.0 * I[2]), m); synchronize_halo!(m)
+        @test tile_parent(m.a, 1)[1, 2] == 5.0 && tile_parent(m.b, 2)[7, 3] == 30.0
+        m2 = similar(m); m2 .= m .+ 1
+        @test sum(m2) ≈ sum(m) + 60
+        s = ThreadedHaloArray(SVector{2,Float64}, (2, 3), (1, 0); dims=(2, 1), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> SVector(1.0 * I[1], 1.0 * I[2]), s); synchronize_halo!(s)
+        @test tile_parent(s, 1)[1, 2] == SVector(4.0, 2.0) && size(tile_parent(s, 1)) == (4, 3)
     end
 end

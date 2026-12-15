@@ -84,7 +84,9 @@ each tile can be updated independently on its own thread.
 - `T`: element type (defaults to `Float64` if omitted).
 - `tile_size::NTuple{N,Int}`: interior cells per tile in each dimension.
 - `halo`: ghost-cell width on each side: one number for every dimension, or a
-  tuple with one width per dimension (the widths must be equal for now).
+  tuple with one width per dimension, `(2, 1, 0)`. A dimension of width 0 has
+  no ghost cells: tiles exchange nothing along it and its boundary condition
+  is not used.
 - `dims::NTuple{N,Int}`: number of tiles in each dimension (the tile layout).
   Defaults to `(1, …, Threads.nthreads())` — one tile per thread along the last
   dimension. The global interior size is `tile_size .* dims`. Prefer layouts
@@ -138,7 +140,7 @@ function ThreadedHaloArray(::Type{T}, tile_size::NTuple{N,<:Integer}, halo::_Hal
         boundary_condition=:repeating,
         thread_backend::ThreadBackend=ThreadsBackend(),
         storage=zeros) where {T,N}
-    widths = _require_equal_widths(_require_nonnegative_widths(_halo_widths(halo, Val(N))))
+    widths = _require_nonnegative_widths(_halo_widths(halo, Val(N)))
 
     owned_tile_size = ntuple(d -> Int(tile_size[d]), Val(N))
     all(d -> d > 0, owned_tile_size) || throw(ArgumentError("tile_size entries must be positive"))
