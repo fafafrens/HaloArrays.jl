@@ -360,7 +360,8 @@ Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, commu
 # Generated, so the equal-width tuple is a literal: Julia 1.10 does not fold
 # the comparison of the widths.
 @generated function _kept_widths(::Val{H}, keep::NTuple{M,Int}) where {H,M}
-    return allequal(H) ? ntuple(_ -> H[1], M) : :(map(k -> $H[k], keep))
+    allequal(H) && return ntuple(_ -> H[1], M)
+    return Expr(:tuple, (:($H[keep[$i]]) for i in 1:M)...)
 end
 
 """
