@@ -255,3 +255,26 @@ end
         @test tile_parent(s, 1)[1, 2] == SVector(4.0, 2.0) && size(tile_parent(s, 1)) == (4, 3)
     end
 end
+
+# One rank of the MPI array (the runs with several ranks are in
+# test_mpi_halo_widths.jl): it wraps onto itself along the periodic dimensions.
+@testset "halo width per dimension (HaloArray, one rank)" begin
+    f(I) = Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I)))
+    bc = ((Reflecting(), Repeating()), (:periodic, :periodic), (Extrapolation(2), Antireflecting()))
+    topo = CartesianTopology(MPI.COMM_SELF, (1, 1, 1); periodic=(false, true, false))
+    @testset "widths $w" for w in ((2, 0, 1), (0, 0, 2), (1, 2, 3), (0, 0, 0))
+        u = HaloArray(Float64, (4, 4, 6), w, topo; boundary_condition=bc)
+        r = LocalHaloArray(Float64, (4, 4, 6), w; boundary_condition=bc)
+        fill_from_global_indices!(f, u); fill_from_global_indices!(f, r)
+        synchronize_halo!(u); synchronize_halo!(r)
+        @test halo_width(u) === w && storage_size(u) == (4, 4, 6) .+ 2 .* w
+        @test all(CartesianIndices(parent(u))) do I
+            count(d -> !(w[d] < I[d] <= w[d] + size(u, d)), 1:3) <= 1 || return true
+            parent(u)[I] == parent(r)[I]
+        end
+        @test (@allocated synchronize_halo!(u)) == 0
+        @test sum(u) ≈ sum(r) && gather_haloarray(u) == interior_view(r)
+        q = parent(reduce!(DimReductionPlan(u, (1, 3)), identity, +, u))
+        @test halo_width(q) === (w[2],) && interior_view(q) ≈ dropdims(sum(interior_view(r); dims=(1, 3)); dims=(1, 3))
+    end
+end

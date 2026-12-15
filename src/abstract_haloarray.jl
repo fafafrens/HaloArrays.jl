@@ -336,16 +336,6 @@ end
 @noinline _throw_negative_widths(halo) =
     throw(ArgumentError("halo widths must be non-negative, got $halo"))
 
-# Until every backend handles a different width per dimension, the widths of
-# an array are equal. Inlined, with the error out of line: the widths go into
-# the type of the array, and a constant must stay one through this check on
-# Julia 1.10.
-@inline function _require_equal_widths(halo::NTuple{N,Int}) where {N}
-    halo === ntuple(_ -> halo[1], Val(N)) || _throw_unequal_widths(halo)
-    return halo
-end
-@noinline _throw_unequal_widths(halo) = throw(ArgumentError(
-    "halo widths $halo differ between dimensions; this is not supported yet"))
 @inline interior_range(halo::AbstractSingleHaloArray, ::Integer) = interior_range(halo)
 @inline interior_view(halo::AbstractSingleHaloArray, ::Integer) = interior_view(halo)
 

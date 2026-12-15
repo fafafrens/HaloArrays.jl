@@ -66,7 +66,7 @@ end
 
 function build_haloarray_from_data(data::AbstractArray{T,N}, halo::NTuple{N,Int},
         topology::CartesianTopology{N}, boundary_condition_raw) where {T,N}
-    _require_equal_widths(halo)
+    _require_nonnegative_widths(halo)
     bc        = normalize_boundary_condition(boundary_condition_raw, N)
     recv_bufs = make_recv_buffers(data, halo)
     send_bufs = make_send_buffers(data, halo)
@@ -147,22 +147,29 @@ end
 @inline _has_neighbor(halo::HaloArray, ::Side{S}, ::Dim{D}) where {S,D} =
     halo.topology.neighbors[D][S] != MPI.PROC_NULL
 
+# Whether face (s, d) takes part in the exchange: it has a neighbour rank and
+# ghost cells to fill. A dimension of halo width 0 has none, so its faces post
+# no message at all (the width is a constant of the array type: the four steps
+# below compile to nothing for such a face).
+@inline _exchanges_face(halo::HaloArray, s::Side, d::Dim{D}) where {D} =
+    halo_width(halo, D) > 0 && _has_neighbor(halo, s, d)
+
 # edge slab → send buffer / recv buffer → ghost slab (`_copy_slab!`: a kernel
 # on GPU storage)
 @inline function _pack_face!(halo, s::Side{S}, d::Dim{D}) where {S,D}
-    _has_neighbor(halo, s, d) || return nothing
+    _exchanges_face(halo, s, d) || return nothing
     _copy_slab!(halo.send_bufs[D][S], edge_view(halo, s, d))
     return nothing
 end
 @inline function _unpack_face!(halo, s::Side{S}, d::Dim{D}) where {S,D}
-    _has_neighbor(halo, s, d) || return nothing
+    _exchanges_face(halo, s, d) || return nothing
     _copy_slab!(ghost_view(halo, s, d), halo.receive_bufs[D][S])
     return nothing
 end
 
 # post the face's receive and send on its slot
 @inline function _post_face!(halo, s::Side{S}, d::Dim{D}) where {S,D}
-    _has_neighbor(halo, s, d) || return nothing
+    _exchanges_face(halo, s, d) || return nothing
     nbrank = halo.topology.neighbors[D][S]
     comm = halo.topology.cart_comm
     slot = tag_send(Val(D), Val(S))
@@ -177,7 +184,7 @@ end
 
 # wait for the face's receive, unpack it, wait for its send (split finish)
 @inline function _finish_face!(halo, s::Side{S}, d::Dim{D}) where {S,D}
-    _has_neighbor(halo, s, d) || return nothing
+    _exchanges_face(halo, s, d) || return nothing
     slot = tag_send(Val(D), Val(S))
     GC.@preserve halo begin
         MPI.Wait(halo.comm_state.recv_reqs[slot])
