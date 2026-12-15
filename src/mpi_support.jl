@@ -370,7 +370,7 @@ function MPIDimReductionPlan(u::HaloArray{T,N,A,Halo}, dims;
     owned         = interior_size(u)
     reduced_owned = ntuple(i -> owned[dims_to_keep[i]], Val(M))
     new_boundary  = ntuple(i -> u.boundary_condition[dims_to_keep[i]], Val(M))
-    new_halo      = _kept_widths(Halo, dims_to_keep)
+    new_halo      = _kept_widths(Val(Halo), dims_to_keep)
     # Storage allocated like the source's (`similar` on the parent), so a
     # GPU-backed array gets a device-resident reduced output (and, through
     # build_haloarray_from_data, device send/recv buffers).
