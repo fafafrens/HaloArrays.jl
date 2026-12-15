@@ -6,12 +6,30 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `foreach_block(f, arrays...)`: run a kernel once per block, passing one
+  `HaloBlock` per array. A block is the storage of one tile (or of the whole
+  Local or MPI array) together with its ranges, so a kernel no longer fetches
+  `tile_parent`, builds `CellRanges(u, t)` / `FaceRanges(u)` or handles a tile
+  number: `interior_cells(b)`, `interior_faces(b, d)`, `unit_vector(b, d)`,
+  `b[I]`, `sitevector(b, I)`, `siteview(b, I)`, `b.field`, `eachfield(b)`,
+  `global_index(b, I)`. The block also gives the checkerboard colours and the
+  GPU kernel windows (`interior_cell_window(b[, color])`,
+  `interior_face_window(b, d[, color])`, `linear_cell_window(b[, color])`),
+  and can be passed into a KernelAbstractions kernel as it is. Arrays that do
+  not lay out their cells alike (block size, halo width, tiling, thread
+  backend) are refused. `mapreduce_block(f, op, arrays...)` reduces over the
+  blocks of this process. Speed equals the hand-written `tile_parent` loop:
+  2-D face scatter of 4 fields at 1024², 8 tiles, 2.52 ms against 2.54 ms, and
+  11.1 ms for the three-argument accessors.
+
 ### Changed
 - **Breaking:** `sitevector` and `siteview` take one level of fields. A state
   whose fields are themselves collections (`u = MultiHaloArray((; c, w))` with
   `c`, `w` collections) is refused with an `ArgumentError`; take the
-  sub-collection first: `sitevector(u.c, I)`, `siteview(du.w, I) .-= F`, and on
-  tile storage `sitevector(tile_parent(u, t).c, I)`. A site is then one
+  sub-collection first: `sitevector(u.c, I)`, `siteview(du.w, I) .-= F`, on
+  tile storage `sitevector(tile_parent(u, t).c, I)`, and on a block
+  `sitevector(b.c, I)`. A site is then one
   component per field, in field order, on the state and on its tile storage
   alike (the two used to order the components of a stacked nested collection
   differently). Nested states are unchanged everywhere else: broadcast,
