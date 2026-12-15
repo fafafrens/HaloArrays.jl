@@ -16,7 +16,10 @@ shaped like the collection's fields, without copying component values. An
 `ArrayOfHaloArray` of size `(2, 2, nx, ny, nz)` gives a 2×2 matrix whose entry
 `q[a, b]` is field `(a, b)` at the site. A `MultiHaloArray` gives a vector in
 declaration order, and a single `LocalHaloArray`, `HaloArray`, or
-`ThreadedHaloArray` a one-element vector. `size(q) == field_shape(state)` for
+`ThreadedHaloArray` a one-element vector. Site access takes **one level of
+fields**: a collection whose fields are themselves collections is refused with
+an `ArgumentError`; take the sub-collection first, `siteview(state.c, I)`.
+`size(q) == field_shape(state)` for
 collections; the number of dimensions is part of the view's type, the extents of
 an `ArrayOfHaloArray` are not. Linear indexing `q[k]` follows the column-major
 field order, and `vec(q)` gives a flat view. Array-valued cell elements are
@@ -56,8 +59,9 @@ a storage index of the correct dimension and within bounds, and a valid tile
 
 In a tile loop that also writes, resolve the tile once and index its storage:
 `siteview(tile_parent(state, t), I)` accepts what [`tile_parent`](@ref) returns
-(a padded array, or a tuple or `NamedTuple` of them, nested like the
-collection) and gives a vector of the leaf fields in the same order. On
+(a padded array, or a tuple or `NamedTuple` of them; for a nested state take
+the sub-collection's entry, `tile_parent(state, t).c`) and gives a vector of
+the fields in the same order. On
 threaded storage `siteview(state, I, t)` looks the tile up at every access,
 which the compiler cannot hoist out of a loop that stores into the fields.
 
@@ -78,6 +82,7 @@ end
 # A collection's first D - S dimensions select the field.
 @inline function siteview(state::AbstractHaloCollection{T,D,S}, I::CartesianIndex,
         tile::Union{Nothing,Integer}=nothing) where {T,D,S}
+    _check_one_level(_fields(state))
     return SiteView{T,D - S,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
 end
 
@@ -87,9 +92,11 @@ struct SiteView{T,N,C,I,K} <: AbstractArray{T,N}
     tile::K
 end
 
-# A single field uses a one-element tuple, without constructing a collection.
-@inline _site_fields(state::AbstractSingleHaloArray) = (state,)
-@inline _site_fields(state::AbstractHaloCollection) = eachfield(state)
+# Site access takes one level of fields (see "The arrays of a site" below).
+@inline _check_one_level(::Tuple{Vararg{AbstractSingleHaloArray}}) = nothing
+@inline _check_one_level(::AbstractArray) = nothing
+_check_one_level(::AbstractArray{<:AbstractHaloCollection}) = _throw_nested_site()
+_check_one_level(fields) = _throw_nested_site()
 
 Base.parent(q::SiteView) = q.state
 Base.size(q::SiteView) = _site_size(q.state)
@@ -108,28 +115,8 @@ Base.@propagate_inbounds function Base.setindex!(q::SiteView, value, k::Int)
     return q
 end
 
-# Read/write leaf `k` at the site through `_leaf_field`. A collection with a
-# leaf axis has fields of different types, so it walks its field tuple at the
-# value level instead (each step returns an element, not a leaf array of a
-# different type, which would put a type union in the hot loop).
-# These carry the caller's @inbounds to the storage access: without it every
-# site access is bounds-checked and the loop stops vectorising (2-3x slower).
-Base.@propagate_inbounds _site_get(state, k::Int, tile, I) = _cell_storage(_leaf_field(state, k), tile)[I]
-Base.@propagate_inbounds _site_get(state::FieldCollection{T,D,S,C,LeafAxis}, k::Int, tile, I) where {T,D,S,C} =
-    _concat_get(_site_fields(state), k, tile, I)
-Base.@propagate_inbounds _site_set!(state, v, k::Int, tile, I) = (_cell_storage(_leaf_field(state, k), tile)[I] = v; nothing)
-Base.@propagate_inbounds _site_set!(state::FieldCollection{T,D,S,C,LeafAxis}, v, k::Int, tile, I) where {T,D,S,C} =
-    _concat_set!(_site_fields(state), v, k, tile, I)
-_concat_get(::Tuple{}, k::Int, tile, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _concat_get(fields::Tuple, k::Int, tile, I)
-    f = first(fields); n = _leaf_count(f)
-    return k <= n ? _site_get(f, k, tile, I) : _concat_get(Base.tail(fields), k - n, tile, I)
-end
-_concat_set!(::Tuple{}, v, k::Int, tile, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _concat_set!(fields::Tuple, v, k::Int, tile, I)
-    f = first(fields); n = _leaf_count(f)
-    return k <= n ? _site_set!(f, v, k, tile, I) : _concat_set!(Base.tail(fields), v, k - n, tile, I)
-end
+# `_site_get` / `_site_set!` read and write component `k` at the site; see
+# "The arrays of a site" at the end of this file.
 
 Base.similar(::SiteView, ::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
 Base.copy(q::SiteView) = copyto!(similar(q), q)
@@ -138,69 +125,40 @@ Base.unaliascopy(::SiteView) = throw(ArgumentError(
 
 # Expose backing storage identity to Julia's alias handling, including SubArrays
 # of site views and collections that share fields in different orders.
-Base.dataids(q::SiteView) = _site_dataids(_site_fields(q.state), q.tile)
-
-# Tuple fields (single arrays, MultiHaloArray) give a statically sized id tuple;
-# a nested field contributes the ids of its own fields.
-@inline _storage_dataids(a::AbstractSingleHaloArray, tile) = Base.dataids(_cell_storage(a, tile))
-@inline _storage_dataids(c::AbstractHaloCollection, tile) = _site_dataids(_site_fields(c), tile)
-@inline _site_dataids(::Tuple{}, _) = ()
-@inline _site_dataids(fields::Tuple, tile) =
-    (_storage_dataids(first(fields), tile)..., _site_dataids(Base.tail(fields), tile)...)
-# Array field containers have a runtime field count, so their id tuple allocates.
-_site_dataids(fields, tile) = Tuple(id for field in fields
-    for id in _storage_dataids(field, tile))
-
-# Avoid allocating a runtime-sized tuple of storage ids on ordinary copies and
-# broadcasts. dataids remains the fallback for wrappers such as SubArray.
-# The checks descend to the leaves, like `_storage_dataids`.
-_storage_mightalias(f::AbstractSingleHaloArray, tile, a) = Base.mightalias(_cell_storage(f, tile), a)
-_storage_mightalias(c::AbstractHaloCollection, tile, a) =
-    any(field -> _storage_mightalias(field, tile, a), _site_fields(c))
+# `Base.dataids(::SiteView)` and `_storage_mightalias` are defined with "The
+# arrays of a site" at the end of this file.
 Base.mightalias(q::SiteView, a::AbstractArray) = _storage_mightalias(q.state, q.tile, a)
 Base.mightalias(a::AbstractArray, q::SiteView) = Base.mightalias(q, a)
 Base.mightalias(q::SiteView, r::SiteView) = _storage_mightalias(q.state, q.tile, r)
 
 # ─── Static site vectors ─────────────────────────────────────────────────────
-# The number of leaf fields of a state whose field containers are tuples or
-# NamedTuples all the way down to the single arrays (a MultiHaloArray, nested
-# or not): every container is a type parameter, so the count is a property of
-# the type. `_n_leaf_type` walks the type tree; `:foldable` lets the compiler
-# evaluate the call on the concrete type at compile time, so `SVector` gets a
-# static length. Without it, inference follows the recursion itself and gives
-# up on nested collections (recursion limit), leaving the length dynamic. A
-# collection with an Array-backed field container anywhere in the tree has a
-# runtime field count: the walk reaches that container and throws a clear
-# ArgumentError, with the explicit form to use instead.
-Base.@assume_effects :foldable _n_leaf_type(::Type{<:AbstractSingleHaloArray}) = 1
-Base.@assume_effects :foldable _n_leaf_type(::Type{<:FieldCollection{T,D,S,C}}) where
-        {T,D,S,C<:Union{Tuple,NamedTuple}} =
-    sum(_n_leaf_type, fieldtypes(C); init = 0)
-_n_leaf_type(::Type{S}) where {S<:FieldCollection} = throw(ArgumentError(
+# `sitevector` needs the number of fields in the type of the state: a field
+# container that is a tuple or a NamedTuple of single arrays. A collection with
+# an Array-backed container has a runtime field count and is refused with the
+# explicit form to use instead.
+@noinline _throw_runtime_field_count(::Type{S}) where {S} = throw(ArgumentError(
     "sitevector needs the field count in the type: `$(nameof(S))` with field container " *
     "`$(nameof(fieldtype(S, :arrays)))` has a runtime number of fields (an Array-backed " *
-    "ArrayOfHaloArray, possibly nested inside a MultiHaloArray). Use " *
+    "ArrayOfHaloArray). Use " *
     "`SVector{N}(siteview(state, I))` with an explicit N."))
 
 """
     sitevector(state, I::CartesianIndex[, tile]) -> SVector{N}
     sitevector(tile_parent(state, tile), I::CartesianIndex) -> SVector{N}
 
-The `N` leaf fields of `state` at local padded-storage index `I` as a **static
-vector**, in the order of [`siteview`](@ref). `N` is read off the type of
-`state`, so it is a compile-time constant: a `MultiHaloArray` with fields
-`(:E, :Mx, :My, :D)` gives an `SVector{4}`, a nested `MultiHaloArray((; c, w))`
-of two such collections with 4 + 6 fields an `SVector{10}`, and a single halo
-array an `SVector{1}`. The result is a copy of the values, not a view; write
-back through `siteview(state, I) .= v`.
+The `N` fields of `state` at local padded-storage index `I` as a **static
+vector**, in field order. `N` is read off the type of `state`, so it is a
+compile-time constant: a `MultiHaloArray` with fields `(:E, :Mx, :My, :D)`
+gives an `SVector{4}` and a single halo array an `SVector{1}`. The result is a
+copy of the values, not a view; write back through `siteview(state, I) .= v`.
 
-Supported: single halo arrays, and collections whose field containers are
-tuples or `NamedTuple`s down to the single arrays, i.e. a `MultiHaloArray`
-whose fields are single arrays or again such collections. An `ArrayOfHaloArray`
-backed by an `Array` has a runtime field count, so it is not supported, whether
-on its own or nested inside a `MultiHaloArray`; the call throws an
-`ArgumentError` saying so, and `SVector{N}(siteview(state, I))` with an
-explicit `N` is the form to use there.
+Supported: single halo arrays, and collections whose field container is a
+tuple or a `NamedTuple` of single arrays. Site access takes one level of
+fields: for a nested state `u = MultiHaloArray((; c, w))` read each
+sub-collection, `sitevector(u.c, I)` and `sitevector(u.w, I)`; `sitevector(u, I)`
+throws an `ArgumentError` saying so. An `ArrayOfHaloArray` backed by an `Array`
+has a runtime field count and is refused too; `SVector{N}(siteview(state, I))`
+with an explicit `N` is the form to use there.
 
 Compiles to one load per field, no allocation, the same code as writing
 `SVector{N}(siteview(state, I))` by hand. Index and tile conventions are those
@@ -239,14 +197,15 @@ i, s = cell_linear_index(w, J), cell_strides(w)
 siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
 ```
 """
-Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex,
-        tile::Union{Nothing,Integer}=nothing) =
-    SVector{_n_leaf_type(typeof(state))}(siteview(state, I, tile))
+Base.@propagate_inbounds sitevector(state::AbstractHaloArray{T}, I::CartesianIndex,
+        tile::Union{Nothing,Integer}=nothing) where {T} =
+    _static_site(T, _site_values(state, tile, I))
+@inline _static_site(::Type{T}, values::NTuple{N,Any}) where {T,N} = SVector{N,T}(values)
 
 # ─── Site access on the storage of one tile ──────────────────────────────────
 # `tile_parent(state, t)` resolves the tile once: a padded array for a single
-# field, a tuple or NamedTuple of them for a collection, nested like the
-# collection. The accessors below read and write a site of that storage, so a
+# field, a tuple or NamedTuple of them for a collection (nested like the
+# collection: site access takes one level, `tile_parent(state, t).c`). The accessors below read and write a site of that storage, so a
 # tile loop looks the tile up once instead of at every access. On threaded
 # storage the lookup is a load from the tile vector, which the compiler cannot
 # hoist out of a loop that also stores into field arrays.
@@ -258,58 +217,12 @@ struct _TileSite{S<:_TileStorage}
     storage::S
 end
 
-@inline _n_leaves(::DenseArray) = 1
-@inline _n_leaves(s::NamedTuple) = _n_leaves(Tuple(s))
-@inline _n_leaves(::Tuple{}) = 0
-@inline _n_leaves(s::Tuple) = _n_leaves(first(s)) + _n_leaves(Base.tail(s))
-
-@inline _leaf_eltype(a::DenseArray) = eltype(a)
-# The tile storage of an Array-backed ArrayOfHaloArray is an array of arrays: a
-# runtime field count, which the tuple walks below cannot unroll.
-_leaf_eltype(::DenseArray{<:DenseArray}) = _throw_array_of_storages()
 @noinline _throw_array_of_storages() = throw(ArgumentError(
     "site access on tile storage needs a padded array or a tuple/NamedTuple of them; " *
     "an array of arrays (the tile storage of an Array-backed ArrayOfHaloArray) has a " *
     "runtime number of fields. Use `siteview(state, I, tile)` on the collection."))
-@inline _leaf_eltype(s::_TileFields) = promote_type(map(_leaf_eltype, Tuple(s))...)
 
-# The values of every leaf at `I`, as one flat tuple in declaration order.
-Base.@propagate_inbounds _site_values(a::DenseArray, I) = (a[I],)
-_site_values(::DenseArray{<:DenseArray}, I) = _throw_array_of_storages()
-Base.@propagate_inbounds _site_values(s::NamedTuple, I) = _site_values(Tuple(s), I)
-@inline _site_values(::Tuple{}, I) = ()
-Base.@propagate_inbounds _site_values(s::Tuple, I) =
-    (_site_values(first(s), I)..., _site_values(Base.tail(s), I)...)
-
-# Leaf `k` at `I`: the walk of `_concat_get`, on arrays instead of fields.
-Base.@propagate_inbounds _leaf_get(a::DenseArray, k::Int, I) = a[I]
-Base.@propagate_inbounds _leaf_get(s::NamedTuple, k::Int, I) = _leaf_get(Tuple(s), k, I)
-_leaf_get(::Tuple{}, k::Int, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _leaf_get(s::Tuple, k::Int, I)
-    f = first(s); n = _n_leaves(f)
-    return k <= n ? _leaf_get(f, k, I) : _leaf_get(Base.tail(s), k - n, I)
-end
-Base.@propagate_inbounds _leaf_set!(a::DenseArray, v, k::Int, I) = (a[I] = v; nothing)
-Base.@propagate_inbounds _leaf_set!(s::NamedTuple, v, k::Int, I) = _leaf_set!(Tuple(s), v, k, I)
-_leaf_set!(::Tuple{}, v, k::Int, I) = throw(BoundsError((), k))
-Base.@propagate_inbounds function _leaf_set!(s::Tuple, v, k::Int, I)
-    f = first(s); n = _n_leaves(f)
-    return k <= n ? _leaf_set!(f, v, k, I) : _leaf_set!(Base.tail(s), v, k - n, I)
-end
-
-@inline _site_size(s::_TileSite) = (_n_leaves(s.storage),)
-Base.@propagate_inbounds _site_get(s::_TileSite, k::Int, ::Nothing, I) = _leaf_get(s.storage, k, I)
-Base.@propagate_inbounds _site_set!(s::_TileSite, v, k::Int, ::Nothing, I) = _leaf_set!(s.storage, v, k, I)
 Base.parent(q::SiteView{T,N,<:_TileSite}) where {T,N} = q.state.storage
-
-@inline _leaf_dataids(a::DenseArray) = Base.dataids(a)
-@inline _leaf_dataids(s::NamedTuple) = _leaf_dataids(Tuple(s))
-@inline _leaf_dataids(::Tuple{}) = ()
-@inline _leaf_dataids(s::Tuple) = (_leaf_dataids(first(s))..., _leaf_dataids(Base.tail(s))...)
-Base.dataids(q::SiteView{T,N,<:_TileSite}) where {T,N} = _leaf_dataids(q.state.storage)
-_leaf_mightalias(f::DenseArray, a) = Base.mightalias(f, a)
-_leaf_mightalias(s::_TileFields, a) = any(f -> _leaf_mightalias(f, a), Tuple(s))
-_storage_mightalias(s::_TileSite, ::Nothing, a) = _leaf_mightalias(s.storage, a)
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
 # linear form computes one offset per site instead of one per field, which is
@@ -321,45 +234,101 @@ const _SiteIndex = Union{CartesianIndex,Integer}
         _TileSite(storage), I, nothing)
 
 Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
-    SVector(_site_values(storage, I))
+    SVector(_site_values(_TileSite(storage), nothing, I))
+
+# ─── The arrays of a site ────────────────────────────────────────────────────
+# A site has one component per array of its state: a single array has one, a
+# collection one per field, tile storage one per array. `_leaf_arrays` gives
+# those arrays as a tuple, in field order; reading a component, writing one,
+# `sitevector`, the broadcast assignment and alias detection are ordinary code
+# on that tuple.
+#
+# Site access takes ONE level of fields. A state whose fields are themselves
+# collections is refused: take the sub-collection first,
+# `sitevector(state.c, I)`. One level has one possible component order (the
+# order of the fields) and needs no flattening; nested states would need a
+# rule for interleaving their leaves and code generated per state type.
+#
+# A collection that holds its fields in an `Array` has a run-time number of
+# components: `_leaf_arrays` is `nothing` for it and the accessors go through
+# the field container, by dispatch on `::Nothing`.
+@inline _leaf_arrays(state::AbstractSingleHaloArray, tile) = (_cell_storage(state, tile),)
+@inline _leaf_arrays(state::AbstractHaloCollection, tile) = _field_arrays(_fields(state), tile)
+@inline _leaf_arrays(state::_TileSite, tile) = _storage_arrays(state.storage)
+
+@inline _field_arrays(fields::Tuple{Vararg{AbstractSingleHaloArray}}, tile) =
+    _static_map(field -> _cell_storage(field, tile), fields)
+@inline _field_arrays(::AbstractArray, tile) = nothing
+_field_arrays(fields, tile) = _throw_nested_site()
+
+@inline _storage_arrays(array::DenseArray) = (array,)
+@inline _storage_arrays(::DenseArray{<:DenseArray}) = nothing
+@inline _storage_arrays(arrays::Tuple) = _static_map(_leaf_storage, arrays)
+@inline _storage_arrays(arrays::NamedTuple) = _storage_arrays(_field_tuple(arrays))
+@inline _leaf_storage(array::DenseArray) = array
+_leaf_storage(storage) = _throw_nested_site()               # the storage of a sub-collection
+_leaf_storage(::DenseArray{<:DenseArray}) = _throw_nested_site()
+
+@noinline _throw_nested_site() = throw(ArgumentError(
+    "site access takes one level of fields, and this state has fields that are themselves " *
+    "collections. Take the sub-collection first: `sitevector(state.c, I)`, `siteview(state.c, I)`."))
+
+@inline _site_arrays(q::SiteView) = _leaf_arrays(q.state, q.tile)
+
+# One component. A state without static leaves goes through its field container.
+Base.@propagate_inbounds _component(arrays::Tuple, state, k, tile) = arrays[k]
+Base.@propagate_inbounds _component(::Nothing, state, k, tile) = _cell_storage(_nth_field(_fields(state), k), tile)
+Base.@propagate_inbounds _site_get(state, k::Int, tile, I) =
+    _component(_leaf_arrays(state, tile), state, k, tile)[I]
+Base.@propagate_inbounds _site_set!(state, v, k::Int, tile, I) =
+    (_component(_leaf_arrays(state, tile), state, k, tile)[I] = v; nothing)
+
+# Every component, as a tuple in site order.
+struct _CellAt{I}
+    index::I
+end
+Base.@propagate_inbounds (at::_CellAt)(array) = array[at.index]
+Base.@propagate_inbounds _site_values(state, tile, I) = _values_at(_leaf_arrays(state, tile), state, I)
+Base.@propagate_inbounds _values_at(arrays::Tuple, state, I) = _static_map(_CellAt(I), arrays)
+_values_at(::Nothing, state::_TileSite, I) = _throw_array_of_storages()
+_values_at(::Nothing, state, I) = _throw_runtime_field_count(typeof(state))
+
+# Number and common element type of the leaves of tile storage.
+@inline _n_leaves(storage::_TileStorage) = _leaf_count_of(_leaf_arrays(_TileSite(storage), nothing))
+@inline _leaf_count_of(::Tuple{Vararg{Any,N}}) where {N} = N
+_leaf_count_of(::Nothing) = _throw_array_of_storages()
+@inline _leaf_eltype(storage::_TileStorage) = _leaf_eltype_of(_leaf_arrays(_TileSite(storage), nothing))
+@inline _leaf_eltype_of(arrays::Tuple) = _static_mapreduce(eltype, promote_type, arrays)
+_leaf_eltype_of(::Nothing) = _throw_array_of_storages()
+@inline _site_size(s::_TileSite) = (_n_leaves(s.storage),)
+
+# Alias detection, for Base's broadcast: does any leaf share memory with `a`?
+@inline _storage_mightalias(state, tile, a) = _any_leaf_aliases(_leaf_arrays(state, tile), state, tile, a)
+@inline _any_leaf_aliases(arrays::Tuple, state, tile, a) = _static_mapreduce(array -> Base.mightalias(array, a), |, arrays)
+_any_leaf_aliases(::Nothing, state::_TileSite, tile, a) = _throw_array_of_storages()
+_any_leaf_aliases(::Nothing, state, tile, a) = any(field -> Base.mightalias(_cell_storage(field, tile), a), _fields(state))
+Base.dataids(q::SiteView) = _leaf_dataids(_site_arrays(q), q)
+_leaf_dataids(arrays::Tuple, q) = _static_mapreduce(Base.dataids, (ids, more) -> (ids..., more...), arrays)
+_leaf_dataids(::Nothing, q) = Tuple(id for field in _fields(q.state) for id in Base.dataids(_cell_storage(field, q.tile)))
 
 # ─── Static writes into a site ───────────────────────────────────────────────
 # `siteview(d, I) .-= F` is, in Base, the loop `q[k] = q[k] - F[k]` over a
-# run-time `k`, and every `q[k]` has to find which field holds component `k`
-# by walking the field tuple (the fields have different types, so the tuple
-# cannot be indexed with a run-time `k`). That walk costs about n² comparisons
-# per site for n fields: a face scatter of 11 fields ran 2 to 3 times slower
-# than per-field stores written by hand, and 4 times slower with 4 fields.
-#
-# When the number of leaf fields is part of the type (tuple-backed collections,
-# single arrays, tile storage) the same assignment is written out here one
-# store per component, each with its position as a literal, so the walk is
-# resolved at compile time. Shape checks and alias handling are Base's
-# (`preprocess`); a site with a run-time field count keeps Base's loop.
-#
-# The count is read from the state's type while the method is generated, not
-# by the optimiser: a GPU compiler does not fold such a computation, and the
-# kernel would fail to compile.
-_static_leaf_count(::Type{<:AbstractSingleHaloArray}) = 1
-_static_leaf_count(::Type{<:DenseArray}) = 1
-_static_leaf_count(::Type{<:FieldCollection{T,D,S,C}}) where {T,D,S,C<:_TileFields} = _static_leaf_count(C)
-_static_leaf_count(::Type{C}) where {C<:_TileFields} = _sum_leaf_counts(map(_static_leaf_count, fieldtypes(C)))
-_static_leaf_count(::Type{_TileSite{S}}) where {S} = _static_leaf_count(S)
-_static_leaf_count(::Type) = nothing            # an Array-backed field container: run-time count
-_sum_leaf_counts(counts::Tuple{Vararg{Int}}) = sum(counts; init = 0)
-_sum_leaf_counts(::Tuple) = nothing             # a run-time count somewhere below
+# run-time `k`. Here it is one store per leaf array, each paired with its
+# position. Shape checks and alias handling are Base's (`preprocess`); a site
+# with a run-time field count, and a matrix-shaped site, keep Base's loop.
+struct _StoreAt{S,I}
+    source::S
+    index::I
+end
+@inline (store::_StoreAt)(array, k) = (@inbounds array[store.index] = store.source[k]; nothing)
+@inline _leaf_positions(::Tuple{Vararg{Any,N}}) where {N} = ntuple(identity, Val(N))
 
-@generated function Base.copyto!(q::SiteView{T,1,S}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,S}
-    n = _static_leaf_count(S)
-    n === nothing && return :(invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc))
-    stores = (:(q[$k] = src[$k]) for k in 1:n)
-    return quote
-        $(Expr(:meta, :inline))
-        axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
-        src = Base.Broadcast.preprocess(q, bc)
-        @inbounds begin
-            $(stores...)
-        end
-        return q
-    end
+@inline Base.copyto!(q::SiteView{T,1}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T} =
+    _site_assign!(_site_arrays(q), q, bc)
+_site_assign!(::Nothing, q::SiteView, bc) =
+    invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, q, bc)
+@inline function _site_assign!(arrays::Tuple, q::SiteView, bc)
+    axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
+    _static_map(_StoreAt(Base.Broadcast.preprocess(q, bc), q.index), arrays, _leaf_positions(arrays))
+    return q
 end

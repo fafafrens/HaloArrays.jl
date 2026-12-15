@@ -42,7 +42,7 @@ end
 # metadata (BCs, topology, field names). Adapt each field/inner array through
 # the methods above and rebuild the same wrapper.
 Adapt.adapt_structure(to, c::FieldCollection) =
-    _rebuild_collection(map(a -> Adapt.adapt(to, a), getfield(c, :arrays)))
+    _rebuild_collection(_static_map(a -> Adapt.adapt(to, a), getfield(c, :arrays)))
 # Preserve the stored flag rather than recomputing it — adaptation must not
 # change whether a rank's value is active.
 Adapt.adapt_structure(to, m::MaybeHaloArray) =

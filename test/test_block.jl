@@ -143,7 +143,9 @@ using StaticArrays
         nested = MultiHaloArray((; p=a(), q=MultiHaloArray((; x=a(), y=a()))))
         foreach_block(nested) do b
             I = first(interior_cells(b))
-            siteview(b, I) .= SVector(1.0, 2.0, 3.0)
+            @test_throws ArgumentError siteview(b, I)          # site access takes one level: the sub-block
+            b.p[I] = 1.0
+            siteview(b.q, I) .= SVector(2.0, 3.0)
             @test b.p[I] == 1.0 && b.q.y[I] == 3.0 && sitevector(b.q, I) === SVector(2.0, 3.0)
         end
         # a halo-0 array has cell loops, and no face loops

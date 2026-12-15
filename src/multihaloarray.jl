@@ -52,7 +52,7 @@ number of leaf fields; a single halo array has field shape `()`.
 @inline field_shape(c::AbstractHaloCollection) =
     (_container_shape(c)..., field_shape(_first_field(c))...)
 @inline field_shape(c::FieldCollection{T,D,S,C,LeafAxis}) where {T,D,S,C} =
-    (sum(_leaf_count, _fields(c)),)
+    (_static_mapreduce(_leaf_count, +, _fields(c)),)
 @inline field_shape(::AbstractSingleHaloArray) = ()
 @inline _container_shape(mha::MultiHaloArray) = (length(getfield(mha, :arrays)),)
 # parent (the field NamedTuple) and field_storages (the storage NamedTuple) are

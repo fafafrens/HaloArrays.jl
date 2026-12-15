@@ -636,7 +636,7 @@ end
     neighbor_tile_id(_first_field(mha), tile_id, dim, side)
 @inline is_root(mha::AbstractHaloCollection; root::Integer=0) =
     is_root(_first_field(mha); root=root)
-@inline is_active(mha::AbstractHaloCollection) = all(is_active, _fields(mha))
+@inline is_active(mha::AbstractHaloCollection) = _static_mapreduce(is_active, &, _fields(mha))
 # One topology per collection: the communicator is any field's.
 @inline communicator(mha::AbstractHaloCollection) = communicator(first(_fields(mha)))
 
@@ -645,15 +645,60 @@ end
 # first compiled: once inference had widened the call (e.g. after a first call from inside
 # a two-argument `foreach` closure), every `synchronize_halo!` went through a dynamic
 # `foreach(f!::Function, fields)` that boxed the collection and its field tuple (384 bytes
-# for ten fields). A field tuple is walked with `first`/`tail`, which unrolls into one
-# static call per field; field arrays (`ArrayOfHaloArray`) keep the plain loop.
+# for ten fields). A field tuple gets one static call per field, written out by a
+# generated method (for any number of fields); field arrays (`ArrayOfHaloArray`) keep
+# the plain loop.
 function foreach_field!(f!::F, mha::AbstractHaloCollection) where {F}
     _foreach_unrolled(f!, _fields(mha))
     return nothing
 end
-@inline _foreach_unrolled(f!::F, fields::Tuple) where {F} = (f!(first(fields)); _foreach_unrolled(f!, Base.tail(fields)))
-@inline _foreach_unrolled(::F, ::Tuple{}) where {F} = nothing
 @inline _foreach_unrolled(f!::F, fields) where {F} = foreach(f!, fields)
+@inline _foreach_unrolled(f!::F, fields::Tuple) where {F} = (_static_map(f!, fields); nothing)
+
+# ---- field containers of any length ---------------------------------------
+# A field tuple is heterogeneous (boundary conditions are type parameters) and
+# can be long. Base stops specialising `map`, `Base.tail`, splatting and the
+# reductions on tuples of more than 32 elements: results stop being inferred,
+# and code that was allocation-free starts dispatching at run time (with 33
+# fields `tile_parent` of a collection returned an abstract type, so every loop
+# on it was dynamic). The three generated helpers below write one call per
+# field, with the position as a literal, for a tuple of any length; all other
+# code that visits the fields is ordinary code built on them. A field array
+# (`ArrayOfHaloArray`) is homogeneous and keeps Base's functions.
+
+# The values of a field container as a tuple (`values(::NamedTuple)` splats,
+# which allocates above 32 fields); a tuple or an array is returned as it is.
+@inline _field_tuple(fields) = fields
+@generated function _field_tuple(nt::NamedTuple)
+    N = fieldcount(nt)
+    return :(Base.@_inline_meta; Base.Cartesian.@ntuple $N i -> getfield(nt, i))
+end
+
+# `(f(a[1], b[1], ...), f(a[2], b[2], ...), ...)` for tuples of one length.
+@generated function _static_map(f::F, a::Tuple{Vararg{Any,N}}, others::Vararg{Tuple{Vararg{Any,N}},M}) where {F,N,M}
+    return quote
+        Base.@_inline_meta
+        Base.@_propagate_inbounds_meta
+        Base.Cartesian.@ntuple $N i -> f(a[i], (Base.Cartesian.@ntuple $M m -> others[m][i])...)
+    end
+end
+@inline _static_map(f::F, nt::NamedTuple{names}) where {F,names} = NamedTuple{names}(_static_map(f, _field_tuple(nt)))
+@inline _static_map(f::F, fields::AbstractArray) where {F} = map(f, fields)
+# anything else (two field arrays, or two containers that do not match): the
+# broadcast rejects a length mismatch
+@inline _static_map(f::F, a, b) where {F} = f.(a, b)
+
+# `op(op(f(t[1]), f(t[2])), ...)`, left to right.
+@inline _static_mapreduce(f::F, op::OP, fields) where {F,OP} = mapreduce(f, op, fields)
+@generated function _static_mapreduce(f::F, op::OP, t::Tuple{Vararg{Any,N}}) where {F,OP,N}
+    N == 0 && return :(throw(ArgumentError("reducing over an empty field tuple")))
+    return quote
+        Base.@_inline_meta
+        acc = f(t[1])
+        Base.Cartesian.@nexprs $(N - 1) i -> acc = op(acc, f(t[i + 1]))
+        return acc
+    end
+end
 
 @inline function _check_global_scalar_indices(halo::AbstractHaloArray{T,N}, I::Tuple) where {T,N}
     # Fewer indices than dimensions is a LINEAR-indexing attempt (`u[3]` on a

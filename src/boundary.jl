@@ -410,7 +410,7 @@ Iterate the underlying field arrays of a [`MultiHaloArray`](@ref) (in declared
 order) or an [`ArrayOfHaloArray`](@ref) (in index order) uniformly — useful when
 writing a coupled boundary condition that reads/writes every field.
 """
-@inline eachfield(state::AbstractHaloCollection) = values(state.arrays)
+@inline eachfield(state::AbstractHaloCollection) = _fields(state)
 
 """
     is_physical_boundary(field, Side(s), Dim(d)) -> Bool

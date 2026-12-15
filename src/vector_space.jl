@@ -56,14 +56,14 @@ end
 # `AbstractArray` interface and allocates O(N) every call. ‖x‖₂ = √Σ_f ‖x_f‖²,
 # ‖x‖_∞ = maxₚ ‖x_f‖_∞, ‖x‖_p = (Σ_f ‖x_f‖_p^p)^{1/p}.
 LinearAlgebra.norm(x::AbstractHaloCollection) =
-    sqrt(_global(sum(f -> _local_sum(_elt_abs2, f), eachfield(x)), +, communicator(x)))
+    sqrt(_global(_static_mapreduce(f -> _local_sum(_elt_abs2, f), +, eachfield(x)), +, communicator(x)))
 function LinearAlgebra.norm(x::AbstractHaloCollection, p::Real)
     p == 2    && return norm(x)
-    p == 1    && return sum(f -> norm(f, 1), eachfield(x))
-    p == Inf  && return maximum(f -> norm(f, Inf), eachfield(x))
-    p == -Inf && return minimum(f -> norm(f, -Inf), eachfield(x))
-    p == 0    && return sum(f -> norm(f, 0), eachfield(x))
-    return sum(f -> norm(f, p)^p, eachfield(x))^(1 / p)
+    p == 1    && return _static_mapreduce(f -> norm(f, 1), +, eachfield(x))
+    p == Inf  && return _static_mapreduce(f -> norm(f, Inf), max, eachfield(x))
+    p == -Inf && return _static_mapreduce(f -> norm(f, -Inf), min, eachfield(x))
+    p == 0    && return _static_mapreduce(f -> norm(f, 0), +, eachfield(x))
+    return _static_mapreduce(f -> norm(f, p)^p, +, eachfield(x))^(1 / p)
 end
 
 # ---- inner product (global reduction) ---------------------------------------

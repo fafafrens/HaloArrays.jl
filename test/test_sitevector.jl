@@ -83,14 +83,15 @@ end
         @test sitevector(c, I)[1] == 100.0
         parent(c.E)[I] = 1.0
 
-        # Nested collection: leaf count is the sum over children, siteview order.
+        # One level of fields. A nested collection is refused, with the fix in
+        # the message: take the sub-collection first.
         u = MultiHaloArray((; c, w))
-        qu = @inferred sitevector(u, I)
-        @test qu isa SVector{10,Float64}
-        @test qu == vcat(sitevector(c, I), sitevector(w, I))
-        @test qu == collect(siteview(u, I))
-        uu = MultiHaloArray((; u, c))                        # two levels deep: 10 + 4
-        @test (@inferred sitevector(uu, I)) isa SVector{14,Float64}
+        @test_throws ArgumentError sitevector(u, I)
+        @test_throws ArgumentError siteview(u, I)
+        err = try sitevector(u, I); nothing catch e; e end
+        @test occursin("Take the sub-collection first", err.msg)
+        @test (@inferred sitevector(u.c, I)) === q
+        @test (@inferred sitevector(u.w, I)) === SVector(10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
 
         # Single halo array: one-element vector.
         s = LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:periodic)
@@ -109,15 +110,14 @@ end
         @test (@inferred sitevector(t, It, 1)) === SVector(1.0, 2.0, 3.0)
         @test_throws ArgumentError sitevector(t, It)
 
-        # Array-backed field containers have a runtime field count: a clear error,
-        # on their own and nested inside a MultiHaloArray (which is a valid state).
+        # Array-backed field containers have a runtime field count: a clear error.
         arr = ArrayOfHaloArray(LocalHaloArray, Float64, (4,), (6, 5), 1; boundary_condition=:periodic)
-        @test_throws ArgumentError sitevector(arr, I)
+        @test siteview(arr, I) isa AbstractArray                 # siteview itself is fine
+        err = try sitevector(arr, I); nothing catch e; e end
+        @test err isa ArgumentError && occursin("runtime number of fields", err.msg)
         nested_arr = MultiHaloArray((; q = ArrayOfHaloArray([copy(c.E), copy(c.Mx)]), p = arr))
-        @test siteview(nested_arr, I) isa AbstractArray          # siteview itself is fine
-        @test_throws ArgumentError sitevector(nested_arr, I)
-        err = try sitevector(nested_arr, I); nothing catch e; e end
-        @test occursin("runtime number of fields", err.msg)
+        @test_throws ArgumentError siteview(nested_arr, I)       # nested: refused
+        @test siteview(nested_arr.p, I) isa AbstractArray
     end
 
     @testset "allocation" begin
@@ -125,9 +125,10 @@ end
         t = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(1, 1),
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         du = similar(c); fill!(du, 0.0)
-        read_static!(acc, c); read_static!(acc, u); read_static!(acc, t, 1); kernel!(du, c, I)
+        uw = u.w                                   # a field of a nested state, taken once
+        read_static!(acc, c); read_static!(acc, uw); read_static!(acc, t, 1); kernel!(du, c, I)
         @test @allocated(read_static!(acc, c)) == 0
-        @test @allocated(read_static!(acc, u)) == 0                    # nested 4 + 6
+        @test @allocated(read_static!(acc, uw)) == 0
         @test @allocated(read_static!(acc, t, 1)) == 0                 # threaded, with tile
         @test @allocated(kernel!(du, c, I)) == 0
         @test siteview(du, I) == -4 .* siteview(c, I)
@@ -139,9 +140,9 @@ end
         hand   = min_ns_per_read(read_hand!, c)
         static = min_ns_per_read(read_static!, c)
         @test static <= 3 * hand + 2.0           # +2 ns absolute slack at the ns scale
-        # And well under the cost of materialising a Vector from the view.
-        @test static < min_ns_per_read(read_vector!, c)
-        @info "sitevector timing" hand_ns = hand sitevector_ns = static
+        # `collect(siteview(...))` is reported for contrast only: with one load per
+        # leaf the compiler can now elide the Vector, so it is no longer slower.
+        @info "sitevector timing" hand_ns = hand sitevector_ns = static collect_ns = min_ns_per_read(read_vector!, c)
     end
 
     @testset "on tile storage: tile_parent(state, t)" begin
@@ -198,16 +199,18 @@ end
         @test (@inferred sitevector(s1.a, i)) === SVector(8.0)
         siteview(s1, i) .= before
 
-        # Nested like the collection, leaves in siteview order; mixed types promote.
+        # Tile storage of a nested state: one level at a time, like the state.
         u = MultiHaloArray((; c, w))
         su = tile_parent(u, 1)
-        @test (@inferred sitevector(su, I)) === sitevector(u, I)
-        @test siteview(su, I) == siteview(u, I)
-        siteview(su, I)[5] = -10.0
+        @test_throws ArgumentError sitevector(su, I)
+        @test_throws ArgumentError siteview(su, I)
+        @test (@inferred sitevector(su.w, I)) === sitevector(w, I)
+        siteview(su.w, I)[1] = -10.0
         @test parent(w.pixx)[I] == -10.0
         parent(w.pixx)[I] = 10.0
+        # Mixed element types promote.
         f32 = LocalHaloArray(Float32, (6, 5), 1; boundary_condition=:periodic)
-        mixed = (parent(c.E), (parent(f32), parent(c.D)))
+        mixed = (parent(c.E), parent(f32), parent(c.D))
         @test (@inferred sitevector(mixed, I)) isa SVector{3,Float64}
         @test eltype(siteview(mixed, I)) == Float64
         siteview(mixed, I)[2] = 0.5
@@ -321,9 +324,9 @@ end
         end
         @test sitevector(m, J) == reverse(7 .+ v)
 
-        # Mixed element types convert per field; nested collections count their leaves.
+        # Mixed element types convert per field.
         f32 = LocalHaloArray(Float32, (6, 5), 1; boundary_condition=:periodic)
-        mixed = MultiHaloArray((; a = copy(c.E), b = f32, n = MultiHaloArray((; x = copy(c.E), y = copy(c.E)))))
+        mixed = MultiHaloArray((; a = copy(c.E), b = f32, x = copy(c.E), y = copy(c.E)))
         qm = siteview(mixed, I)
         qm .= SVector(1.5, 2.5, 3.5, 4.5)
         @test parent(f32)[I] === 2.5f0
@@ -340,5 +343,75 @@ end
         qmat = siteview(mat, I)
         qmat .= [1.0 3.0; 2.0 4.0]; qmat .*= 2
         @test qmat == [2.0 6.0; 4.0 8.0]
+    end
+
+    @testset "more than 32 fields: no cliff" begin
+        # Base stops specialising tuple operations above 32 elements. A walk
+        # over the field tuple then allocated per cell and ran thousands of
+        # times slower (33 fields: 41 µs and 38 kB per site write).
+        rd(s, cr) = (a = 0.0; @inbounds for J in interior_cells(cr); a += sum(sitevector(s, J)); end; a)
+        rd0(s, cr) = (rd(s, cr); nothing)      # `@allocated` of a call returning a Float64 counts its box on Julia 1.10
+        wr!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .= v; end; nothing)
+        acc!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .-= v; end; nothing)
+        idx!(d, cr, v) = (@inbounds for J in interior_cells(cr); q = siteview(d, J); for k in eachindex(q); q[k] += v[k]; end; end; nothing)
+        for k in (32, 33, 40)
+            m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
+                               fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
+            cr = CellRanges(m); v = SVector{k}(ntuple(Float64, k)); J = first(interior_cells(cr))
+            for target in (m, tile_parent(m, 1))
+                wr!(target, cr, v)
+                @test sitevector(target, J) === v
+                @test rd(target, cr) == 30 * sum(v)
+                acc!(target, cr, v)
+                @test all(iszero, sitevector(target, J))
+                idx!(target, cr, v)                                # run-time component index
+                @test sitevector(target, J) === v
+                @test collect(siteview(target, J)) == collect(v)
+                rd0(target, cr)                                    # compiled before it is measured
+                @test @allocated(rd0(target, cr)) == 0
+                @test @allocated(wr!(target, cr, v)) == 0
+                @test @allocated(acc!(target, cr, v)) == 0
+                @test @allocated(idx!(target, cr, v)) == 0
+            end
+            @test all(parent(getfield(m, :arrays)[f])[J] == f for f in 1:k)   # component k is field k
+            @test_throws BoundsError siteview(m, J)[k + 1]
+            @test_throws BoundsError siteview(tile_parent(m, 1), J)[0] = 1.0
+        end
+        # threaded fields, with the tile argument and on tile storage
+        t = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
+                           fields=ntuple(i -> Symbol(:f, i), 33), boundary_condition=:periodic)
+        v = SVector{33}(ntuple(Float64, 33))
+        for tile in 1:2
+            J = first(interior_cells(CellRanges(t, tile)))
+            siteview(t, J, tile) .= tile .* v
+            @test sitevector(tile_parent(t, tile), J) === tile .* v
+            @test sitevector(t, J, tile) === tile .* v
+        end
+    end
+
+    @testset "site access takes one level of fields" begin
+        a() = LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:periodic)
+        pair() = MultiHaloArray((; x=a(), y=a()))
+        stacked = MultiHaloArray((; p=pair(), q=pair(), r=pair()))
+        ragged = MultiHaloArray((; p=a(), q=pair(), r=MultiHaloArray((; x=a(), y=a(), z=a()))))
+        J = first(interior_cells(CellRanges(stacked)))
+        for state in (stacked, ragged)
+            @test_throws ArgumentError siteview(state, J)
+            @test_throws ArgumentError sitevector(state, J)
+            @test_throws ArgumentError siteview(tile_parent(state, 1), J)
+            @test_throws ArgumentError sitevector(tile_parent(state, 1), J)
+        end
+        # the sub-collection, on the state and on its tile storage: field order
+        for q in (siteview(ragged.r, J), siteview(tile_parent(ragged, 1).r, J))
+            q .= SVector(1.0, 2.0, 3.0)
+            @test (parent(ragged.r.x)[J], parent(ragged.r.y)[J], parent(ragged.r.z)[J]) == (1.0, 2.0, 3.0)
+            @test Base.mightalias(q, parent(ragged.r.y)) && !Base.mightalias(q, zeros(3))
+            @test length(Base.dataids(q)) == 3
+            q .= 0.0
+        end
+        @test sitevector(ragged.p, J) === SVector(0.0)          # a single array is a site of one
+        # the rest of a nested state is untouched by the rule
+        fill!(stacked, 2.0)
+        @test sum(stacked) == 2.0 * 6 * 30
     end
 end
