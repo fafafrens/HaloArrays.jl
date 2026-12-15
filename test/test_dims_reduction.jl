@@ -25,7 +25,7 @@ _fill_global!(u, g) = (for I in CartesianIndices(axes(u)); u[Tuple(I)...] = g(Tu
         @test r isa LocalHaloArray                            # bare, backend kept
         @test is_active(r)
         @test interior_size(r) == (GX,)                       # dims dropped
-        @test halo_width(r) == 2                              # kept halo width
+        @test all(==(2), halo_width(r))                              # kept halo width
         @test vec(collect(interior_view(r))) ≈ ref_d2
         @test vec(collect(interior_view(sum(lu; dims=1)))) ≈ ref_d1
         @test vec(collect(interior_view(maximum(lu; dims=2)))) ≈ refmax_d2

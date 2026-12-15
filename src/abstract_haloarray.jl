@@ -157,8 +157,8 @@ its topology.
 """
     storage_size(u[, i]) -> dims
 
-Size of the backing storage **including** ghost padding (`interior + 2*halo` per
-dimension); for [`ThreadedHaloArray`](@ref) this is the per-tile storage.
+Size of the backing storage **including** ghost padding (`interior + 2*halo` in
+each dimension, with that dimension's width); for [`ThreadedHaloArray`](@ref) this is the per-tile storage.
 Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain).
 """
 @inline storage_size(halo::AbstractSingleHaloArray)         = size(parent(halo))
@@ -166,7 +166,7 @@ Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain)
 
 @inline function interior_size(halo::AbstractSingleHaloArray)
     hw = halo_width(halo)
-    return ntuple(i -> size(parent(halo), i) - 2hw, Val(ndims(halo)))
+    return ntuple(i -> size(parent(halo), i) - 2hw[i], Val(ndims(halo)))
 end
 
 """
@@ -180,13 +180,13 @@ See also [`interior_view`](@ref).
 """
 @inline function interior_range(halo::AbstractSingleHaloArray)
     hw = halo_width(halo)
-    return ntuple(i -> (hw + 1):(size(parent(halo), i) - hw), Val(ndims(halo)))
+    return ntuple(i -> (hw[i] + 1):(size(parent(halo), i) - hw[i]), Val(ndims(halo)))
 end
 
 # Padded-storage index (ghosts included) → owned/interior-local index (1-based,
 # ghost-free): the inverse of the `+halo` shift `interior_range` encodes.
-@inline storage_to_owned_index(I::CartesianIndex{N}, hw::Int) where {N} =
-    ntuple(d -> I[d] - hw, Val(N))
+@inline storage_to_owned_index(I::CartesianIndex{N}, hw::NTuple{N,Int}) where {N} =
+    ntuple(d -> I[d] - hw[d], Val(N))
 
 """
     interior_size(halo[, i])
@@ -318,18 +318,39 @@ function is_root end
 # a ThreadedHaloArray (many tiles, which overrides these two methods).
 @inline tile_count(::AbstractSingleHaloArray) = 1
 @inline tile_parent(halo::AbstractSingleHaloArray, ::Integer) = parent(halo)
-# the halo width is a type parameter of every single kind: one instance method
+# the halo widths are a type parameter of every single kind: one instance method
 @inline halo_width(halo::AbstractSingleHaloArray) = halo_width(typeof(halo))
+# one dimension's width, for anything that has widths (arrays, collections, types)
+@inline halo_width(u, d::Integer) = halo_width(u)[d]
+
+# The widths as given to a constructor: one number for every dimension, or one
+# per dimension. A tuple of the wrong length has no method.
+const _HaloSpec = Union{Integer,Tuple{Vararg{Integer}}}
+@inline _halo_widths(halo::Integer, ::Val{N}) where {N} = ntuple(_ -> Int(halo), Val(N))
+@inline _halo_widths(halo::NTuple{N,Integer}, ::Val{N}) where {N} = map(Int, halo)
+
+function _require_nonnegative_widths(halo::NTuple{N,Int}) where {N}
+    all(>=(0), halo) || throw(ArgumentError("halo widths must be non-negative, got $halo"))
+    return halo
+end
+
+# Until every backend handles a different width per dimension, the widths of
+# an array are equal.
+function _require_equal_widths(halo::NTuple{N,Int}) where {N}
+    allequal(halo) || throw(ArgumentError(
+        "halo widths $halo differ between dimensions; this is not supported yet"))
+    return halo
+end
 @inline interior_range(halo::AbstractSingleHaloArray, ::Integer) = interior_range(halo)
 @inline interior_view(halo::AbstractSingleHaloArray, ::Integer) = interior_view(halo)
 
-# One padded storage block: an `owned` interior with `halo` ghost cells on
-# every side, allocated by `storage(T, sizes...)`. Every single-kind
+# One padded storage block: an `owned` interior with `halo[d]` ghost cells on
+# each side of dimension `d`, allocated by `storage(T, sizes...)`. Every single-kind
 # constructor takes `storage=` (default `zeros`) and allocates through this,
 # so `storage=CUDA.zeros` / `Metal.zeros` is the one way to say where an
 # array's memory lives, and the collection constructors pass it down.
-@inline _padded_storage(storage, ::Type{T}, owned::NTuple{N,<:Integer}, halo::Integer) where {T,N} =
-    storage(T, ntuple(d -> Int(owned[d]) + 2 * Int(halo), Val(N))...)
+@inline _padded_storage(storage, ::Type{T}, owned::NTuple{N,<:Integer}, halo::NTuple{N,Int}) where {T,N} =
+    storage(T, ntuple(d -> Int(owned[d]) + 2 * halo[d], Val(N))...)
 
 # The two drivers over that decomposition. A single-block array runs the
 # per-tile kernel inline on its lone tile; a ThreadedHaloArray (methods with its

@@ -155,7 +155,7 @@ end
         @test size(reduced) == reduced_global_size
         @test size(reduced) == reduced_global_size
         @test interior_size(reduced) == reduced_owned_size
-        @test halo_width(reduced) == halo
+        @test all(==(halo), halo_width(reduced))
 
         expected = zeros(Int, local_dims[2])
         for x in 0:(topology.dims[1] - 1)

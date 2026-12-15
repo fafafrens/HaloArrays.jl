@@ -15,7 +15,7 @@ MPI.Initialized() || MPI.Init()
 
         ud = adapt(JLArray, u)
         @test parent(ud) isa JLArray                       # data moved to device
-        @test eltype(ud) == Float64 && halo_width(ud) == 1
+        @test eltype(ud) == Float64 && all(==(1), halo_width(ud))
         # device-native ops: JLArray throws on scalar indexing, so these passing
         # proves the paths are scalar-free.
         synchronize_halo!(ud)

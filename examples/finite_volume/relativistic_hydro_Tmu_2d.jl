@@ -185,7 +185,7 @@ end
 function probe_n(u, eos, i, j)
     d = field_storages(u)
     h = halo_width(u.E)
-    T, μ, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i + h, j + h)))
+    T, μ, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex((i, j) .+ h)))
     return charge_density(eos, T, μ)
 end
 

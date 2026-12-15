@@ -43,7 +43,7 @@ end
         @test interior_size(ha) == (4,)
         @test interior_size(ha) == (4,)
         @test storage_size(ha) == (8,)
-        @test halo_width(ha) == 2
+        @test all(==(2), halo_width(ha))
         @test axes(ha) == (Base.OneTo(4),)
         @test interior_axes(ha) == axes(interior_view(ha))
         @test collect(eachindex(ha)) == collect(eachindex(interior_view(ha)))
@@ -179,7 +179,7 @@ end
 @testset "zero halo width" begin
     ha = LocalHaloArray(Int, (5,), 0; boundary_condition=:repeating)
 
-    @test halo_width(ha) == 0
+    @test all(==(0), halo_width(ha))
     @test storage_size(ha) == (5,)
     @test interior_size(ha) == (5,)
     @test interior_size(ha) == (5,)

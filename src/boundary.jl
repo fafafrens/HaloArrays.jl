@@ -23,7 +23,7 @@ One face of a block as the fill sees it, built once per face by
 [`boundary_condition!`](@ref): the ghost cells to write, the storage index of
 the interior cell touching the wall, the interior extent along the normal and
 the offset from storage to global indices. Type parameters: `N` dimensions,
-`D` the normal, `S` the side (1 low, 2 high), `H` the halo width, `T` the
+`D` the normal, `S` the side (1 low, 2 high), `H` the halo width along `D`, `T` the
 field's element type. A prepared rule ([`prepare_boundary`](@ref)) is built
 from it.
 """
@@ -41,10 +41,12 @@ end
 @inline _ghost_window(::Side{1}, sd::Int, H::Int) = 1:(H * (sd > 2H))
 @inline _ghost_window(::Side{2}, sd::Int, H::Int) = (sd - H + 1):(sd - H + H * (sd > 2H))
 
-function FaceGeometry(a::AbstractArray{T,N}, ::Side{S}, ::Dim{D}, ::Val{H},
-        origin::CartesianIndex{N}) where {T,N,S,D,H}
+# `Val(W)`: the widths of every dimension; the face keeps the one along its normal.
+function FaceGeometry(a::AbstractArray{T,N}, ::Side{S}, ::Dim{D}, ::Val{W},
+        origin::CartesianIndex{N}) where {T,N,S,D,W}
+    H  = W[D]
     sd = size(a, D)
-    ghosts = CartesianIndices(ntuple(i -> i == D ? _ghost_window(Side(S), sd, H) : (H+1):(size(a, i)-H), Val(N)))
+    ghosts = CartesianIndices(ntuple(i -> i == D ? _ghost_window(Side(S), sd, H) : (W[i]+1):(size(a, i)-W[i]), Val(N)))
     wall = S == 1 ? H + 1 : sd - H
     return FaceGeometry{N,D,S,H,T}(ghosts, wall, sd - 2H, origin - first(ghosts))
 end
@@ -244,13 +246,13 @@ end
 end
 
 # The face's geometry, validated for the interior extent the rule reads.
-# The halo width is a type parameter of `h`: passed as a Val, the geometry and
-# the stencil specialise on it without relying on constant propagation.
+# The halo widths are a type parameter of `h`: passed as a Val, the geometry and
+# the stencil specialise on them without relying on constant propagation.
 @inline function _face_geometry(h::AbstractSingleHaloArray, s::Side, d::Dim,
         bc::AbstractBoundaryCondition, tile=nothing)
     g = FaceGeometry(_cell_storage(h, tile), s, d, Val(halo_width(h)), ghost_origin(h, s, d, tile))
     isempty(g.ghosts) && return g
-    need = _cells_needed(bc, Val(halo_width(h)))
+    need = _cells_needed(bc, Val(halo_width(g)))
     g.n >= need || throw(ArgumentError(
         "boundary condition needs $need interior cells along dimension $(face_dim(g)), the interior has $(g.n)"))
     return g

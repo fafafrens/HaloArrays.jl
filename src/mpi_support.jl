@@ -64,8 +64,9 @@ end
 # HaloArray construction
 # ============================================================
 
-function build_haloarray_from_data(data::AbstractArray{T,N}, halo::Int,
+function build_haloarray_from_data(data::AbstractArray{T,N}, halo::NTuple{N,Int},
         topology::CartesianTopology{N}, boundary_condition_raw) where {T,N}
+    _require_equal_widths(halo)
     bc        = normalize_boundary_condition(boundary_condition_raw, N)
     recv_bufs = make_recv_buffers(data, halo)
     send_bufs = make_send_buffers(data, halo)
@@ -79,18 +80,19 @@ end
 # Three forms, like the other single kinds: wrap existing storage, allocate on
 # a given topology, or allocate on a topology built over COMM_WORLD (periodic
 # where the boundary condition is). `Float64` when the element type is omitted.
-function HaloArray(data::AbstractArray{T,N}, halo::Integer,
+function HaloArray(data::AbstractArray{T,N}, halo::_HaloSpec,
         topology::CartesianTopology{N}, boundary_condition) where {T,N}
-    build_haloarray_from_data(data, Int(halo), topology, boundary_condition)
+    build_haloarray_from_data(data, _halo_widths(halo, Val(N)), topology, boundary_condition)
 end
 
-function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::Integer,
+function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec,
         topology::CartesianTopology{N};
         boundary_condition=:repeating, storage=zeros) where {T,N}
-    HaloArray(_padded_storage(storage, T, owned_dims, halo), halo, topology, boundary_condition)
+    widths = _halo_widths(halo, Val(N))
+    HaloArray(_padded_storage(storage, T, owned_dims, widths), widths, topology, boundary_condition)
 end
 
-function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::Integer;
+function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec;
         boundary_condition=:repeating, kwargs...) where {T,N}
     MPI.Initialized() || MPI.Init()
     bc       = normalize_boundary_condition(boundary_condition, N)
@@ -98,12 +100,12 @@ function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::Integer;
     HaloArray(T, owned_dims, halo, topology; boundary_condition=bc, kwargs...)
 end
 
-HaloArray(owned_dims::NTuple{N,<:Integer}, halo::Integer, args...; kwargs...) where {N} =
+HaloArray(owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec, args...; kwargs...) where {N} =
     HaloArray(Float64, owned_dims, halo, args...; kwargs...)
 
 function HaloArray{T,N,arraytype,Halo}(::UndefInitializer,
         boundary_condition) where {T,N,arraytype<:AbstractArray{T,N},Halo}
-    data       = arraytype(undef, ntuple(_ -> 2*Halo, Val(N))...)
+    data       = arraytype(undef, ntuple(d -> 2*Halo[d], Val(N))...)
     topology   = inactive_cartesian_topology(Val(N))
     comm_state = HaloCommState(N)
     recv_bufs  = make_recv_buffers(data, Halo)
@@ -117,7 +119,7 @@ end
 function Base.similar(halo::HaloArray{T,N,A,H,B,BC,Topo,CS},
         ::Type{AA}, dims::Dims{M}) where {T,N,A,H,B,BC,Topo,CS,AA,M}
     owned_dims = _global_to_owned_dims(halo, dims)
-    fullsize   = ntuple(i -> owned_dims[i] + 2*halo_width(halo), Val(N))
+    fullsize   = ntuple(i -> owned_dims[i] + 2*halo_width(halo, i), Val(N))
     data       = similar(parent(halo), AA, fullsize)
     build_haloarray_from_data(data, halo_width(halo), halo.topology, halo.boundary_condition)
 end
@@ -368,12 +370,13 @@ function MPIDimReductionPlan(u::HaloArray{T,N,A,Halo}, dims;
     owned         = interior_size(u)
     reduced_owned = ntuple(i -> owned[dims_to_keep[i]], Val(M))
     new_boundary  = ntuple(i -> u.boundary_condition[dims_to_keep[i]], Val(M))
+    new_halo      = _kept_widths(Halo, dims_to_keep)
     # Storage allocated like the source's (`similar` on the parent), so a
     # GPU-backed array gets a device-resident reduced output (and, through
     # build_haloarray_from_data, device send/recv buffers).
     out_data = fill!(similar(parent(u), output_eltype,
-        ntuple(i -> reduced_owned[i] + 2Halo, Val(M))), zero(output_eltype))
-    output = MaybeHaloArray(HaloArray(out_data, Halo, root_topo, new_boundary))
+        ntuple(i -> reduced_owned[i] + 2new_halo[i], Val(M))), zero(output_eltype))
+    output = MaybeHaloArray(HaloArray(out_data, new_halo, root_topo, new_boundary))
 
     # Same shape mapreduce(...; dims) produces locally (singleton removed dims);
     # allocated like u's storage so a GPU-backed array gets a device buffer.

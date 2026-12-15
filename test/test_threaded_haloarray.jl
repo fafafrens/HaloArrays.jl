@@ -21,7 +21,7 @@
         @test size(halo) == (12, 10)
         @test axes(halo) == map(Base.OneTo, size(halo))
         @test interior_axes(halo) == map(Base.OneTo, interior_size(halo))
-        @test halo_width(halo) == 2
+        @test all(==(2), halo_width(halo))
         @test tile_count(halo) == 6
         @test storage_size(halo) == (8, 9)
         @test size(tile_parent(halo, 1)) == (8, 9)
@@ -415,7 +415,7 @@
             h = halo_width(u)
             for oi in 1:tile_size(u)[1], oj in 1:tile_size(u)[2]
                 gI = interior_to_global_index(u, tile_id, (oi, oj))
-                data[oi + h, oj + h] = 100 * gI[1] + gI[2]
+                data[oi + h[1], oj + h[2]] = 100 * gI[1] + gI[2]
             end
         end
 
@@ -498,13 +498,13 @@
         tu = ThreadedHaloArray(lu; dims=(2, 2))
         @test tu isa ThreadedHaloArray
         @test tu.topology.dims == (2, 2) && tile_size(tu) == (2, 3)
-        @test halo_width(tu) == 2 && tu.boundary_condition == lu.boundary_condition
+        @test all(==(2), halo_width(tu)) && tu.boundary_condition == lu.boundary_condition
         @test all(tu[i, j] == g((i, j)) for i in 1:4, j in 1:6)
 
         # Threaded -> Local round-trips the interior exactly.
         back = LocalHaloArray(tu)
         @test back isa LocalHaloArray
-        @test interior_size(back) == (4, 6) && halo_width(back) == 2
+        @test interior_size(back) == (4, 6) && all(==(2), halo_width(back))
         @test collect(interior_view(back)) == collect(interior_view(lu))
 
         # Indivisible tile layout is rejected.

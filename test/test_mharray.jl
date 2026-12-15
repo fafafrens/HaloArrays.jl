@@ -254,7 +254,7 @@ end
     @test interior_size(nested_fields) == (2, 2, 3, 2)
     @test storage_size(nested_fields) == (2, 2, 5, 4)
     @test axes(nested_fields) == (Base.OneTo(2), Base.OneTo(2), Base.OneTo(3), Base.OneTo(2))
-    @test halo_width(nested_fields) == 1
+    @test all(==(1), halo_width(nested_fields))
     @test nested_fields[:q] === q && nested_fields.p === p
     # full indexing: outer, inner, spatial
     @test nested_fields[1, 2, 3, 1] == q[2][3, 1] == 231

@@ -130,7 +130,7 @@ end
 function probe_T(u, eos, i, j, k)
     d = field_storages(u)
     h = halo_width(u.E)
-    T, _, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i + h, j + h, k + h)))
+    T, _, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex((i, j, k) .+ h)))
     return T
 end
 

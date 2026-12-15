@@ -234,7 +234,7 @@ function run_Tmu_sod(; A=1.0, nx=400, cfl=0.4, t_end=0.4)
 
     # round-trip + shock checks at x ≈ 0.75 (originally the low-density right state)
     d = field_storages(u)
-    h = halo_width(u.N)
+    h = halo_width(u.N, 1)
     i_probe = h + round(Int, 0.75 * nx)
     T_p, μ_p, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
     n_probe = charge_density(eos, T_p, μ_p)

@@ -176,7 +176,7 @@ function run_mu0_sod(; a=1.0, nx=400, cfl=0.4, t_end=0.4)
 
     # The shock reheats the originally cool right state (x ≈ 0.75).
     d = field_storages(u)
-    h = halo_width(u.E)
+    h = halo_width(u.E, 1)
     i_probe = h + round(Int, 0.75 * nx)
     T_probe, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
     T_right0 = temperature(eos, 0.1)

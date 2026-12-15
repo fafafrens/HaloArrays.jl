@@ -111,8 +111,9 @@ first = interior_to_global_index(u, ntuple(_ -> 1, ndims(u)))   # global index o
 The storage space is the padded block itself: `parent(u)` for a single-block
 array, [`tile_parent`](@ref)`(u, t)` for tile `t` of a `ThreadedHaloArray`
 (and for a single-block array with `t = 1`, so one loop serves both). Interior
-cell `k` sits at storage index `k + halo_width(u)`; ghost cells occupy the first
-and last `halo_width(u)` positions along every axis.
+cell `k` sits at storage index `k .+ halo_width(u)`; ghost cells occupy the first
+and last `halo_width(u, d)` positions along axis `d`. [`halo_width`](@ref)`(u)`
+is a tuple with one width per dimension.
 
 This is where stencils live, because here a neighbour is just an offset and the
 ghosts make every neighbour read in-bounds:
@@ -205,7 +206,7 @@ tile id on a threaded field, and forwards it as it is.
 A boundary condition is a rule `bc(u, k)` for one ghost cell (see
 [Custom conditions as rules](@ref) in the guide). Inside it:
 
-- `k` is the ghost cell's distance from the wall, `1:halo_width`.
+- `k` is the ghost cell's distance from the wall, `1:halo_width(u, d)` for a face of dimension `d`.
 - `u(j)` is the interior cell `j` steps in from the wall along the face normal;
   `u(0)` touches the wall. The other coordinates are the ghost cell's own.
 - [`far`](@ref)`(u)` is the same accessor from the opposite wall of the block.
@@ -231,7 +232,7 @@ the global spatial index and returning one value per field.
 
 | from → to | how |
 |:----------|:----|
-| interior → storage | add `halo_width(u)` to every coordinate; [`interior_range`](@ref)`(u)` is the whole interior in storage coordinates |
+| interior → storage | add `halo_width(u)`, coordinate by coordinate; [`interior_range`](@ref)`(u)` is the whole interior in storage coordinates |
 | storage → interior | subtract `halo_width(u)` |
 | interior → global | [`interior_to_global_index`](@ref)`(u, I)`, or `(u, t, I)` for tile `t` |
 | global → interior | `I .- first .+ 1` with `first = interior_to_global_index(u, (1, …, 1))`; `eachindex(u)` lists the global indices this block owns |

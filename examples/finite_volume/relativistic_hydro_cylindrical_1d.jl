@@ -136,7 +136,7 @@ end
 function add_geometric_source!(du, u, eos, r_min, dr)
     du_data = field_storages(du)
     u_data  = field_storages(u)
-    h = halo_width(u.N)
+    h = halo_width(u.N, 1)
     @inbounds for I in interior_cells(CellRanges(u))
         U = sitevector(u_data, I)
         _, _, v = prim_from_cons(eos, U)
@@ -184,7 +184,7 @@ end
 
 function diagnostics(u, eos, r_min, dr)
     d = field_storages(u)
-    h = halo_width(u.N)
+    h = halo_width(u.N, 1)
     charge = 0.0; energy = 0.0; vmax = 0.0
     @inbounds for I in interior_cells(CellRanges(u))
         U = sitevector(d, I)

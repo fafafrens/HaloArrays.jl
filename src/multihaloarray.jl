@@ -10,7 +10,7 @@
 # consume (`dims`, `thread_backend`, `storage`, …) goes to that constructor
 # unchanged, so a backend option never needs a collection method of its own.
 function MultiHaloArray(FT::Type{<:AbstractSingleHaloArray}, ::Type{T},
-        geometry::NTuple{N,<:Integer}, halo::Integer, topology...;
+        geometry::NTuple{N,<:Integer}, halo::_HaloSpec, topology...;
         fields::Union{NTuple{<:Any,Symbol},Nothing}=nothing,
         boundary_condition=:repeating,
         boundary_conditions::Union{NamedTuple,Nothing}=nothing,
@@ -19,7 +19,7 @@ function MultiHaloArray(FT::Type{<:AbstractSingleHaloArray}, ::Type{T},
     return MultiHaloArray(map(bc -> FT(T, geometry, halo, topology...; boundary_condition=bc, kwargs...), bcs))
 end
 
-MultiHaloArray(FT::Type{<:AbstractSingleHaloArray}, geometry::NTuple{N,<:Integer}, halo::Integer,
+MultiHaloArray(FT::Type{<:AbstractSingleHaloArray}, geometry::NTuple{N,<:Integer}, halo::_HaloSpec,
         args...; kwargs...) where {N} =
     MultiHaloArray(FT, Float64, geometry, halo, args...; kwargs...)
 

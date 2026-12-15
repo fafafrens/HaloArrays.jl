@@ -171,7 +171,7 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | `interior_size(u)`, `interior_view(u)` | cells this block owns, ghost-free |
 | `storage_size(u)`, `parent(u)` | padded backing array |
 | `interior_range(u)` | owned cells in storage coordinates |
-| `halo_width(u)`, `unit_vector(u, d)` | stencil offsets |
+| `halo_width(u)` (tuple), `halo_width(u, d)`, `unit_vector(u, d)` | stencil offsets |
 | `tile_count(u)`, `tile_parent(u, t)`, `CellRanges(u, t)` | per-tile storage and ranges |
 | `tile_foreach(f, u)`, `tile_mapreduce` | run over tiles on the array's thread backend |
 | `fill_from_global_indices!(f, u)` | initialise from a function of the global index |

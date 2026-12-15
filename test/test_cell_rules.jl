@@ -53,18 +53,18 @@ end
         @test parent(u) == parent(ref)
         @test u.boundary_condition[1][1] isa FunctionBC
         # Extrapolation lowers to a stencil; everything else stays itself
-        g = FaceGeometry(parent(ref), Side(1), Dim(1), Val(2), CartesianIndex(-1, 1))
+        g = FaceGeometry(parent(ref), Side(1), Dim(1), Val((2, 2)), CartesianIndex(-1, 1))
         @test prepare_boundary(Periodic(), g) === Periodic()         # the copy conditions are their own rule
         @test prepare_boundary(Mirror(-1), g) === Mirror(-1)
         @test prepare_boundary(Extrapolation(3), g) isa Stencil{2,4,Float64}   # order 3: 4 cells per layer
         @test prepare_boundary(DirichletRule(1.0), g) isa DirichletRule
         # the weights follow the field's scalar type: Float32 field → Float32 weights, Int field → Int
-        g32 = FaceGeometry(zeros(Float32, 6, 6), Side(1), Dim(1), Val(2), CartesianIndex(-1, 1))
+        g32 = FaceGeometry(zeros(Float32, 6, 6), Side(1), Dim(1), Val((2, 2)), CartesianIndex(-1, 1))
         @test prepare_boundary(Extrapolation(1), g32) isa Stencil{2,2,Float32}
         @test prepare_boundary(Extrapolation(1), g32).w[1][1] === 2.0f0
-        gi = FaceGeometry(zeros(Int, 6, 6), Side(1), Dim(1), Val(2), CartesianIndex(-1, 1))
+        gi = FaceGeometry(zeros(Int, 6, 6), Side(1), Dim(1), Val((2, 2)), CartesianIndex(-1, 1))
         @test prepare_boundary(Extrapolation(2), gi) isa Stencil{2,3,Int}
-        gv = FaceGeometry(zeros(SVector{2,Float32}, 6, 6), Side(1), Dim(1), Val(2), CartesianIndex(-1, 1))
+        gv = FaceGeometry(zeros(SVector{2,Float32}, 6, 6), Side(1), Dim(1), Val((2, 2)), CartesianIndex(-1, 1))
         @test prepare_boundary(Extrapolation(1), gv) isa Stencil{2,2,Float32}
         # a weight Float32 cannot represent exactly is rejected at preparation
         @test_throws InexactError HaloArrays._weight(Float32, 2^24 + 1)

@@ -9,7 +9,7 @@
 # remaining keywords (`dims`, `thread_backend`, `storage`, …) pass through.
 # Given only a `boundary_conditions` array, its size is the field shape.
 function ArrayOfHaloArray(FT::Type{<:AbstractSingleHaloArray}, ::Type{T},
-        field_shape::NTuple{F,<:Integer}, geometry::NTuple{N,<:Integer}, halo::Integer, topology...;
+        field_shape::NTuple{F,<:Integer}, geometry::NTuple{N,<:Integer}, halo::_HaloSpec, topology...;
         boundary_condition=:repeating, boundary_conditions=nothing, kwargs...) where {T,F,N}
     shape = ntuple(d -> Int(field_shape[d]), Val(F))
     bcs = _arrayofhaloarray_boundary_conditions(shape, boundary_condition, boundary_conditions)
@@ -17,7 +17,7 @@ function ArrayOfHaloArray(FT::Type{<:AbstractSingleHaloArray}, ::Type{T},
 end
 
 function ArrayOfHaloArray(FT::Type{<:AbstractSingleHaloArray}, ::Type{T},
-        geometry::NTuple{N,<:Integer}, halo::Integer, topology...;
+        geometry::NTuple{N,<:Integer}, halo::_HaloSpec, topology...;
         boundary_conditions::AbstractArray, kwargs...) where {T,N}
     return ArrayOfHaloArray(FT, T, size(boundary_conditions), geometry, halo, topology...;
         boundary_conditions, kwargs...)

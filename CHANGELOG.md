@@ -24,6 +24,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   11.1 ms for the three-argument accessors.
 
 ### Changed
+- **Breaking:** `halo_width(u)` returns a tuple with one width per dimension,
+  `(2, 2)` where it returned `2`; `halo_width(u, d)` is the width of dimension
+  `d`. Code that did arithmetic with the width either broadcasts
+  (`Tuple(I) .- halo_width(u)`) or names the dimension
+  (`i - halo_width(u, 1)`). The constructors take the halo as one number, as
+  before, or as a tuple with one width per dimension:
+  `LocalHaloArray(Float64, (64, 64), (1, 1))`. The widths must still be equal;
+  this change is how they are stored and reported, the first step
+  towards a different width per dimension.
 - **Breaking:** `sitevector` and `siteview` take one level of fields. A state
   whose fields are themselves collections (`u = MultiHaloArray((; c, w))` with
   `c`, `w` collections) is refused with an `ArgumentError`; take the

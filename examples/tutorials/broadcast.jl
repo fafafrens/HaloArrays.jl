@@ -117,7 +117,7 @@ interior_view(b) .= [10.0, 10.0, 10.0, 10.0]
 c = a .+ b                     # allocates a new LocalHaloArray
 println("typeof(c)       : ", typeof(c))
 println("a .+ b interior : ", collect(interior_view(c)))   # [11, 12, 13, 14]
-println("halo_width(c)   : ", halo_width(c))               # same as a (= 1)
+println("halo_width(c)   : ", halo_width(c))               # same as a: (1,)
 
 # Ghost cells of c are uninitialised — fill them before any stencil:
 synchronize_halo!(c)

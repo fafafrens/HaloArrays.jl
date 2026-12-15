@@ -354,6 +354,12 @@ Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, commu
         d
     end
 
+# The halo widths of the kept dimensions. They go into the type of the reduced
+# array: equal widths give the same tuple whatever `keep` holds, so the result
+# type is inferred for a runtime `dims`; different widths depend on its value.
+@inline _kept_widths(halo::NTuple{N,Int}, keep::NTuple{M,Int}) where {N,M} =
+    halo === ntuple(_ -> halo[1], Val(N)) ? ntuple(_ -> halo[1], Val(M)) : map(k -> halo[k], keep)
+
 """
     DimReductionPlan(u, dims) -> plan
 
@@ -412,8 +418,8 @@ function DimReductionPlan(u::LocalHaloArray{T,N,A,Halo}, dims;
     # Storage allocated like the source's (`similar` on the parent), so a
     # GPU-backed array gets a device-resident reduced output.
     data = fill!(similar(parent(u), output_eltype,
-        map(k -> interior_size(u)[k] + 2Halo, keep)), zero(output_eltype))
-    out  = LocalHaloArray(data, Halo, map(k -> u.boundary_condition[k], keep))
+        map(k -> interior_size(u)[k] + 2Halo[k], keep)), zero(output_eltype))
+    out  = LocalHaloArray(data, _kept_widths(Halo, keep), map(k -> u.boundary_condition[k], keep))
     SerialDimReductionPlan(dims_n, interior_size(u), out, nothing)
 end
 
@@ -424,7 +430,7 @@ function DimReductionPlan(u::ThreadedHaloArray{T,N,A,Halo}, dims;
     ts     = tile_size(u)
     layout = u.topology.dims
     out = _on_device_of(tile_parent(u, 1),
-        ThreadedHaloArray(output_eltype, map(k -> ts[k], keep), Halo;
+        ThreadedHaloArray(output_eltype, map(k -> ts[k], keep), _kept_widths(Halo, keep);
             dims=map(k -> layout[k], keep),
             boundary_condition=map(k -> u.boundary_condition[k], keep),
             thread_backend=thread_backend(u)))

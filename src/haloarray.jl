@@ -225,12 +225,21 @@ end
 # ---- basic accessors --------------------------------------------------
 
 """
-    halo_width(u) -> Int
+    halo_width(u) -> NTuple{N,Int}
+    halo_width(u, d) -> Int
 
-The ghost-cell width on each side (the same in every dimension). Encoded in the
-type, so it is a compile-time constant. Also callable on the type.
+The ghost-cell width on each side of every dimension, as a tuple with one
+entry per dimension; `halo_width(u, d)` is the width of dimension `d`. Encoded
+in the type, so it is a compile-time constant. Also callable on the type.
+
+```julia
+u = LocalHaloArray(Float64, (64, 64), 2)
+halo_width(u)       # (2, 2)
+halo_width(u, 1)    # 2
+```
 """
 @inline halo_width(::Type{<:HaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
+@inline halo_width(u, ::Dim{D}) where {D} = halo_width(u)[D]
 
 # eltype/ndims come from AbstractArray{T,N}; parent from AbstractSingleHaloArray.
 # storage_size / interior_size / interior_range come from AbstractSingleHaloArray;
@@ -293,7 +302,7 @@ end
 @inline function ghost_origin(halo::AbstractSingleHaloArray{T,N}, ::Side{S}, ::Dim{D},
         tile=nothing) where {T,N,S,D}
     first_cell = _block_origin(halo, tile)
-    shift = S == 1 ? -halo_width(halo) : length(interior_range(halo)[D])
+    shift = S == 1 ? -halo_width(halo, D) : length(interior_range(halo)[D])
     return CartesianIndex(Base.setindex(first_cell, first_cell[D] + shift, D))
 end
 
@@ -304,7 +313,7 @@ function global_to_storage_index(halo::HaloArray{T,N}, global_idx::NTuple{N,<:In
     owner_coords = ntuple(i -> (global_idx[i]-1) ÷ owned_dims[i], Val(N))
     owner_coords != coords && return nothing
     interior_idx = ntuple(i -> global_idx[i] - coords[i]*owned_dims[i], Val(N))
-    ntuple(i -> interior_idx[i] + h, Val(N))
+    ntuple(i -> interior_idx[i] + h[i], Val(N))
 end
 
 # A distributed HaloArray reports its GLOBAL shape (`size`/`axes`/`length`) for
@@ -366,9 +375,9 @@ end
 @inline _recv_window(::Side{2}, sd::Int, halo::Int) = (sd-halo+1):sd
 
 # Select `window` along dimension D and the interior span (halo+1 : size-halo)
-# in every other dimension.
-@inline function _halo_window_view(window, arr::AbstractArray{<:Any,N}, D::Integer, halo::Int) where {N}
-    view(arr, ntuple(I -> I == D ? window : (halo+1):(size(arr,I)-halo), Val(N))...)
+# in every other dimension, each with its own width.
+@inline function _halo_window_view(window, arr::AbstractArray{<:Any,N}, D::Integer, halo::NTuple{N,Int}) where {N}
+    view(arr, ntuple(I -> I == D ? window : (halo[I]+1):(size(arr,I)-halo[I]), Val(N))...)
 end
 
 # HaloArray dispatch — the dimension is always a compile-time `Dim{D}` so the
@@ -376,7 +385,7 @@ end
 """
     edge_view(u, side, dim[, tile]) -> view
 
-A view of the `halo`-wide band of interior cells adjacent to the
+A view of the band of interior cells, as wide as the halo of `dim`, adjacent to the
 `(side, dim)` boundary — the cells a halo exchange reads (and sends), and the
 interior edge a boundary condition reads. Paired with [`ghost_view`](@ref)
 (same shape) when writing a boundary condition.
@@ -390,7 +399,7 @@ function edge_view end
 """
     ghost_view(u, side, dim[, tile]) -> view
 
-A mutable view of the `halo`-wide *ghost* band on the `(side, dim)` boundary —
+A mutable view of the *ghost* band, as wide as the halo of `dim`, on the `(side, dim)` boundary —
 the cells a halo exchange (or a boundary condition) writes. Same shape as
 [`edge_view`](@ref) on that side, so a BC can pair them cell-by-cell.
 `tile` as in [`edge_view`](@ref).
@@ -403,19 +412,19 @@ function ghost_view end
 @inline ghost_view(a::AbstractHaloArray, s::Side, d::Dim, ::Nothing) = ghost_view(a, s, d)
 
 # Plain-array dispatch (used during buffer construction, before the HaloArray exists).
-@inline edge_view(arr::AbstractArray, s::Side, ::Dim{D}, halo::Int) where {D} =
-    _halo_window_view(_send_window(s, size(arr, D), halo), arr, D, halo)
+@inline edge_view(arr::AbstractArray{<:Any,N}, s::Side, ::Dim{D}, halo::NTuple{N,Int}) where {N,D} =
+    _halo_window_view(_send_window(s, size(arr, D), halo[D]), arr, D, halo)
 
-@inline ghost_view(arr::AbstractArray, s::Side, ::Dim{D}, halo::Int) where {D} =
-    _halo_window_view(_recv_window(s, size(arr, D), halo), arr, D, halo)
+@inline ghost_view(arr::AbstractArray{<:Any,N}, s::Side, ::Dim{D}, halo::NTuple{N,Int}) where {N,D} =
+    _halo_window_view(_recv_window(s, size(arr, D), halo[D]), arr, D, halo)
 
 # ---- buffer allocation ------------------------------------------------
 
-function make_recv_buffers(data::AbstractArray{T,N}, halo::Int) where {T,N}
+function make_recv_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where {T,N}
     ntuple(D -> ntuple(S -> similar(ghost_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
 end
 
-function make_send_buffers(data::AbstractArray{T,N}, halo::Int) where {T,N}
+function make_send_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where {T,N}
     ntuple(D -> ntuple(S -> similar(edge_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
 end
 

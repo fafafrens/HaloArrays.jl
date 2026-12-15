@@ -48,7 +48,7 @@ CellRanges(b::HaloBlock) = _cells(b)
 # The faces of a block follow from its cells: along `dim` the lower cells run
 # from one before the first owned cell to the last one.
 function FaceRanges(cells::CellRanges)
-    cells.halo >= 1 || throw(ArgumentError(
+    all(>=(1), cells.halo) || throw(ArgumentError(
         "face loops require halo width >= 1: the boundary faces scatter into the ghost cells"))
     owned = cells.owned_cells.indices
     N = length(owned)

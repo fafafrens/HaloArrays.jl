@@ -14,7 +14,7 @@ self1d = CartesianTopology(MPI.COMM_SELF, (1,); periodic=(true,))
     u = LocalHaloArray(Float32, (3,), 1; boundary_condition=:periodic, storage=sevens)
     @test parent(u) == fill(7.0f0, 5) && eltype(u) === Float32
     v = LocalHaloArray((Int32(3), Int32(2)), Int8(1); storage=sevens)      # Float64 default, Int normalization
-    @test eltype(v) === Float64 && halo_width(v) == 1 && size(v) == (3, 2) && all(==(7.0), parent(v))
+    @test eltype(v) === Float64 && halo_width(v) == (1, 1) && size(v) == (3, 2) && all(==(7.0), parent(v))
 
     t = ThreadedHaloArray(Float32, (2,), 1; dims=(2,), boundary_condition=:periodic, storage=sevens)
     @test all(tile -> tile == fill(7.0f0, 4), t.data) && tile_count(t) == 2
@@ -25,6 +25,41 @@ self1d = CartesianTopology(MPI.COMM_SELF, (1,); periodic=(true,))
     @test eltype(hd) === Float64 && hd.topology === self1d
     hw = HaloArray(fill(1.0, 5), 1, self1d, :periodic)                       # wrap existing storage
     @test parent(hw) == fill(1.0, 5)
+end
+
+@testset "halo widths: one per dimension" begin
+    # one number for every dimension, or one per dimension; reported as a tuple
+    u = LocalHaloArray(Float64, (4, 6), 2; boundary_condition=:periodic)
+    w = LocalHaloArray(Float64, (4, 6), (2, 2); boundary_condition=:periodic)
+    @test halo_width(u) === (2, 2) && typeof(u) === typeof(w)
+    @test halo_width(u, 1) === 2 && halo_width(u, HaloArrays.Dim(2)) === 2
+    @test halo_width(typeof(u)) === (2, 2)
+    @test (@inferred halo_width(u)) === (2, 2)
+    @test halo_width(LocalHaloArray((Int32(3), Int32(2)), (Int8(1), Int8(1)))) === (1, 1)
+
+    t = ThreadedHaloArray(Float64, (4, 6), (1, 1); dims=(2, 1), boundary_condition=:periodic)
+    @test halo_width(t) === (1, 1) && halo_width(t, 2) === 1
+    h = HaloArray(Float64, (3,), (1,), self1d; boundary_condition=:periodic)
+    @test halo_width(h) === (1,) && halo_width(h, 1) === 1
+    @test halo_width(HaloArray(fill(1.0, 5), (1,), self1d, :periodic)) === (1,)
+
+    # collections report the widths of their fields
+    m = MultiHaloArray(LocalHaloArray, Float64, (4, 6), (1, 1); fields=(:a, :b))
+    @test halo_width(m) === (1, 1) && halo_width(m, 2) === 1
+    a = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (4, 6), (1, 1))
+    @test halo_width(a) === (1, 1)
+
+    # a tuple of the wrong length has no method; unequal widths are refused for now
+    @test_throws MethodError LocalHaloArray(Float64, (4, 6), (1, 1, 1))
+    @test_throws MethodError ThreadedHaloArray(Float64, (4, 6), (1,); dims=(1, 1))
+    @test_throws ArgumentError LocalHaloArray(Float64, (4, 6), (1, 2))
+    @test_throws ArgumentError ThreadedHaloArray(Float64, (4, 6), (1, 2); dims=(1, 1))
+    @test_throws ArgumentError HaloArray(Float64, (4, 6), (1, 0),
+        CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(false, false)))
+
+    # the face geometry keeps the width along its normal, statically
+    g = @inferred HaloArrays._face_geometry(u, HaloArrays.Side(1), HaloArrays.Dim(2), Periodic())
+    @test halo_width(g) === 2
 end
 
 @testset "MultiHaloArray: one method, keywords pass through" begin
