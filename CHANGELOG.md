@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-16
+
 ### Added
 - Every array takes a halo width per dimension, including width 0:
   `LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0))`, and the same for
