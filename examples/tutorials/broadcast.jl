@@ -15,7 +15,6 @@
 # ============================================================
 
 using HaloArrays
-using OhMyThreads: tforeach
 
 println("=" ^ 60)
 println("HaloArrays.jl — Broadcast tutorial")

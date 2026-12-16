@@ -6,15 +6,14 @@
 #
 #   1. What is a halo array?          (LocalHaloArray, storage layout)
 #   2. Boundary conditions
-#   3. Range helpers                  (CellRanges / FaceRanges)
+#   3. Stencil loops                  (foreach_block; storage and ranges underneath)
 #   4. Worked example: 1-D heat equation
-#   5. Multiple fields                (MultiHaloArray)
+#   5. Multiple fields                (MultiHaloArray, sitevector / siteview)
 #   6. Threaded arrays                (ThreadedHaloArray)
 #   7. Indexed field collections      (ArrayOfHaloArray)
 # ============================================================
 
 using HaloArrays
-using OhMyThreads: @tasks
 using Printf
 
 # Section banner helper (keeps the examples below uncluttered).
@@ -70,20 +69,65 @@ u2d = LocalHaloArray(Float64, (3, 3), 1;
 println("  2-D mixed BC: size=", interior_size(u2d), " halo=", halo_width(u2d))
 
 # ============================================================
-# 3. RANGE HELPERS
+# 3. STENCIL LOOPS
 # ============================================================
-# These name the index ranges a stencil loop needs, so you don't hand-write
-# CartesianIndices(interior_range(u)) every time:
-#   CellRanges — cell-centred loops:  interior_cells,
-#                interior_cells (checkerboard / Gauss-Seidel)
-#   FaceRanges — finite-volume flux loops:  interior_faces (boundary + internal),
-#                and unit_vector (offset across a face)
+# A stencil reads neighbours, ghosts included, so it works on the padded
+# storage rather than on u[i].  foreach_block is the way to write one: it calls
+# your kernel once per block and hands it one HaloBlock per array, in the order
+# the arrays were given.  A block knows its storage and the cells it owns:
+#
+#   interior_cells(b)      the owned cells, as storage indices I
+#   unit_vector(b, dim)    the step to the next cell along dim
+#   b[I], b[I] = v         read / write one cell (I ± e may be a ghost)
+#   global_index(b, I)     where the cell sits in the whole domain
+#
+# A LocalHaloArray (and an MPI HaloArray) is one block; a ThreadedHaloArray has
+# one block per tile, run on its thread backend.  The kernel is the same for
+# all three, which is why every stencil below is written this way.
 
-section("3 — Range helpers")
+section("3 — Stencil loops")
 
 u = LocalHaloArray(Float64, (6,), 1; boundary_condition=:periodic)
-interior_view(u) .= Float64.(1:6)
+fill_from_global_indices!(I -> Float64(I[1]), u)   # initialise from the global index: 1.0 … 6.0
+du = similar(u)
 
+# Centred difference u[i+1] - u[i-1].  Ghosts first, then the loop.
+function centred_difference!(du, u)
+    synchronize_halo!(u)
+    foreach_block(du, u) do d, s                   # the blocks of du and of u
+        e = unit_vector(s, 1)
+        for I in interior_cells(s)
+            d[I] = s[I + e] - s[I - e]
+        end
+    end
+    return du
+end
+centred_difference!(du, u)
+println("centred difference (block loop)    : ", collect(interior_view(du)))
+
+# What foreach_block does for you.  The explicit form fetches the same two
+# things by hand, per tile t: the padded storage, tile_parent(u, t), and the
+# ranges of the owned cells, CellRanges(u, t).  tile_foreach runs the body once
+# per tile (a LocalHaloArray has exactly one), on the array's thread backend.
+function centred_difference_explicit!(du, u)
+    synchronize_halo!(u)
+    tile_foreach(u) do t
+        s, d = tile_parent(u, t), tile_parent(du, t)
+        e = unit_vector(u, 1)
+        for I in interior_cells(CellRanges(u, t))
+            d[I] = s[I + e] - s[I - e]
+        end
+    end
+    return du
+end
+du_explicit = centred_difference_explicit!(similar(u), u)
+println("centred difference (explicit form) : ", collect(interior_view(du_explicit)))
+
+# The ranges themselves.  CellRanges names the cell-centred loops (all cells,
+# or one checkerboard colour for Gauss-Seidel sweeps); FaceRanges names the
+# finite-volume flux loops: interior_faces lists the lower cell of every face
+# of the block, boundary faces included.  A block gives the same ranges:
+# interior_cells(b, color), interior_faces(b, dim).
 cr = CellRanges(u)
 println("interior cells  : ", collect(interior_cells(cr)))
 println("checkerboard : ", collect.(interior_cells(cr, 0)),
@@ -96,38 +140,48 @@ println("interior faces (boundary + internal): ", collect(interior_faces(fr, 1))
 # 4. WORKED EXAMPLE — 1-D HEAT EQUATION
 # ============================================================
 # Solve  ∂u/∂t = α ∂²u/∂x²  on [0,1] with periodic BCs, explicit Euler.
-# Each step: (1) synchronize_halo! to fill ghosts, (2) read parent(u) with
-# ghost-safe stencil indices, (3) write the interior of u_next.
+# Each step: (1) synchronize_halo! to fill ghosts, (2) one block loop that
+# reads u with ghost-safe stencil indices and writes the interior of u_next.
 
 section("4 — Heat equation (LocalHaloArray)")
 
-function heat_step_local!(u_next, u, alpha, dt, dx)
+function heat_step!(u_next, u, alpha, dt, dx)
     synchronize_halo!(u)
-    data    = parent(u)
-    out     = parent(u_next)
+    c = alpha * dt
     inv_dx2 = inv(dx^2)
-    e       = CartesianIndex(1)
-    for I in CartesianIndices(interior_range(u))
-        out[I] = data[I] + alpha * dt * (data[I+e] - 2*data[I] + data[I-e]) * inv_dx2
+    foreach_block(u_next, u) do out, data
+        e = unit_vector(data, 1)
+        for I in interior_cells(data)
+            out[I] = data[I] + c * (data[I+e] - 2*data[I] + data[I-e]) * inv_dx2
+        end
     end
     return u_next
+end
+
+# Gaussian initial condition, written once for any backend: the function gets
+# the global index of each owned cell.
+gaussian!(u) = fill_from_global_indices!(I -> exp(-100 * ((I[1] / size(u, 1)) - 0.5)^2), u)
+
+# Advance nt steps and return the array that holds the result.  The swap lives
+# here, outside any closure: a variable that a `do` block captures must not be
+# reassigned (it would be boxed, and the loop would crawl).
+function evolve_heat(u, alpha, dt, dx, nt)
+    u_next = similar(u)
+    for _ in 1:nt
+        heat_step!(u_next, u, alpha, dt, dx)
+        u, u_next = u_next, u
+    end
+    return u
 end
 
 function run_heat_1d(; nx=64, alpha=1.0, nt=200, cfl=0.4)
     dx = 1.0 / nx
     dt = cfl * dx^2 / alpha
 
-    u      = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:periodic)
-    u_next = similar(u)
-    for i in 1:nx                       # Gaussian initial condition
-        u[i] = exp(-100 * ((i/nx) - 0.5)^2)
-    end
+    u = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:periodic)
+    gaussian!(u)
     u0max = maximum(u)
-
-    for _ in 1:nt
-        heat_step_local!(u_next, u, alpha, dt, dx)
-        u, u_next = u_next, u
-    end
+    u = evolve_heat(u, alpha, dt, dx, nt)
 
     @printf("  nx=%d  nt=%d  max(u₀)=%.4f  max(u)=%.4f\n", nx, nt, u0max, maximum(u))
     return u
@@ -141,8 +195,25 @@ run_heat_1d()
 # Groups several fields on the same grid into one container. You can access
 # fields by name (state.rho), synchronize all of them in one call, and
 # broadcast across all of them at once.
+#
+# In a block loop the block of a collection holds every field.  sitevector(s, I)
+# reads all fields at cell I as a static vector (a copy), siteview(d, I) is the
+# writable view of the same cell, and s.rho is the block of one field.
 
 section("5 — Multi-field arrays (MultiHaloArray)")
+
+# One upwind step for every field at once (speed a > 0, c = a dt / dx).
+function upwind_step!(next, state, c)
+    synchronize_halo!(state)            # refreshes rho AND phi at once
+    foreach_block(next, state) do d, s
+        e = unit_vector(s, 1)
+        for I in interior_cells(s)
+            q = sitevector(s, I)                          # (rho, phi) at this cell
+            siteview(d, I) .= q .- c .* (q .- sitevector(s, I - e))
+        end
+    end
+    return next
+end
 
 # Upwind advection of a density and a passive scalar (a > 0, periodic).
 function run_advection_multifield(; nx=64, nt=100, cfl=0.8)
@@ -154,26 +225,15 @@ function run_advection_multifield(; nx=64, nt=100, cfl=0.8)
         rho = ((Periodic(), Periodic()),),
         phi = ((Periodic(), Periodic()),),
     ))
-    for i in 1:nx
-        x = (i - 0.5) / nx
-        state.rho[i] = 1.0 + exp(-100*(x - 0.25)^2)
-        state.phi[i] = sin(2π * x)
+    fill_from_global_indices!(state) do I      # one value per field, in field order
+        x = (I[1] - 0.5) / nx
+        (1.0 + exp(-100*(x - 0.25)^2), sin(2π * x))
     end
 
-    rho_next = similar(state.rho)
-    phi_next = similar(state.phi)
-    e = CartesianIndex(1)
+    next = similar(state)
     for _ in 1:nt
-        synchronize_halo!(state)        # refreshes rho AND phi at once
-        # Stencil reads ghosts, so index the storage arrays (parent).
-        rho, phi = parent(state.rho), parent(state.phi)
-        rho_o, phi_o = parent(rho_next), parent(phi_next)
-        for I in CartesianIndices(interior_range(state.rho))
-            rho_o[I] = rho[I] - (a*dt/dx) * (rho[I] - rho[I-e])
-            phi_o[I] = phi[I] - (a*dt/dx) * (phi[I] - phi[I-e])
-        end
-        copyto!(interior_view(state.rho), interior_view(rho_next))
-        copyto!(interior_view(state.phi), interior_view(phi_next))
+        upwind_step!(next, state, a*dt/dx)
+        copyto!(state, next)
     end
 
     @printf("  advection: nx=%d  nt=%d  max(rho)=%.4f  max(phi)=%.4f\n",
@@ -194,33 +254,17 @@ println("  after .*= 3:  a[1]=", state.a[1], "  b[1]=", state.b[1])
 # ============================================================
 # 6. THREADED ARRAYS — ThreadedHaloArray
 # ============================================================
-# Tiles the grid across threads; each thread owns a tile with its own ghost
-# layer.  After synchronize_halo!, tiles can be updated in parallel with no
-# further coordination.  Construction takes (tile_size, halo) plus a `dims`
-# tile layout; inside the loop work on tile_parent(u, tile_id) — a plain
-# padded array — using the shared interior_range.
+# Tiles the grid across threads; each tile is a padded array with its own
+# ghost layer.  After synchronize_halo!, tiles can be updated in parallel with
+# no further coordination.  Construction takes (tile_size, halo) plus a `dims`
+# tile layout.
+#
+# Nothing else changes: heat_step!, gaussian! and evolve_heat from section 4
+# run as they are.  foreach_block hands the kernel one block per tile and runs
+# the tiles on the array's thread backend (thread_backend=, ThreadsBackend()
+# by default).
 
 section("6 — Threaded arrays (ThreadedHaloArray)")
-
-# One explicit-Euler step.  The @tasks loop reads `u` and writes `u_next`; both
-# arrive as arguments and are never reassigned here.  (Reassigning a variable an
-# @tasks closure captures — like the u/u_next swap in the runner — would raise
-# "Attempted to capture and modify outer local variables", so the swap stays out
-# in run_heat_1d_threaded where there is no @tasks closure.)
-function heat_step_threaded!(u_next, u, alpha, dt, dx, range)
-    synchronize_halo!(u)
-    inv_dx2 = inv(dx^2)
-    e       = CartesianIndex(1)
-    @tasks for tile_id in 1:tile_count(u)        # one tile per thread
-        d_old  = tile_parent(u,      tile_id)
-        d_next = tile_parent(u_next, tile_id)
-        for I in CartesianIndices(range)
-            d_next[I] = d_old[I] +
-                alpha * dt * (d_old[I+e] - 2*d_old[I] + d_old[I-e]) * inv_dx2
-        end
-    end
-    return u_next
-end
 
 function run_heat_1d_threaded(; nx=64, alpha=1.0, nt=200, cfl=0.4,
         tile_dims=(Base.Threads.nthreads(),))
@@ -231,18 +275,10 @@ function run_heat_1d_threaded(; nx=64, alpha=1.0, nt=200, cfl=0.4,
     dt        = cfl * dx^2 / alpha
     tile_size = (nx ÷ tile_dims[1],)
 
-    u      = ThreadedHaloArray(Float64, tile_size, 1; dims=tile_dims, boundary_condition=:periodic)
-    u_next = similar(u)
-    for I in CartesianIndices(axes(u))           # logical indexing, same as LocalHaloArray
-        u[Tuple(I)...] = exp(-100 * ((I[1]/nx) - 0.5)^2)
-    end
+    u = ThreadedHaloArray(Float64, tile_size, 1; dims=tile_dims, boundary_condition=:periodic)
+    gaussian!(u)
     u0max = maximum(u)
-
-    range = interior_range(u)                    # same for every tile
-    for _ in 1:nt
-        heat_step_threaded!(u_next, u, alpha, dt, dx, range)
-        u, u_next = u_next, u                    # safe: no @tasks closure in this scope
-    end
+    u = evolve_heat(u, alpha, dt, dx, nt)
 
     @printf("  threaded: nx=%d  tiles=%d  nt=%d  max(u₀)=%.4f  max(u)=%.4f\n",
         nx, prod(tile_dims), nt, u0max, maximum(u))

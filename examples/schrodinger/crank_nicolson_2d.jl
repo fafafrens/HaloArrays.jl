@@ -43,29 +43,23 @@ const DIRICHLET_2D = (
 Compute `out = β*ψ + α*H*ψ` in one sweep, without a temporary for `H*ψ`.
 `H` is the finite-difference Hamiltonian: 5-point Laplacian plus the trap
 potential stored in `p.potential`. First refresh the ghost cells, then apply
-the stencil tile by tile — a `LocalHaloArray` is a single tile run serially,
-a `ThreadedHaloArray` runs one tile per thread.
+the stencil block by block — a `LocalHaloArray` is a single block, a
+`ThreadedHaloArray` has one block per tile, run on its thread backend.
 """
 function shifted_hamiltonian!(out, ψ, p, α, β)
     out === ψ && throw(ArgumentError("the Hamiltonian application is not alias-safe"))
     synchronize_halo!(ψ)
-    ex, ey = CartesianIndex(1, 0), CartesianIndex(0, 1)
+    inv_hx2, inv_hy2 = p.inv_hx2, p.inv_hy2
 
-    stencil! = function (tile)
-        o = tile_parent(out, tile)
-        u = tile_parent(ψ, tile)
-        V = tile_parent(p.potential, tile)
-        @inbounds for I in CartesianIndices(interior_range(ψ, tile))
+    foreach_block(out, ψ, p.potential) do o, u, V
+        ex, ey = unit_vector(u, 1), unit_vector(u, 2)
+        @inbounds for I in interior_cells(u)
             uI = u[I]
-            laplacian = (u[I + ex] - 2uI + u[I - ex]) * p.inv_hx2 +
-                        (u[I + ey] - 2uI + u[I - ey]) * p.inv_hy2
+            laplacian = (u[I + ex] - 2uI + u[I - ex]) * inv_hx2 +
+                        (u[I + ey] - 2uI + u[I - ey]) * inv_hy2
             o[I] = β * uI + α * (-0.5 * laplacian + V[I] * uI)
         end
-        return nothing
     end
-
-    backend = ψ isa ThreadedHaloArray ? thread_backend(ψ) : SerialBackend()
-    tile_foreach(backend, stencil!, 1:tile_count(ψ); scheduler = :static)
     return out
 end
 

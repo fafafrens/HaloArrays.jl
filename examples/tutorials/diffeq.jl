@@ -21,7 +21,6 @@
 using HaloArrays
 using DiffEqBase
 using OrdinaryDiffEq
-using OhMyThreads: @tasks
 using Printf
 
 # ============================================================
@@ -74,14 +73,14 @@ println("=" ^ 60)
 #
 #   function my_rhs!(du, u, p, t)
 #       synchronize_halo!(u)   ← always first
-#       # ... stencil work using parent(u) ...
+#       # ... stencil work: foreach_block(du, u) do d, s ... end
 #       return du
 #   end
 #
 # INCORRECT (crashes or gives wrong results):
 #
 #   function my_rhs!(du, u, p, t)
-#       # ... stencil reading parent(u) without refreshing ghosts ...
+#       # ... stencil reading ghost cells that were never refreshed ...
 #   end
 
 println()
@@ -122,8 +121,7 @@ function run_decay_example(; nx=8, ny=8, lambda=0.5, tspan=(0.0, 2.0))
 
     # Verify against exact solution
     expected_factor = exp(-lambda * last(tspan))
-    max_err = maximum(abs, interior_view(u_final) .-
-                           expected_factor .* interior_view(u0))
+    max_err = mapreduce((a, b) -> abs(a - expected_factor * b), max, u_final, u0)
 
     @printf("  decay: nx=%d×%d  λ=%.2f  t=%.1f  max_error=%.2e\n",
         nx, ny, lambda, last(tspan), max_err)
@@ -139,9 +137,12 @@ err = run_decay_example()
 #
 # ∂u/∂t = α ∇²u   on [0,1]²  periodic
 #
-# The RHS evaluates the finite-difference Laplacian on the
-# ghost-padded parent array.  The solver picks its own time
-# steps based on the error tolerance.
+# The RHS evaluates the finite-difference Laplacian in a block
+# loop: foreach_block hands the kernel the blocks of du and u, and
+# u[I ± e] reaches into the ghost layer at the edge of a block.
+# The same RHS serves LocalHaloArray, ThreadedHaloArray and MPI
+# HaloArray states.  The solver picks its own time steps based on
+# the error tolerance.
 
 println()
 println("=" ^ 60)
@@ -151,17 +152,15 @@ println("=" ^ 60)
 function heat_laplacian_rhs!(du, u, p, _t)
     alpha, dx, dy = p
     synchronize_halo!(u)
-
-    data  = parent(u)
-    ddata = parent(du)
-    ex = CartesianIndex(1, 0)
-    ey = CartesianIndex(0, 1)
     inv_dx2 = alpha / dx^2
     inv_dy2 = alpha / dy^2
 
-    for I in CartesianIndices(interior_range(u))
-        ddata[I] = (data[I+ex] - 2*data[I] + data[I-ex]) * inv_dx2 +
-                   (data[I+ey] - 2*data[I] + data[I-ey]) * inv_dy2
+    foreach_block(du, u) do d, s
+        ex, ey = unit_vector(s, 1), unit_vector(s, 2)
+        for I in interior_cells(s)
+            d[I] = (s[I+ex] - 2*s[I] + s[I-ex]) * inv_dx2 +
+                   (s[I+ey] - 2*s[I] + s[I-ey]) * inv_dy2
+        end
     end
     return du
 end
@@ -183,8 +182,8 @@ function run_heat_diffeq(; n=(32, 32), alpha=0.01, tspan=(0.0, 0.5),
     sol  = solve(prob, Tsit5(); reltol, abstol, saveat=0.1)
 
     u_end        = sol.u[end]
-    total_energy = sum(interior_view(u_end))
-    peak         = maximum(interior_view(u_end))
+    total_energy = sum(u_end)        # reductions cover the interior, globally
+    peak         = maximum(u_end)
 
     @printf("  heat DiffEq: n=%dx%d  steps=%d  t=%.2f  peak=%.4f  total=%.4f\n",
         n..., length(sol.t)-1, last(sol.t), peak, total_energy)
@@ -203,7 +202,8 @@ println("  typeof(sol.u[1])  : ", typeof(sol_heat.u[1]))   # LocalHaloArray
 #
 # Pass a MultiHaloArray directly as the
 # ODE state.  The solver treats it as a single composite array.
-# Access named fields inside the RHS through the named-tuple API.
+# Inside the block loop the block of a MultiHaloArray holds every
+# field; s.A is the block of field A.
 #
 # Example: coupled system for two species (reaction-diffusion)
 #   ∂A/∂t = DA ∇²A - k A B
@@ -217,21 +217,19 @@ println("=" ^ 60)
 function reaction_diffusion_rhs!(du, u, p, _t)
     DA, DB, k, dx = p
     synchronize_halo!(u)    # refreshes BOTH fields at once
-
-    dA = parent(du.A)
-    dB = parent(du.B)
-    A  = parent(u.A)
-    B  = parent(u.B)
-    ex = CartesianIndex(1, 0)
-    ey = CartesianIndex(0, 1)
     inv_dx2 = inv(dx^2)
 
-    for I in CartesianIndices(interior_range(u.A))
-        lapA = (A[I+ex] - 2*A[I] + A[I-ex] + A[I+ey] - 2*A[I] + A[I-ey]) * inv_dx2
-        lapB = (B[I+ex] - 2*B[I] + B[I-ex] + B[I+ey] - 2*B[I] + B[I-ey]) * inv_dx2
-        reaction = k * A[I] * B[I]
-        dA[I] = DA * lapA - reaction
-        dB[I] = DB * lapB - reaction
+    foreach_block(du, u) do d, s
+        A, B   = s.A, s.B
+        dA, dB = d.A, d.B
+        ex, ey = unit_vector(s, 1), unit_vector(s, 2)
+        for I in interior_cells(s)
+            lapA = (A[I+ex] - 2*A[I] + A[I-ex] + A[I+ey] - 2*A[I] + A[I-ey]) * inv_dx2
+            lapB = (B[I+ex] - 2*B[I] + B[I-ex] + B[I+ey] - 2*B[I] + B[I-ey]) * inv_dx2
+            reaction = k * A[I] * B[I]
+            dA[I] = DA * lapA - reaction
+            dB[I] = DB * lapB - reaction
+        end
     end
     return du
 end
@@ -266,12 +264,12 @@ run_reaction_diffusion()
 # ============================================================
 #
 # ThreadedHaloArray works as an ODE state too — the solver uses the
-# same similar / copyto! / broadcast interface.  The ONE thing that
-# changes is the RHS: a ThreadedHaloArray keeps its data as a
-# collection of per-tile arrays, so `parent(u)` is the tile container,
-# not a single flat grid.  The stencil therefore loops over tiles and
-# indexes each tile's own storage via tile_parent(u, tile_id) — the
-# same pattern as the manual stepping in tutorials/threaded.jl.
+# same similar / copyto! / broadcast interface, and a RHS written as
+# a block loop needs no change: foreach_block runs the kernel once
+# per tile, on the array's thread backend.  (What does NOT carry
+# over is a stencil on parent(u): a ThreadedHaloArray keeps one
+# padded array per tile, so parent(u) is the tile container, not a
+# grid.)
 #
 # Run with several threads to evaluate the RHS in parallel:
 #   julia --project=examples -t 4 examples/tutorials/diffeq.jl
@@ -280,6 +278,19 @@ println()
 println("=" ^ 60)
 println("Section 6 — ThreadedHaloArray as ODE state")
 println("=" ^ 60)
+
+# RHS for the 1-D heat equation, for any backend.
+function heat_rhs_1d!(du, u, p, _t)
+    alpha, dx = p
+    synchronize_halo!(u)            # tile ghost exchange + BCs
+    foreach_block(du, u) do d, s
+        e = unit_vector(s, 1)
+        for I in interior_cells(s)
+            d[I] = alpha * (s[I+e] - 2*s[I] + s[I-e]) / dx^2
+        end
+    end
+    return du
+end
 
 function run_heat_diffeq_threaded(;
         nx=32, alpha=0.01, tspan=(0.0, 0.2),
@@ -293,32 +304,10 @@ function run_heat_diffeq_threaded(;
 
     u0 = ThreadedHaloArray(Float64, tile_size, 1;
         dims=tile_dims, boundary_condition=:periodic)
-
-    # Fill using logical global index
-    for I in CartesianIndices(axes(u0))
-        u0[Tuple(I)...] = exp(-50*((I[1]/nx) - 0.5)^2)
-    end
-
-    # RHS for 1-D heat: loop over tiles and index each tile's storage.
-    # (parent(u) is the tile container, so a flat parent(u)[I] stencil
-    #  would be wrong — work tile by tile, like tutorials/threaded.jl.)
-    function threaded_heat_rhs!(du, u, p, _t)
-        alpha_p, dx_p = p
-        synchronize_halo!(u)            # tile ghost exchange + BCs
-        e = CartesianIndex(1)
-        r = interior_range(u)           # same range for every tile
-        @tasks for tile_id in 1:tile_count(u)
-            data  = tile_parent(u,  tile_id)
-            ddata = tile_parent(du, tile_id)
-            for I in CartesianIndices(r)
-                ddata[I] = alpha_p * (data[I+e] - 2*data[I] + data[I-e]) / dx_p^2
-            end
-        end
-        return du
-    end
+    fill_from_global_indices!(I -> exp(-50*((I[1]/nx) - 0.5)^2), u0)
 
     p    = (alpha, dx)
-    prob = ODEProblem{true}(threaded_heat_rhs!, u0, tspan, p)
+    prob = ODEProblem{true}(heat_rhs_1d!, u0, tspan, p)
     sol  = solve(prob, Tsit5(); reltol=1e-5, abstol=1e-7, save_everystep=false)
 
     u_end = sol.u[end]
@@ -342,22 +331,29 @@ println("=" ^ 60)
 println("Section 7 — Comparing DiffEq with manual solver")
 println("=" ^ 60)
 
-function manual_heat_euler(u0, alpha, dx, dt, nt)
-    current = copy(u0)
-    nxt     = similar(u0)
-    e       = CartesianIndex(1, 0)
-    f       = CartesianIndex(0, 1)
-    inv_dx2 = alpha / dx^2
-
-    for _ in 1:nt
-        synchronize_halo!(current)
-        data  = parent(current)
-        dnext = parent(nxt)
-        for I in CartesianIndices(interior_range(current))
+# One explicit Euler step.  The kernel is its own function: the caller swaps
+# `current` and `nxt` every step, and a variable that is reassigned must not be
+# captured by a block-loop closure.
+function heat_euler_step!(nxt, current, dt, inv_dx2)
+    synchronize_halo!(current)
+    foreach_block(nxt, current) do dnext, data
+        e, f = unit_vector(data, 1), unit_vector(data, 2)
+        for I in interior_cells(data)
             dnext[I] = data[I] + dt * (
                 (data[I+e] - 2*data[I] + data[I-e]) * inv_dx2 +
                 (data[I+f] - 2*data[I] + data[I-f]) * inv_dx2)
         end
+    end
+    return nxt
+end
+
+function manual_heat_euler(u0, alpha, dx, dt, nt)
+    current = copy(u0)
+    nxt     = similar(u0)
+    inv_dx2 = alpha / dx^2
+
+    for _ in 1:nt
+        heat_euler_step!(nxt, current, dt, inv_dx2)
         current, nxt = nxt, current
     end
     synchronize_halo!(current)
@@ -384,7 +380,7 @@ function compare_solvers(; n=(32, 32), alpha=0.01, tspan=(0.0, 0.1))
     sol  = solve(prob, Tsit5(); reltol=1e-7, abstol=1e-9, save_everystep=false)
     u_diffeq = sol.u[end]
 
-    max_diff = maximum(abs, interior_view(u_diffeq) .- interior_view(u_manual))
+    max_diff = mapreduce((a, b) -> abs(a - b), max, u_diffeq, u_manual)
 
     @printf("  comparison: n=%dx%d  Euler_nt=%d  max_diff=%.2e\n",
         n..., nt, max_diff)
