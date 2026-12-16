@@ -105,6 +105,10 @@ end
 
 # The staple Σ of the link U_μ(I): the two paths that close a plaquette with
 # it, one on each side along ν (in 2D the only other direction).
+# Known limit: the backward path reads the diagonal neighbour I + eμ - eν. At a
+# corner of a block or tile that is a corner ghost cell, which the halo refresh
+# does not fill (it exchanges faces only), so one link per block corner sees a
+# zero link there.
 Base.@propagate_inbounds function staple(Uμ, Uν, I, eμ, eν)
     forward = su2_mul(su2_mul(Uν[I + eμ], su2_adj(Uμ[I + eν])), su2_adj(Uν[I]))
     backward = su2_mul(su2_mul(su2_adj(Uν[I + eμ - eν]), su2_adj(Uμ[I - eν])), Uν[I - eν])
