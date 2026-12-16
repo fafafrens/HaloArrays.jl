@@ -433,7 +433,8 @@ function _check_nested_multihaloarray_broadcast()
     rs = mixed .+ 1
     @test collect(interior_view(rs.arrays.q[2])) == [200 + rank + i + 1 for i in 1:4]
     fields = MultiHaloArray((; p=MultiHaloArray((; p1=rho, p2=copy(rho))), q=q()))
-    @test size(fields) == (2, 2, size(rho, 1))
+    @test size(fields) == (4, size(rho, 1))          # one field axis, also for equal field counts
+    @test fields[3] === fields.q.q1
     shifted = fields .+ 4
     @test shifted isa MultiHaloArray
     @test shifted.arrays.q isa MultiHaloArray && propertynames(shifted.q) == (:q1, :q2)
