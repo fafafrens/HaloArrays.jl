@@ -522,7 +522,7 @@ end
 # `interior_view`, and [`free!`](@ref) behave uniformly on every return kind
 # (serial results are always active; `free!` is a no-op on them), so
 # backend-generic code needs no branches.
-function _mapreduce_dims(f::F, op::OP, u::AbstractSingleHaloArray, dims) where {F,OP}
+function _mapreduce_dims(f::F, op::OP, u::HaloArrayField, dims) where {F,OP}
     op_n = _normalize_reduction_op(op)
     plan = DimReductionPlan(u, dims; output_eltype=_reduced_eltype(f, op_n, eltype(u)))
     out  = reduce!(plan, f, op_n, u)
@@ -597,17 +597,6 @@ function _classify_collection_dims(c::AbstractHaloCollection, dims)
     (length(fdims) == Fax && length(sdims) == S) && throw(ArgumentError(
         "Reducing every axis of a collection to a scalar is not supported; use `sum(c)` etc."))
     return fdims, sdims
-end
-
-# The collection one-shot is a transient CollectionDimReductionPlan (built with
-# the promoted output eltype, one reduce!, released) — mirroring the array
-# one-shot, so `sum(c; dims=…)` and a hoisted plan share one code path.
-function _mapreduce_dims(f::F, op::OP, c::AbstractHaloCollection, dims) where {F,OP}
-    op_n = _normalize_reduction_op(op)
-    plan = DimReductionPlan(c, dims; output_eltype=_reduced_eltype(f, op_n, eltype(c)))
-    out  = reduce!(plan, f, op_n, c)
-    _release_transient!(plan)
-    return out
 end
 
 # Trait-dispatched wrap: only the distributed backend's results may be absent

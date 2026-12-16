@@ -159,8 +159,8 @@ Size of the backing storage **including** ghost padding (`interior + 2*halo` in
 each dimension, with that dimension's width); for [`ThreadedHaloArray`](@ref) this is the per-tile storage.
 Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain).
 """
-@inline storage_size(halo::AbstractSingleHaloArray)         = size(parent(halo))
-@inline storage_size(halo::AbstractSingleHaloArray, i::Int) = size(parent(halo), i)
+@inline storage_size(halo::AbstractSingleHaloArray) = size(parent(halo))
+@inline storage_size(halo::HaloArrayField, i::Int)  = storage_size(halo)[i]
 
 @inline function interior_size(halo::AbstractSingleHaloArray)
     hw = halo_width(halo)
@@ -219,10 +219,16 @@ the block's first owned cell. See the *Index spaces* page of the manual.
 """
 function interior_to_global_index end
 
-# Per-tile form: single-block backends are a one-tile decomposition, so the
-# tile id is irrelevant (ThreadedHaloArray provides the real per-tile method).
-@inline interior_to_global_index(halo::AbstractSingleHaloArray, ::Integer,
-    owned_idx::NTuple{N,<:Integer}) where {N} = interior_to_global_index(halo, owned_idx)
+# The block origin (`_block_origin`, haloarray.jl) plus the bounds check. A
+# single-block array ignores the tile; a ThreadedHaloArray requires it.
+@inline function interior_to_global_index(halo::AbstractSingleHaloArray{T,N}, tile,
+        owned_idx::NTuple{N,<:Integer}) where {T,N}
+    owned = map(length, interior_range(halo))
+    all(d -> 1 <= owned_idx[d] <= owned[d], 1:N) || throw(BoundsError(halo, owned_idx))
+    return _block_origin(halo, tile) .+ owned_idx .- 1
+end
+@inline interior_to_global_index(halo::AbstractSingleHaloArray, owned_idx::Tuple) =
+    interior_to_global_index(halo, nothing, owned_idx)
 
 """
     fill_from_global_indices!(f, u)
@@ -442,31 +448,15 @@ function Base.copyto!(dest::AbstractSingleHaloArray, src::AbstractSingleHaloArra
     return dest
 end
 
-function Base.copy(src::AbstractSingleHaloArray)
-    dest = similar(src)
-    copyto!(dest, src)
-    return dest
-end
-
-function Base.zero(halo::AbstractSingleHaloArray)
+function Base.zero(halo::HaloArrayField)
     z = similar(halo)
     fill!(z, zero(eltype(halo)))
     return z
 end
 
-
-@inline interior_axes(halo::AbstractSingleHaloArray)         = axes(interior_view(halo))
-@inline interior_axes(halo::AbstractSingleHaloArray, i::Int) = axes(interior_view(halo), i)
-
 @inline Base.eachindex(halo::AbstractSingleHaloArray)             = eachindex(interior_view(halo))
 @inline Base.iterate(halo::AbstractSingleHaloArray)               = iterate(interior_view(halo))
 @inline Base.iterate(halo::AbstractSingleHaloArray, state)        = iterate(interior_view(halo), state)
-
-Base.similar(halo::AbstractSingleHaloArray)                    = similar(halo, eltype(halo), size(halo))
-Base.similar(halo::AbstractSingleHaloArray, ::Type{AA}) where {AA} = similar(halo, AA, size(halo))
-Base.similar(halo::AbstractSingleHaloArray, dims::Dims{M}) where {M} = similar(halo, eltype(halo), dims)
-Base.similar(halo::AbstractSingleHaloArray, dims::NTuple{M,<:Integer}) where {M} =
-    similar(halo, eltype(halo), dims)
 
 """
     vec(halo::AbstractHaloArray) -> halo
@@ -554,7 +544,6 @@ end
 @inline _spatial_global_size(x)    = _global_size(_geometry_field(x))
 @inline _spatial_storage_size(x)   = storage_size(_geometry_field(x))
 @inline _spatial_axes(x)           = axes(_geometry_field(x))
-@inline _spatial_interior_axes(x)     = interior_axes(_geometry_field(x))
 
 # ---- collection shape / axes -------------------------------------------
 # Every size/axes query on a collection is the field-axes prefix (field_shape:
@@ -564,12 +553,9 @@ end
 @inline interior_size(c::AbstractHaloCollection) = (field_shape(c)..., _spatial_interior_size(c)...)
 @inline _global_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_global_size(c)...)
 @inline storage_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_storage_size(c)...)
-@inline storage_size(c::AbstractHaloCollection, i::Int) = storage_size(c)[i]
 @inline Base.size(c::AbstractHaloCollection) = _global_size(c)
 @inline Base.axes(c::AbstractHaloCollection) = (map(Base.OneTo, field_shape(c))..., _spatial_axes(c)...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
-@inline interior_axes(c::AbstractHaloCollection) = (map(Base.OneTo, field_shape(c))..., _spatial_interior_axes(c)...)
-@inline interior_axes(c::AbstractHaloCollection, i::Int) = interior_axes(c)[i]
 
 # ---- whole-collection data ops via the field container -------------------
 # _map_fields(g, c): apply g to every field and rebuild the same kind of
@@ -579,12 +565,6 @@ end
 Base.copy(c::AbstractHaloCollection)    = _map_fields(copy, c)
 Base.similar(c::AbstractHaloCollection) = _map_fields(similar, c)
 Base.similar(c::AbstractHaloCollection, ::Type{T}) where {T} = _map_fields(a -> similar(a, T), c)
-
-function Base.zero(c::AbstractHaloCollection)
-    z = similar(c)
-    fill!(z, zero(eltype(c)))
-    return z
-end
 
 # Any pair of collections (a Float32 copy of a Float64 state included).
 function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)

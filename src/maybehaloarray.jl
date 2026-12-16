@@ -23,7 +23,6 @@ MaybeHaloArray(a::A) where {T,N,A<:AbstractHaloArray{T,N}} =
 # uninitialized garbage). Use `is_active` to gate before touching the data.
 Base.size(m::MaybeHaloArray{T,N}) where {T,N} =
     is_active(m) ? _global_size(m) : ntuple(_ -> 0, Val(N))
-interior_axes(m::MaybeHaloArray) = interior_axes(m.data)
 interior_size(m::MaybeHaloArray) = interior_size(m.data)
 _global_size(m::MaybeHaloArray) = _global_size(m.data)
 storage_size(m::MaybeHaloArray) = storage_size(m.data)
@@ -100,12 +99,6 @@ function Base.similar(m::MaybeHaloArray, ::Type{T}, dims::Dims{N}) where {T,N}
     inner_sim = similar(m.data, T, dims)
     return MaybeHaloArray(inner_sim, m.active)
 end
-
-# Non-Int dims are normalized to Dims by Base's generic similar fallbacks.
-
-Base.similar(m::MaybeHaloArray, dims::Dims{N}) where {N} = similar(m, eltype(m), dims)
-Base.similar(m::MaybeHaloArray, dims::NTuple{N,<:Integer}) where {N} =
-    similar(m, eltype(m), dims)
 
 function Base.similar(m::MaybeHaloArray)
     inner_sim = similar(m.data)

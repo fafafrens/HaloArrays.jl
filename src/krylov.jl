@@ -389,23 +389,39 @@ function hessenberg_solve!(H, g, k)
     return g
 end
 
-"""
-    gmres!(x, A, b, ws::GMRESWorkspace; Pl = nothing, Pr = nothing, abstol, reltol, maxiter) -> Result
+# ---- GMRES and flexible GMRES: one iteration, two places for the zⱼ ----------
+# GMRES needs zⱼ = Pr⁻¹ vⱼ only to form the next product, so it lives in scratch
+# and the correction Σ yᵢ vᵢ goes through Pr⁻¹ once per cycle. Flexible GMRES
+# keeps every zⱼ (Pr may change from step to step) and corrects with Σ yᵢ zᵢ.
 
-Restarted GMRES (Saad & Schultz 1986; Saad Alg. 6.11) for general square `A`:
-Arnoldi with modified Gram–Schmidt on `Pl⁻¹ A Pr⁻¹`, Givens QR of the Hessenberg
-matrix, a restart every `restart` steps with the true residual recomputed, and
-`maxiter` honoured exactly. The monitored residual is `Pl⁻¹(b - Ax)`, the true
-residual when `Pl` is `nothing`. The correction `Σ yᵢ vᵢ` is mapped back through
-`Pr⁻¹` once per cycle, which assumes `Pr` is one fixed linear operator; for a
-preconditioner that changes between steps use [`fgmres!`](@ref).
+# Where step j puts zⱼ = Pr⁻¹ vⱼ.
+zslot(ws::GMRESWorkspace, j)  = ws.Ax                 # scratch between residuals
+zslot(ws::FGMRESWorkspace, j) = ws.Z[j]
 
-`orth` selects the Gram–Schmidt variant: `:mgs` (modified, `j` sequential inner
-products at step `j`), `:cgs2` (classical, twice: two [`dots!`](@ref) calls, so
-two global reductions per step instead of `j`, at twice the local work), or
-`:auto` (`:cgs2` on a distributed `HaloArray`, `:mgs` otherwise).
-"""
-function gmres!(x, A, b, ws::GMRESWorkspace; Pl = nothing, Pr = nothing, orth = :auto, abstol, reltol, maxiter)
+# Without a right preconditioner every zⱼ is vⱼ: read the correction from V and
+# never touch Z (no copies, by dispatch).
+zbasis(ws::FGMRESWorkspace, ::Nothing) = ws.V
+zbasis(ws::FGMRESWorkspace, Pr) = ws.Z
+
+# The cycle update from y = g[1:k].
+function correct!(x, ws::GMRESWorkspace, Pr, k)
+    (; V, g, w, Ax) = ws
+    fill!(w, 0)
+    for i in 1:k
+        w .+= g[i] .* V[i]                            # Σ yᵢ vᵢ
+    end
+    x .+= precond(Ax, Pr, w)                          # x += Pr⁻¹ Σ yᵢ vᵢ
+    return x
+end
+function correct!(x, ws::FGMRESWorkspace, Pr, k)
+    g, zs = ws.g, zbasis(ws, Pr)                      # the zⱼ: Z, or V itself without Pr
+    for i in 1:k
+        x .+= g[i] .* zs[i]                           # x += Σ yᵢ zᵢ
+    end
+    return x
+end
+
+function restarted_gmres!(x, A, b, ws; Pl, Pr, orth, abstol, reltol, maxiter)
     (; V, H, g, w, Ax) = ws
     m   = length(ws.cs)
     o   = Val(resolve_orth(orth, b))
@@ -423,26 +439,36 @@ function gmres!(x, A, b, ws::GMRESWorkspace; Pl = nothing, Pr = nothing, orth = 
         k = 0
         for j in 1:min(m, maxiter - total)            # one cycle, within the budget
             k = j; total += 1
-            zⱼ = precond(Ax, Pr, V[j])                # zⱼ = Pr⁻¹ vⱼ   (Ax is scratch here)
+            zⱼ = precond(zslot(ws, j), Pr, V[j])      # zⱼ = Pr⁻¹ vⱼ   (vⱼ itself without Pr)
             mul!(w, A, zⱼ); precond!(Pl, w)           # w  = Pl⁻¹ A zⱼ
             res, happy = arnoldi_step!(ws, w, j, o)
             (converged(res, thr) || happy) && break
         end
         hessenberg_solve!(H, g, k)                    # y = argmin ‖β e₁ - H̃ y‖
-        fill!(w, 0)
-        for i in 1:k
-            w .+= g[i] .* V[i]                        # Σ yᵢ vᵢ
-        end
-        x .+= precond(Ax, Pr, w)                      # x += Pr⁻¹ Σ yᵢ vᵢ
+        correct!(x, ws, Pr, k)                        # x += Pr⁻¹ Σ yᵢ vᵢ,  or  x += Σ yᵢ zᵢ
         converged(res, thr) && break
     end
     return Result(total, res, converged(res, thr))
 end
 
-# Without a right preconditioner every zⱼ is vⱼ: read the correction from V and
-# never touch Z (no copies, by dispatch).
-zbasis(ws::FGMRESWorkspace, ::Nothing) = ws.V
-zbasis(ws::FGMRESWorkspace, Pr) = ws.Z
+"""
+    gmres!(x, A, b, ws::GMRESWorkspace; Pl = nothing, Pr = nothing, abstol, reltol, maxiter) -> Result
+
+Restarted GMRES (Saad & Schultz 1986; Saad Alg. 6.11) for general square `A`:
+Arnoldi with modified Gram–Schmidt on `Pl⁻¹ A Pr⁻¹`, Givens QR of the Hessenberg
+matrix, a restart every `restart` steps with the true residual recomputed, and
+`maxiter` honoured exactly. The monitored residual is `Pl⁻¹(b - Ax)`, the true
+residual when `Pl` is `nothing`. The correction `Σ yᵢ vᵢ` is mapped back through
+`Pr⁻¹` once per cycle, which assumes `Pr` is one fixed linear operator; for a
+preconditioner that changes between steps use [`fgmres!`](@ref).
+
+`orth` selects the Gram–Schmidt variant: `:mgs` (modified, `j` sequential inner
+products at step `j`), `:cgs2` (classical, twice: two [`dots!`](@ref) calls, so
+two global reductions per step instead of `j`, at twice the local work), or
+`:auto` (`:cgs2` on a distributed `HaloArray`, `:mgs` otherwise).
+"""
+gmres!(x, A, b, ws::GMRESWorkspace; Pl = nothing, Pr = nothing, orth = :auto, abstol, reltol, maxiter) =
+    restarted_gmres!(x, A, b, ws; Pl, Pr, orth, abstol, reltol, maxiter)
 
 """
     fgmres!(x, A, b, ws::FGMRESWorkspace; Pl = nothing, Pr = nothing, abstol, reltol, maxiter) -> Result
@@ -455,37 +481,7 @@ fixed linear operator, since it defines the norm being minimised; the monitored
 residual is `Pl⁻¹(b - Ax)`, the true residual when `Pl` is `nothing`. `orth` as
 in [`gmres!`](@ref).
 """
-function fgmres!(x, A, b, ws::FGMRESWorkspace; Pl = nothing, Pr = nothing, orth = :auto, abstol, reltol, maxiter)
-    (; V, Z, H, g, w, Ax) = ws
-    m   = length(ws.cs)
-    o   = Val(resolve_orth(orth, b))
-    zs  = zbasis(ws, Pr)                              # the zⱼ: Z, or V itself without Pr
-    res = norm(precond(w, Pl, b))                     # ‖Pl⁻¹ b‖, the monitored norm
-    thr = threshold(res, abstol, reltol)
-    total = 0
-
-    while total < maxiter
-        r = V[1]
-        residual!(r, A, x, b, Ax); precond!(Pl, r)   # r  = Pl⁻¹(b - A x)
-        β = norm(r); res = β
-        converged(res, thr) && break
-        r .*= inv(β)                                  # v₁ = r / β
-        fill!(g, 0); g[1] = β
-        k = 0
-        for j in 1:min(m, maxiter - total)
-            k = j; total += 1
-            zⱼ = precond(Z[j], Pr, V[j])              # zⱼ = Prⱼ⁻¹ vⱼ into Z[j] (vⱼ itself without Pr)
-            mul!(w, A, zⱼ); precond!(Pl, w)           # w  = Pl⁻¹ A zⱼ
-            res, happy = arnoldi_step!(ws, w, j, o)
-            (converged(res, thr) || happy) && break
-        end
-        hessenberg_solve!(H, g, k)
-        for i in 1:k
-            x .+= g[i] .* zs[i]                       # x += Σ yᵢ zᵢ
-        end
-        converged(res, thr) && break
-    end
-    return Result(total, res, converged(res, thr))
-end
+fgmres!(x, A, b, ws::FGMRESWorkspace; Pl = nothing, Pr = nothing, orth = :auto, abstol, reltol, maxiter) =
+    restarted_gmres!(x, A, b, ws; Pl, Pr, orth, abstol, reltol, maxiter)
 
 end # module Krylov

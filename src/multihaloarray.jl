@@ -203,12 +203,6 @@ function _similar(c::MultiHaloArray{AA,D,S,C,LeafAxis}, ::Type{T}, dims) where {
     return _map_fields(a -> similar(a, T, (field_shape(a)..., spatial...)), c)
 end
 
-# Non-Int dims are normalized to Dims by Base's generic similar fallbacks.
-Base.similar(c::MultiHaloArray, dims::Dims{M}) where {M} =
-    similar(c, eltype(c), dims)
-Base.similar(c::MultiHaloArray, dims::NTuple{M,<:Integer}) where {M} =
-    similar(c, eltype(c), dims)
-
 # ---- field-wise maps over the whole collection ------------------------------
 # These all keep the field names: the result is a NamedTuple or a collection.
 

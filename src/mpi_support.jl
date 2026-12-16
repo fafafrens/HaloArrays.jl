@@ -115,7 +115,8 @@ end
 
 function Base.similar(halo::HaloArray{T,N,A,H,B,BC,Topo,CS},
         ::Type{AA}, dims::Dims{M}) where {T,N,A,H,B,BC,Topo,CS,AA,M}
-    owned_dims = _global_to_owned_dims(halo, dims)
+    grid       = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
+    owned_dims = _global_to_block_dims(halo, grid, dims)
     fullsize   = ntuple(i -> owned_dims[i] + 2*halo_width(halo, i), Val(N))
     data       = similar(parent(halo), AA, fullsize)
     build_haloarray_from_data(data, halo_width(halo), halo.topology, halo.boundary_condition)
