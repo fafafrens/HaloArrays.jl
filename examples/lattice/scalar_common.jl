@@ -1,14 +1,11 @@
 using HaloArrays
 using MPI
-using OhMyThreads: tforeach
 using Printf
 using Random
 
 if !MPI.Initialized()
     MPI.Init()
 end
-
-const SerialField2D = Union{HaloArray,LocalHaloArray}
 
 heatbath_parameters(; mass2=1.0, kappa=1.0) = (;
     mass2,
@@ -17,75 +14,42 @@ heatbath_parameters(; mass2=1.0, kappa=1.0) = (;
     sigma=sqrt(inv(mass2 + 4 * kappa)),
 )
 
-checkerboard_color(i, j) = isodd(i + j)
+# The four neighbours in the lattice plane (dimensions 1 and 2). A further
+# dimension, if the array has one, is a replica index: nothing couples across it.
+@inline neighbor_sum_2d(data, I, e1, e2) = data[I - e1] + data[I + e1] + data[I - e2] + data[I + e2]
 
-function neighbor_sum_2d(data, I)
-    i, j = Tuple(I)
-    return data[i - 1, j] + data[i + 1, j] + data[i, j - 1] + data[i, j + 1]
-end
-
-function update_color!(phi::SerialField2D, rng, color::Bool, p)
-    data = parent(phi)
-    h = halo_width(phi)
-
-    @inbounds for I in CartesianIndices(interior_range(phi))
-        storage_i, storage_j = Tuple(I)
-        global_i, global_j = interior_to_global_index(phi, (storage_i - h[1], storage_j - h[2]))
-
-        if checkerboard_color(global_i, global_j) == color
-            mean = p.kappa * neighbor_sum_2d(data, I) / p.denom
-            data[I] = mean + p.sigma * randn(rng)
-        end
+# One colour of one field: the same loop on a LocalHaloArray, on the tiles of a
+# ThreadedHaloArray and on each rank of an MPI HaloArray. `interior_cells(ranges,
+# color)` is the global checkerboard (parity of the global index), so cells of
+# one colour are independent whatever the decomposition; `rngs[t]` is the
+# generator of block `t`.
+function update_color!(phi::HaloArrays.AbstractSingleHaloArray, rngs, color::Integer, p)
+    e1, e2 = unit_vector(phi, 1), unit_vector(phi, 2)
+    tile_foreach(phi) do t
+        update_block_color!(tile_parent(phi, t), CellRanges(phi, t), rngs[t], color, p, e1, e2)
     end
-
     return phi
 end
 
-function update_color!(phi::ThreadedHaloArray, rngs, color::Bool, p)
-    h = halo_width(phi)
-    tile_cells = tile_size(phi)
-
-    tforeach(1:tile_count(phi); scheduler=:static) do tile_id
-        data = tile_parent(phi, tile_id)
-        coord = tile_coordinates(phi, tile_id)
-        rng = rngs[tile_id]
-
-        @inbounds for I in CartesianIndices(interior_range(phi))
-            storage_i, storage_j = Tuple(I)
-            owned_i = storage_i - h[1]
-            owned_j = storage_j - h[2]
-            global_i = (coord[1] - 1) * tile_cells[1] + owned_i
-            global_j = (coord[2] - 1) * tile_cells[2] + owned_j
-
-            if checkerboard_color(global_i, global_j) == color
-                mean = p.kappa * neighbor_sum_2d(data, I) / p.denom
-                data[I] = mean + p.sigma * randn(rng)
-            end
-        end
+function update_block_color!(data, ranges, rng, color, p, e1, e2)
+    @inbounds for cells in interior_cells(ranges, color), I in cells
+        mean = p.kappa * neighbor_sum_2d(data, I, e1, e2) / p.denom
+        data[I] = mean + p.sigma * randn(rng)
     end
-
-    return phi
+    return data
 end
 
-function update_color!(fields::MultiHaloArray, rngs::NamedTuple, color::Bool, p)
-    for name in keys(fields.arrays)
-        update_color!(fields[name], rngs[name], color, p)
-    end
-    return fields
-end
-
-function update_color!(fields::ArrayOfHaloArray, rngs, color::Bool, p)
-    for I in eachindex(parent(fields))
-        update_color!(parent(fields)[I], rngs[I], color, p)
-    end
+# Named fields: each field has its own generators.
+function update_color!(fields::MultiHaloArray, rngs::NamedTuple, color::Integer, p)
+    foreach((phi, rng) -> update_color!(phi, rng, color, p), eachfield(fields), values(rngs))
     return fields
 end
 
 function heatbath_sweep!(phi, rng, p)
     synchronize_halo!(phi)
-    update_color!(phi, rng, false, p)
+    update_color!(phi, rng, 0, p)
     synchronize_halo!(phi)
-    update_color!(phi, rng, true, p)
+    update_color!(phi, rng, 1, p)
     synchronize_halo!(phi)
     return phi
 end
@@ -123,22 +87,17 @@ function exact_free_scalar_phi2(n::NTuple{2,<:Integer}, p)
     return total / prod(n)
 end
 
-heatbath_rng(phi::LocalHaloArray, seed) = MersenneTwister(seed)
-heatbath_rng(phi::HaloArray, seed) = MersenneTwister(seed + MPI.Comm_rank(communicator(phi)))
+# One generator per block of the field: a LocalHaloArray and each rank of an MPI
+# HaloArray are one block, a ThreadedHaloArray has one per tile.
+heatbath_rng(phi::LocalHaloArray, seed) = (MersenneTwister(seed),)
+heatbath_rng(phi::HaloArray, seed) = (MersenneTwister(seed + MPI.Comm_rank(communicator(phi))),)
 heatbath_rng(phi::ThreadedHaloArray, seed) =
     [MersenneTwister(seed + tile_id) for tile_id in 1:tile_count(phi)]
 
 function heatbath_rng(fields::MultiHaloArray, seed)
-    names = keys(fields.arrays)
-    rngs = ntuple(i -> heatbath_rng(fields.arrays[names[i]], seed + 1000 * i), Val(length(names)))
+    names = keys(field_storages(fields))
+    rngs = ntuple(i -> heatbath_rng(fields[names[i]], seed + 1000 * i), Val(length(names)))
     return NamedTuple{names}(rngs)
-end
-
-function heatbath_rng(fields::ArrayOfHaloArray, seed)
-    linear = LinearIndices(parent(fields))
-    return map(CartesianIndices(parent(fields))) do I
-        heatbath_rng(parent(fields)[I], seed + 1000 * linear[I])
-    end
 end
 
 function print_observables(label, phi, obs)

@@ -26,10 +26,12 @@ function main()
     run_heatbath!(local_fields, heatbath_rng(local_fields, 4321), p; sweeps)
     print_observables("Local MultiHaloArray", local_fields, observables(local_fields))
 
-    local_replicas = ArrayOfHaloArray(LocalHaloArray, Float64, n, 1;
-        boundary_conditions=fill(:periodic, 2))
+    # Independent replicas of the lattice as a third dimension of halo width 0:
+    # no ghost cells and no exchange along it, and the update never steps across it.
+    replicas = 4
+    local_replicas = LocalHaloArray(Float64, (n..., replicas), (1, 1, 0); boundary_condition=:periodic)
     run_heatbath!(local_replicas, heatbath_rng(local_replicas, 5678), p; sweeps)
-    print_observables("Local ArrayOfHaloArray", local_replicas, observables(local_replicas))
+    print_observables("Local, 4 replicas", local_replicas, observables(local_replicas))
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
