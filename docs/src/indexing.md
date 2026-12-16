@@ -226,7 +226,9 @@ tile id on a threaded field, and forwards it as it is.
 A boundary condition is a rule `bc(u, k)` for one ghost cell (see
 [Custom conditions as rules](@ref) in the guide). Inside it:
 
-- `k` is the ghost cell's distance from the wall, `1:halo_width(u, d)` for a face of dimension `d`.
+- `k` is the ghost cell's distance from the wall: `1` to the halo width, along the
+  face's dimension `d`, of the halo array being filled (`halo_width(h, d)` on that
+  array `h`; the accessor `u` of the rule has no `halo_width`).
 - `u(j)` is the interior cell `j` steps in from the wall along the face normal;
   `u(0)` touches the wall. The other coordinates are the ghost cell's own.
 - [`far`](@ref)`(u)` is the same accessor from the opposite wall of the block.
