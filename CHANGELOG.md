@@ -76,8 +76,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are removed. Write `tile_foreach(u) do t … end` and
   `tile_mapreduce(op, u) do t … end` on the array, or the backend-first
   interface call `tile_foreach(backend, f, itr)`.
-- **Breaking:** `SiteView` has no dimension parameter: a site view is always a
-  vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
+- **Breaking:** the three-argument site accessors `sitevector(u, I, tile)` and
+  `siteview(u, I, tile)` (also on a `CellGeometry`) are removed: they looked
+  the tile up at every access. Site access has three forms: on a collection of
+  single-block fields `sitevector(u, I)`; on the storage of one tile
+  `sitevector(tile_parent(u, t), I)`; on a block `sitevector(s, I)` inside
+  `foreach_block`. Replace `siteview(u, I, t)` with
+  `siteview(tile_parent(u, t), I)`, with `tile_parent(u, t)` taken once
+  outside the loop. On a `ThreadedHaloArray`, `sitevector(u, I)` and an access
+  through `siteview(u, I)` throw an `ArgumentError` as before, whose message
+  now names the two forms to use. The metric helpers keep their tile argument
+  (`cell_volume(g, I, tile)`), and are faster with it on a threaded geometry
+  (34 to 0.5 ns per cell for a volume and a face area in 2-D).
+- **Breaking:** `SiteView` has no dimension and no tile parameter: a site view
+  is always a vector, `SiteView{T,C,I} <: AbstractVector{T}`.
 
 ### Changed
 - Examples are written with block loops: one `foreach_block` /

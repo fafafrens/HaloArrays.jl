@@ -183,7 +183,7 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | `tile_foreach(f, u)`, `tile_mapreduce` | run over tiles on the array's thread backend |
 | `fill_from_global_indices!(f, u)` | initialise from a function of the global index |
 | `interior_to_global_index` | conversion |
-| `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell |
+| `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell: `sitevector(u, I)` (single-block fields), `sitevector(tile_parent(u, t), I)`, `sitevector(block, I)` |
 | `halo_backend(u)`, `communicator(u)`, `is_root(u)` | dispatch and MPI hooks |
 
 `u[i, j]` takes global coordinates, checks ownership and is local-only on MPI:

@@ -56,7 +56,7 @@ A = gather_haloarray(u)               # the assembled global array (on the MPI r
 
 ### Reading and writing all fields at one cell
 
-Use `siteview(u, I[, tile])` to access all fields of a collection at one cell
+Use `siteview(u, I)` to access all fields of a collection at one cell
 as a lazy, writable vector, without copying values or building a container of
 backing arrays. These CPU
 operations use **local padded-storage indices**, including ghost cells, and
@@ -74,7 +74,7 @@ q .+= 0.5 .* U               # accumulate into initialized fields
 snapshot = copy(q)           # independent Vector
 ```
 
-When a kernel works with static arrays, `sitevector(u, I[, tile])` reads the
+When a kernel works with static arrays, `sitevector(u, I)` reads the
 same fields as an `SVector{N}`, with `N` known at compile time from the type of
 `u` (a `MultiHaloArray` of single arrays, or a single halo array), so the field
 count is not repeated at every read:
@@ -89,6 +89,12 @@ siteview(u, I) .= 2 .* q    # write back through the view
 
 It compiles to one load per field, like `SVector{4}(siteview(u, I))` written by
 hand.
+
+Both take the state itself when its fields are single blocks (`LocalHaloArray`,
+MPI `HaloArray`). A `ThreadedHaloArray` has one storage per tile: there, and in
+any loop meant for every backend, index the storage of one tile,
+`sitevector(tile_parent(u, t), I)`, or a block, `sitevector(s, I)` inside
+[`foreach_block`](@ref) (see [Cell and face loops](loops.md)).
 
 Site access takes one level of fields. For a nested state, take the
 sub-collection first:

@@ -348,7 +348,7 @@ end
             v   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
             w   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
             rho = LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic)
-            tile = nothing
+            tile = 1
         else
             v   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=(:a, :b, :c, :d), boundary_condition=:periodic)
             w   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
@@ -374,14 +374,14 @@ end
 
         I = CartesianIndex(2, 2)                 # storage index of cell (1, 1)
         # site access takes one level: the sub-collection first
-        @test_throws ArgumentError siteview(r, I, tile)
-        q = siteview(v, I, tile)
+        @test_throws ArgumentError siteview(tile_parent(r, tile), I)
+        q = siteview(tile_parent(v, tile), I)
         @test size(q) == (4,)
         @test collect(q) == [r[k, 1, 1 + (backend === :threaded ? 2 : 0)] for k in 2:5]
         q[4] = 42.0
         @test v.d[1, 1 + (backend === :threaded ? 2 : 0)] == 42.0
-        sitesum(v, I, tile) = sum(siteview(v, I, tile))
-        @test _allocation_free(sitesum, v, I, tile)
+        sitesum(s, I) = sum(siteview(s, I))
+        @test _allocation_free(sitesum, tile_parent(v, tile), I)
 
         fill!(r, 2.0)
         @test sum(r) == 2 * length(r)

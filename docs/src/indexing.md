@@ -158,8 +158,8 @@ The loop helpers all speak storage coordinates:
   interior cells, all of them or one checkerboard colour.
 - [`FaceRanges`](@ref), [`interior_faces`](@ref) and [`unit_vector`](@ref):
   faces for finite-volume updates, each face named by its lower cell.
-- [`siteview`](@ref)`(state, I[, tile])`, [`sitevector`](@ref): all fields at
-  storage cell `I`.
+- [`siteview`](@ref)`(state, I)`, [`sitevector`](@ref): all fields at
+  storage cell `I` (on threaded storage, of `tile_parent(state, t)`).
 - [`cell_center`](@ref), [`cell_width`](@ref), [`cell_volume`](@ref) and the
   other geometry functions: the cell at storage index `I`.
 
@@ -217,7 +217,9 @@ end
 ```
 
 Every per-tile accessor takes the tile as its last argument: `interior_view(u,
-t)`, `edge_view(u, side, dim, t)`, `siteview(state, I, t)`. A coupled boundary
+t)`, `edge_view(u, side, dim, t)`, `tile_parent(u, t)`. Site access is the
+exception: it takes the storage of the tile, `siteview(tile_parent(state, t),
+I)`. A coupled boundary
 condition receives `tile` from the driver, `nothing` for a whole block and the
 tile id on a threaded field, and forwards it as it is.
 
