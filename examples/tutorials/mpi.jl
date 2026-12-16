@@ -2,7 +2,7 @@
 # HaloArrays.jl — MPI tutorial
 #
 # Run with:
-#   mpiexec -n 4 julia --project=. examples/tutorials/mpi.jl
+#   mpiexec -n 4 julia --project=examples examples/tutorials/mpi.jl
 #
 # Sections:
 #   1. MPI setup and CartesianTopology
@@ -103,11 +103,12 @@ end
 #   (b) Boundary conditions — fills ghost cells at domain edges
 #       (non-periodic boundaries)
 #
-# For fine-grained control there is also an async API:
+# For fine-grained control there is also a split form:
 #   start_halo_exchange!(u)   — post MPI Isend / Irecv
-#   boundary_condition!(u)    — fill physical-boundary ghosts (can
-#                               overlap with computation)
+#   ... work that reads no ghost cell ...
 #   finish_halo_exchange!(u)  — wait for MPI transfers to complete
+#   boundary_condition!(u)    — fill physical-boundary ghosts, after the
+#                               exchange has finished
 
 section("Section 3 — Halo exchange")
 
@@ -197,7 +198,7 @@ rho_max = maximum(state.rho)
 MPI.Barrier(comm)
 if rank == 0
     println("max(rho) after exchange : ", rho_max)
-    println("n_field  : ", HaloArrays.n_field(state))
+    println("fields   : ", length(eachfield(state)))
 end
 
 # ============================================================

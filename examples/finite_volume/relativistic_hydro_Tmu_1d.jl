@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D Special Relativistic Hydrodynamics — (T, μ) primitive variables
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_Tmu_1d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_1d.jl
 #
 # A finite-temperature reformulation: instead of (ρ, v, p) with a conserved
 # rest-mass density, the fluid carries a conserved CHARGE and the primitive

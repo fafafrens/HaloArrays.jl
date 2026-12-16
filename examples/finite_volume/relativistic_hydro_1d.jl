@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D Special Relativistic Hydrodynamics — coupled outflow BC
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_1d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_1d.jl
 #
 # Relativistic Sod shock tube with a *coupled* characteristic outflow
 # boundary: the x-ghosts are filled by recovering the primitive state at the

@@ -1,7 +1,7 @@
 # ============================================================
 # 3-D Special Relativistic Hydrodynamics — μ = 0 (charge-free, conformal)
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_mu0_3d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_mu0_3d.jl
 #
 # The 3-D extension of relativistic_hydro_mu0_2d.jl: charge-free conformal fluid,
 #

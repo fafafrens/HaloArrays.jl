@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D Special Relativistic Hydrodynamics — :repeating outflow BC
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_repeating_1d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_repeating_1d.jl
 #
 # Same relativistic Sod shock tube as relativistic_hydro_1d.jl, but with the
 # simplest possible outflow boundary: each conserved field's ghost cell is set

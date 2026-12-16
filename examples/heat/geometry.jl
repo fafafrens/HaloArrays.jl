@@ -17,7 +17,7 @@ include("common.jl")
 # polar disk with a graded radial axis the same kernel conserves the heat
 # content Σ u V exactly, with no special treatment of the axis (its faces have
 # zero area). One kernel serves LocalHaloArray and ThreadedHaloArray: the
-# geometry helpers take the tile id, like `siteview`, and the geometry carries
+# geometry helpers take the tile id as their last argument, and the geometry carries
 # its coordinate system, so the kernel never names it.
 
 # ---- kernel -----------------------------------------------------------------

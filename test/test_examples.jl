@@ -11,7 +11,8 @@ using HaloArrays
 #
 # Only CPU examples whose dependencies are in the package test environment are
 # listed. Deliberately excluded:
-#   - MPI scripts          (need `mpiexec -n …`; covered by the MPI CI job)
+#   - MPI scripts          (need `mpiexec -n …`; no CI job runs them: the MPI
+#                           job runs the package's own MPI tests only)
 #   - Metal / KernelAbstractions GPU scripts
 #   - poisson/operator.jl and poisson/mpi.jl (need SciMLOperators, not a test
 #     dependency; poisson/cg_fused.jl has no such dependency and IS run)

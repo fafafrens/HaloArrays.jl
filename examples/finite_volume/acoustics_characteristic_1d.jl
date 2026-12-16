@@ -1,7 +1,7 @@
 # ============================================================
 # Coupled boundary conditions — characteristic non-reflecting outflow
 #
-#   julia --project=. examples/finite_volume/acoustics_characteristic_1d.jl
+#   julia --project=examples examples/finite_volume/acoustics_characteristic_1d.jl
 #
 # 1-D linear acoustics couples two fields, pressure `p` and velocity `u`:
 #

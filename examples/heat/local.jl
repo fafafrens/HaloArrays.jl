@@ -14,10 +14,14 @@ function run_local_heat(n; alpha=1.0, cfl=0.4,
     return u
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
+function main()
     for (n, nt) in (((128,), 100), ((64, 64), 100), ((32, 32, 32), 50))
         u = run_local_heat(n; nt)
         println(length(n), "D local heat diffusion completed.  grid=", n,
-            "  final mean = ", sum(interior_view(u)) / length(u))
+            "  final mean = ", sum(u) / length(u))
     end
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
 end
