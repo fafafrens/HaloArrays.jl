@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Examples are written with block loops: one `foreach_block` /
+  `mapreduce_block` kernel per stencil, flux loop and diagnostic, the same on
+  `LocalHaloArray`, `ThreadedHaloArray` and MPI `HaloArray`, in place of
+  per-backend method pairs, type tests and direct OhMyThreads loops over
+  tiles (threading goes through the array's thread backend). Initial
+  conditions use `fill_from_global_indices!`. `burgers_mpi_1d.jl` reuses the
+  kernels of `burgers_1d.jl`. Results are unchanged.
+
 ### Fixed
 - Examples: `tutorials/threaded.jl` computed a global index from a storage
   index (off by the halo width); the SU(2) Metal example seeds its random
@@ -15,6 +24,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `examples/Project.toml` gains `StaticArrays`, and every documented command
   uses `--project=examples`: the root project cannot load OhMyThreads, HDF5 or
   OrdinaryDiffEq. `heat/local.jl` has a `main`, so the smoke test runs it.
+- Examples: `prim_from_cons` of `finite_volume/relativistic_common.jl` boxed a
+  variable captured by its residual closure (2800 B per call): the right-hand
+  side at 400 cells goes from 2.25 ms and 4.1 MB to 0.054 ms and 0 B.
+  `relativistic_hydro_cylindrical_1d.jl` takes the radius from the global
+  index, so it is correct on tiles and ranks; the stiff reaction-diffusion
+  examples ran a threaded state on one thread.
 
 ## [0.18.0] — 2026-12-16
 

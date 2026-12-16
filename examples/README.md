@@ -192,9 +192,9 @@ mpiexec -n 4 julia --project=examples examples/hydro/mpi_2d.jl
 julia --project=examples examples/hydro/plot_2d.jl   # writes an SVG comparing initial/final fields
 ```
 
-The threaded run picks a 2-D tile decomposition whose tile count equals
-`Threads.nthreads()`; a manual `tile_dims` must satisfy
-`prod(tile_dims) == Threads.nthreads()`.
+The threaded run picks by default a 2-D tile decomposition with one tile per
+thread; any `tile_dims` that divides the grid works, since the array's thread
+backend spreads the tiles over the threads there are.
 
 ## Lattice field theory (`lattice/`)
 
