@@ -26,7 +26,11 @@ using HDF5   # activates the HDF5 I/O extension (collective write)
 # single-rank write become the bottleneck — on a few laptop ranks it is
 # overhead-bound (cf. the weak-scaling note in the README).
 #
-#   mpiexec -n 4 julia --project=benchmark benchmark/reduce_save.jl \
+# Every sample of every variant starts without its output file (removed outside
+# the timed region), so all three time: reduction + create a file + write the
+# profile once.
+#
+#   julia --project=benchmark benchmark/run_mpi.jl 4 reduce_save.jl \
 #       [--ndims=2] [--owned-size=256,256] [--dim=2] [--samples=20] [--warmups=3]
 
 function main()
@@ -102,9 +106,11 @@ function main()
         println("  samples/warmups: ", samples, "/", warmups, "\n")
     end
 
-    t_grs = benchmark_times!(gather_reduce_save, samples, warmups; comm=comm)
-    t_rgs = benchmark_times!(reduce_gather_save, samples, warmups; comm=comm)
-    t_rs  = benchmark_times!(reduce_save,        samples, warmups; comm=comm)
+    fresh(file) = () -> remove_file!(file, comm)
+    t_grs = benchmark_times!(gather_reduce_save, samples, warmups; comm, setup=fresh(fA))
+    t_rgs = benchmark_times!(reduce_gather_save, samples, warmups; comm, setup=fresh(fB))
+    t_rs  = benchmark_times!(reduce_save,        samples, warmups; comm, setup=fresh(fC))
+    foreach(file -> remove_file!(file, comm), (fA, fB, fC))
 
     if rank == 0
         print_summary("gather_reduce_save", t_grs)
@@ -120,7 +126,6 @@ function main()
                 benchmark_record("reduce_save", "reduce_gather_save", t_rgs; metadata=copy(meta)),
                 benchmark_record("reduce_save", "reduce_save",        t_rs;  metadata=copy(meta))]
         maybe_write_csv(options, rows)
-        for f in (fA, fB, fC * ".h5"); rm(f; force=true); end
     end
 
     MPI.Barrier(comm)
