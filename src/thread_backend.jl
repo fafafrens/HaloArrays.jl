@@ -19,10 +19,10 @@
 Supertype for the thread-execution backends of a [`ThreadedHaloArray`](@ref) —
 *how* per-tile work is dispatched across threads (orthogonal to `halo_backend`,
 which is *where* data lives). Built-ins: [`ThreadsBackend`](@ref) (Base tasks, the
-default), [`SerialBackend`](@ref), [`PolyesterBackend`](@ref) (needs `using
-Polyester`) and [`OhMyThreadsBackend`](@ref) (needs `using OhMyThreads`). Add your
-own by defining [`tile_foreach`](@ref) and [`tile_mapreduce`](@ref) for a new
-subtype.
+default), [`SerialBackend`](@ref) and [`PolyesterBackend`](@ref) (needs `using
+Polyester`). Add your own by defining `tile_foreach(backend, f, itr)` and
+`tile_mapreduce(backend, f, op, itr)` ([`tile_foreach`](@ref),
+[`tile_mapreduce`](@ref)) for a new subtype.
 """
 abstract type ThreadBackend end
 
@@ -36,16 +36,6 @@ meanwhile, so every chunk runs at once. Tasks compose with other Julia tasks,
 so it is safe inside other parallel code (unlike [`PolyesterBackend`](@ref)).
 """
 struct ThreadsBackend <: ThreadBackend end
-
-"""
-    OhMyThreadsBackend()
-
-Dispatch per-tile work as OhMyThreads tasks, honouring the `scheduler` keyword
-of [`tile_foreach`](@ref) (e.g. dynamic load balancing for uneven work).
-Requires `using OhMyThreads`; the methods live in the `HaloArraysOhMyThreadsExt`
-package extension.
-"""
-struct OhMyThreadsBackend <: ThreadBackend end
 
 """
     SerialBackend()
@@ -65,19 +55,12 @@ package extension.
 struct PolyesterBackend <: ThreadBackend end
 
 """
-    tile_foreach(backend, f, itr; scheduler)
-    tile_foreach(f, backend, itr; scheduler)
     tile_foreach(f, u)
+    tile_foreach(backend, f, itr)
 
-Apply `f` to every element of `itr` in parallel, according to `backend`. The
-`scheduler` hint (`:dynamic` by default) is honoured by
-[`OhMyThreadsBackend`](@ref) and ignored by the others.
-
-The function-first forms exist for `do`-block syntax, which always passes the
-closure as the first argument. The array form runs the per-tile kernel
-`f(tile_id)` over `1:tile_count(u)` using `u`'s own tile driver — inline on a
-single-block array (Local/MPI: one tile), across `thread_backend(u)` on a
-[`ThreadedHaloArray`](@ref):
+Apply the per-tile kernel `f(tile_id)` to every tile of `u`, using `u`'s own
+tile driver: inline on a single-block array (Local/MPI: one tile), across
+`thread_backend(u)` on a [`ThreadedHaloArray`](@ref):
 
 ```julia
 tile_foreach(u) do tile
@@ -90,31 +73,23 @@ end
 its fields share one decomposition, so the kernel runs once per tile and reads
 every field of that tile through `tile_parent(u, tile)`.
 
-For explicit scheduler control fall back to the backend form,
-`tile_foreach(thread_backend(u), f, 1:tile_count(u); scheduler=…)`.
+The backend form applies `f` to every element of `itr` in parallel, according
+to `backend`. It is the method a new [`ThreadBackend`](@ref) defines.
 """
 function tile_foreach end
 
 """
-    tile_mapreduce(backend, f, op, itr; scheduler)
-    tile_mapreduce(f, op, backend, itr; scheduler)
     tile_mapreduce(f, op, u)
+    tile_mapreduce(backend, f, op, itr)
 
-Parallel `mapreduce(f, op, itr)` according to `backend`. `itr` must be non-empty
-(in this package there is always at least one tile). The function-first forms
-exist for `do`-block syntax: `tile_mapreduce(+, backend, itr) do tile … end`.
-The array form reduces `f(tile_id)` over `1:tile_count(u)` with `u`'s own tile
+Reduce `f(tile_id)` over the tiles of `u` with `op`, using `u`'s own tile
 driver: `tile_mapreduce(+, u) do tile … end`.
+
+The backend form is a parallel `mapreduce(f, op, itr)` according to `backend`,
+and the method a new [`ThreadBackend`](@ref) defines. `itr` must be non-empty
+(in this package there is always at least one tile).
 """
 function tile_mapreduce end
-
-# `do`-block forms. Backends implement only the backend-first methods; these
-# forward to them. `f::Function` keeps them unambiguous with the untyped `f`
-# slot of the backend-first methods (a backend is never a `Function`).
-@inline tile_foreach(f::Function, backend::ThreadBackend, itr; kwargs...) =
-    tile_foreach(backend, f, itr; kwargs...)
-@inline tile_mapreduce(f::Function, op, backend::ThreadBackend, itr; kwargs...) =
-    tile_mapreduce(backend, f, op, itr; kwargs...)
 
 # Array-level forms: public face of the `_foreach_tile`/`_mapreduce_tile` tile
 # drivers (abstract_haloarray.jl), so user kernels get the same dispatch as the
@@ -146,7 +121,7 @@ end
 # results in order, so a non-commutative `op` sees the tiles in order. The
 # remaining allocations are the tasks themselves (≈6 per spawned task).
 # `f::F, op::OP` force specialisation: `f` is only passed on here, never called.
-function tile_foreach(::ThreadsBackend, f::F, itr::AbstractVector; scheduler=nothing) where {F}
+function tile_foreach(::ThreadsBackend, f::F, itr::AbstractVector) where {F}
     _single_thread(itr) && (foreach(f, itr); return nothing)
     len, nchunks = _chunking(itr)
     tasks = ntuple(nchunks - 1) do c
@@ -156,7 +131,7 @@ function tile_foreach(::ThreadsBackend, f::F, itr::AbstractVector; scheduler=not
     foreach(wait, tasks)
     return nothing
 end
-function tile_mapreduce(::ThreadsBackend, f::F, op::OP, itr::AbstractVector; scheduler=nothing) where {F,OP}
+function tile_mapreduce(::ThreadsBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
     _single_thread(itr) && return mapreduce(f, op, itr)
     len, nchunks = _chunking(itr)
     R = Base.promote_op(_reduce_chunk, F, OP, typeof(itr), Int, Int)
@@ -173,27 +148,17 @@ end
 # sum/norm/dot stay type-stable (a union-typed result is combined as is).
 @inline _fetch_as(t, ::Type{R}) where {R} = isconcretetype(R) ? fetch(t)::R : fetch(t)
 # Tiles that cannot be indexed: collect them first.
-tile_foreach(b::ThreadsBackend, f::F, itr; scheduler=nothing) where {F} =
+tile_foreach(b::ThreadsBackend, f::F, itr) where {F} =
     tile_foreach(b, f, collect(itr))
-tile_mapreduce(b::ThreadsBackend, f::F, op::OP, itr; scheduler=nothing) where {F,OP} =
+tile_mapreduce(b::ThreadsBackend, f::F, op::OP, itr) where {F,OP} =
     tile_mapreduce(b, f, op, collect(itr))
 
 # --- Serial -------------------------------------------------------------------
-@inline tile_foreach(::SerialBackend, f, itr; scheduler=nothing) = (foreach(f, itr); nothing)
-@inline tile_mapreduce(::SerialBackend, f, op, itr; scheduler=nothing) = mapreduce(f, op, itr)
+@inline tile_foreach(::SerialBackend, f, itr) = (foreach(f, itr); nothing)
+@inline tile_mapreduce(::SerialBackend, f, op, itr) = mapreduce(f, op, itr)
 
 # --- availability check (used at construction for a friendly early error) -----
 _require_thread_backend(::ThreadBackend) = nothing
-function _require_thread_backend(::OhMyThreadsBackend)
-    if isnothing(Base.get_extension(@__MODULE__, :HaloArraysOhMyThreadsExt))
-        throw(ArgumentError(
-            "OhMyThreadsBackend requires loading OhMyThreads first (`using OhMyThreads`); " *
-            "its tile_foreach/tile_mapreduce methods live in the " *
-            "HaloArraysOhMyThreadsExt package extension. The default ThreadsBackend() " *
-            "needs no extra package."))
-    end
-    return nothing
-end
 function _require_thread_backend(::PolyesterBackend)
     if isnothing(Base.get_extension(@__MODULE__, :HaloArraysPolyesterExt))
         throw(ArgumentError(

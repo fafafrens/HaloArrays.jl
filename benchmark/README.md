@@ -216,7 +216,7 @@ Reference (M4 Max, v0.16.1, 8 threads, 128², 2×2 tiles; median):
 ## Thread Backends
 
 Compares the `ThreadBackend` implementations — `ThreadsBackend` (default),
-`OhMyThreadsBackend`, `SerialBackend`, and `PolyesterBackend` — on the operations that dispatch through
+`SerialBackend` and `PolyesterBackend` — on the operations that dispatch through
 the trait (`tile_foreach` / `tile_mapreduce`): `synchronize_halo!(u; threads=true)`,
 `boundary_condition!(u; threads=true)`, `fill!`, `mapreduce`, and broadcast. Each case
 reports timing and per-call allocations. **Start Julia with `-t N`** or the
@@ -228,7 +228,7 @@ julia --project=benchmark -t 4 benchmark/thread_backends.jl --owned-size=256,256
 
 Useful options:
 
-- `--backends=threads,ohmythreads,serial,polyester` (subset/order to run)
+- `--backends=threads,serial,polyester` (subset/order to run)
 - `--tile-dims=4,1` (set `prod(tile_dims)` to the thread count for best parallelism)
 - `--owned-size=256,256`, `--samples=30`, `--warmups=5`
 - `--csv=/tmp/thread_backends.csv`
@@ -236,17 +236,17 @@ Useful options:
 Reference (M4 Max, v0.16.1, 4 threads, 256×256, `tile-dims=4,1`; median µs,
 allocation per call):
 
-| operation | `threads` | `ohmythreads` | `serial` | `polyester` |
-|---|---|---|---|---|
-| synchronize | 13.4 (1.3 KB) | 14.5 (2.4 KB) | 1.6 (0 B) | 1.8 (80 B) |
-| boundary | 13.3 (1.3 KB) | 14.7 (2.4 KB) | 0.29 (0 B) | 0.25 (80 B) |
-| fill | 15.4 (1.3 KB) | 14.0 (2.5 KB) | 5.9 (0 B) | 2.4 (96 B) |
-| mapreduce | 24.0 (1.4 KB) | 14.6 (2.4 KB) | 39.1 (0 B) | 11.4 (80 B) |
-| broadcast | 15.5 (1.5 KB) | 14.6 (2.8 KB) | 8.7 (0 B) | 2.6 (160 B) |
+| operation | `threads` | `serial` | `polyester` |
+|---|---|---|---|
+| synchronize | 13.4 (1.3 KB) | 1.6 (0 B) | 1.8 (80 B) |
+| boundary | 13.3 (1.3 KB) | 0.29 (0 B) | 0.25 (80 B) |
+| fill | 15.4 (1.3 KB) | 5.9 (0 B) | 2.4 (96 B) |
+| mapreduce | 24.0 (1.4 KB) | 39.1 (0 B) | 11.4 (80 B) |
+| broadcast | 15.5 (1.5 KB) | 8.7 (0 B) | 2.6 (160 B) |
 
 `PolyesterBackend` has the lowest overhead and near-zero allocation on the small
-per-tile kernels, while the task-based `ThreadsBackend` and `OhMyThreadsBackend`
-pay a fixed ~13–15 µs spawn and 1–3 KB per call, more than the serial loop
+per-tile kernels, while the task-based `ThreadsBackend`
+pays a fixed ~13–15 µs spawn and about 1.3 KB per call, more than the serial loop
 costs on everything here except `mapreduce`. On `mapreduce` every parallel
 backend beats `SerialBackend`, which cannot parallelize the reduction. Choose
 the backend per workload via the `thread_backend=` keyword on

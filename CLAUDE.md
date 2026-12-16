@@ -17,7 +17,7 @@ src/threaded_haloarray.jl    ThreadedHaloArray (shared-memory tiles)
 src/haloarray.jl             HaloArray        (MPI, on a CartesianTopology)
 src/mpi_support.jl           MPI exchange state, per-face pack/post/unpack/finish
 src/cartesian_topology.jl    CartesianTopology / ThreadedCartesianTopology
-src/thread_backend.jl        ThreadsBackend / SerialBackend / Polyester / OhMyThreads
+src/thread_backend.jl        ThreadsBackend / SerialBackend / PolyesterBackend
 src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection type
 src/field_access.jl          siteview / sitevector / field_storages
 src/maybehaloarray.jl        MaybeHaloArray (root-only results), is_active
@@ -34,7 +34,7 @@ src/linearsolve.jl           HaloCG/HaloGMRES/... algorithm types (methods in ex
 src/grid.jl                  coordinate systems, axes, CellGeometry
 src/gather.jl, hdf5_api.jl, adapt.jl
 ext/                         DiffEqBase, HDF5, KernelAbstractions(+GPUArraysCore),
-                             LinearSolve, KrylovKit, OhMyThreads, Polyester
+                             LinearSolve, KrylovKit, Polyester
 test/                        runtests.jl + one test_*.jl per area (test_mpi_* need ranks)
 benchmark/                   own Project.toml; see benchmark/README.md
 docs/                        Documenter site (guide, indexing, loops, habits, solvers, api/)

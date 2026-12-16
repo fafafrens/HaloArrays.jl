@@ -62,6 +62,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   LinearSolve. The two implicit reaction-diffusion examples use `HaloGMRES()`
   and print the same results; the `examples` environment no longer depends on
   KrylovKit.
+- **Breaking:** `OhMyThreadsBackend` and its extension are removed, and with
+  them the `scheduler=` keyword of `tile_foreach` / `tile_mapreduce`, which
+  only that backend read. Use `ThreadsBackend()` (the default, also task
+  based) or `PolyesterBackend()`. A backend of your own is still two methods,
+  now without the keyword: `HaloArrays.tile_foreach(::MyBackend, f, itr)` and
+  `HaloArrays.tile_mapreduce(::MyBackend, f, op, itr)`; one that wraps
+  OhMyThreads is `tforeach(f, itr)` and `tmapreduce(f, op, itr)` in those two.
+  OhMyThreads can still be used directly in a kernel over
+  `1:tile_count(u)`.
+- **Breaking:** the function-first forms with an explicit backend,
+  `tile_foreach(f, backend, itr)` and `tile_mapreduce(f, op, backend, itr)`,
+  are removed. Write `tile_foreach(u) do t … end` and
+  `tile_mapreduce(op, u) do t … end` on the array, or the backend-first
+  interface call `tile_foreach(backend, f, itr)`.
 - **Breaking:** `SiteView` has no dimension parameter: a site view is always a
   vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
 

@@ -520,16 +520,23 @@ thread_backend(u)   # SerialBackend()
 |---|---|
 | [`ThreadsBackend`](@ref)     | Default. Base tasks (`Threads.@spawn`), no extra package; composes and nests. |
 | [`PolyesterBackend`](@ref)   | Lowest overhead (`@batch`, persistent workers). Requires `using Polyester`. Does not nest. |
-| [`OhMyThreadsBackend`](@ref) | OhMyThreads tasks; honours the `scheduler` keyword (dynamic load balancing). Requires `using OhMyThreads`. |
 | [`SerialBackend`](@ref)      | Per-tile work on the calling thread — debugging races / deterministic runs. |
 
 The backend is part of the array's concrete type (compile-time dispatch) and
 propagates through `similar`, broadcast, and reductions. Add your own by defining
-[`tile_foreach`](@ref) and [`tile_mapreduce`](@ref) for a new `<:ThreadBackend`.
+[`tile_foreach`](@ref)`(backend, f, itr)` and
+[`tile_mapreduce`](@ref)`(backend, f, op, itr)` for a new `<:ThreadBackend`
+(another threading package, a scheduler of your own):
+
+```julia
+struct MyBackend <: ThreadBackend end
+HaloArrays.tile_foreach(::MyBackend, f, itr) = (foreach(f, itr); nothing)       # your parallel loop
+HaloArrays.tile_mapreduce(::MyBackend, f, op, itr) = mapreduce(f, op, itr)      # your parallel reduction
+```
 
 ### Choosing a backend
 
-All three parallel backends do the same per-tile work; they differ in the fixed
+Both parallel backends do the same per-tile work; they differ in the fixed
 cost paid per threaded call, which matters when each call does little work
 (`fill!`, broadcasts, boundary fills, the halo sync, Krylov dot products):
 
@@ -540,9 +547,6 @@ cost paid per threaded call, which matters when each call does little work
   preallocated per-thread buffers: a few hundred nanoseconds per call and
   (near) zero allocations, but a `@batch` region must not run inside another
   threaded region.
-- `OhMyThreadsBackend` costs a few microseconds and ~30 allocations per call;
-  choose it when you want OhMyThreads' schedulers, e.g. dynamic load balancing
-  for your own uneven per-tile work through `tile_foreach(...; scheduler=...)`.
 
 For coarse-grained work — a full stencil sweep, an RHS evaluation — the spawn
 cost is amortised and the backends converge. `synchronize_halo!(u; threads=true)`
