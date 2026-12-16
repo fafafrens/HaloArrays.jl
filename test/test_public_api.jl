@@ -48,10 +48,9 @@ end
     @test ha isa AbstractArray{Float64,1}
     @test eltype(typeof(ha)) === Float64
     @test interior_size(ha) == (5,)
-    @test interior_size(ha) == (5,)
     @test storage_size(ha) == (9,)
     @test all(==(2), halo_width(ha))
-    @test size(ha) == size(ha)
+    @test size(ha) == (5,)
     @test axes(ha) == map(Base.OneTo, size(ha))
     @test interior_axes(ha) == axes(interior_view(ha))
     @test length(axes(ha, 1)) == size(ha, 1)
@@ -90,7 +89,6 @@ end
     @test resized isa HaloArray
     @test eltype(resized) === Float32
     @test size(resized) == resized_global_size
-    @test size(resized) == size(resized)
     @test interior_size(resized) == (3,)
     @test storage_size(resized) == (7,)
 

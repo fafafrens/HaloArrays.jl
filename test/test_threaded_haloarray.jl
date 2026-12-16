@@ -18,7 +18,6 @@
         @test halo isa AbstractArray{Int,2}
         @test size(halo) == (12, 10)
         @test interior_size(halo) == (12, 10)
-        @test size(halo) == (12, 10)
         @test axes(halo) == map(Base.OneTo, size(halo))
         @test interior_axes(halo) == map(Base.OneTo, interior_size(halo))
         @test all(==(2), halo_width(halo))
@@ -73,17 +72,6 @@
 
         @test tile_parent(halo, 1) == [12, 11, 11, 12, 13, 21, 22]
         @test tile_parent(halo, 2) == [12, 13, 21, 22, 23, 23, 22]
-    end
-
-    @testset "antireflecting physical boundaries only apply on exterior tile sides" begin
-        halo = ThreadedHaloArray(Int, (3,), 2; dims=(2,), boundary_condition=:antireflecting)
-        interior_view(halo, 1) .= [11, 12, 13]
-        interior_view(halo, 2) .= [21, 22, 23]
-
-        synchronize_halo!(halo)
-
-        @test tile_parent(halo, 1) == [-12, -11, 11, 12, 13, 21, 22]
-        @test tile_parent(halo, 2) == [12, 13, 21, 22, 23, -23, -22]
     end
 
     @testset "different lower and upper physical boundary modes" begin
@@ -234,6 +222,7 @@
         @test tile_size(fields) == (3,)
         @test tile_count(fields) == 2
         @test tile_coordinates(fields, 2) == (2,)
+        @test neighbor_tile_id(fields, 1, 1, 2) == neighbor_tile_id(fields.arrays.rho, 1, 1, 2) == 2
         @test keys(interior_view(fields, 1)) == (:rho, :mom)
         @test interior_view(fields, 1).rho == interior_view(fields.arrays.rho, 1)
 

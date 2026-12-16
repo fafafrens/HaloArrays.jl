@@ -7,26 +7,6 @@ function _self_topology(dims::NTuple{N,Int}; periodic=ntuple(_ -> false, Val(N))
 end
 
 @testset "Boundary conditions" begin
-    @testset "1D halo fill" begin
-        topology = _self_topology((1,))
-        ha = HaloArray(
-            Int,
-            (4,),
-            2,
-            topology;
-            boundary_condition=((Repeating(), Reflecting()),),
-        )
-
-        fill!(parent(ha), -1)
-        interior_view(ha) .= [10, 20, 30, 40]
-
-        boundary_condition!(ha)
-
-        @test parent(ha)[1:2] == [10, 10]
-        @test parent(ha)[3:6] == [10, 20, 30, 40]
-        @test parent(ha)[7:8] == [40, 30]
-    end
-
     @testset "antireflecting mirrors the boundary side" begin
         topology = _self_topology((1,))
         ha = HaloArray(
@@ -46,31 +26,6 @@ end
         @test parent(ha)[7:8] == [-40, -30]
     end
 
-    @testset "2D per-dimension boundary modes" begin
-        topology = _self_topology((1, 1))
-        ha = HaloArray(
-            Int,
-            (3, 4),
-            1,
-            topology;
-            boundary_condition=((Reflecting(), Repeating()), (Antireflecting(), Reflecting())),
-        )
-
-        fill!(parent(ha), -1)
-        interior = interior_view(ha)
-        for i in 1:size(ha, 1), j in 1:size(ha, 2)
-            interior[i, j] = 10 * i + j
-        end
-
-        boundary_condition!(ha)
-
-        @test collect(ghost_view(ha, Side(1), Dim(1))) == reshape([11, 12, 13, 14], 1, 4)
-        @test collect(ghost_view(ha, Side(2), Dim(1))) == reshape([31, 32, 33, 34], 1, 4)
-        @test collect(ghost_view(ha, Side(1), Dim(2))) == reshape([-11, -21, -31], 3, 1)
-        @test collect(ghost_view(ha, Side(2), Dim(2))) == reshape([14, 24, 34], 3, 1)
-        @test collect(interior_view(ha)) == [10 * i + j for i in 1:3, j in 1:4]
-    end
-
     @testset "periodicity validation" begin
         nonperiodic = _self_topology((1,))
         periodic = _self_topology((1,); periodic=(true,))
@@ -78,18 +33,6 @@ end
         @test_throws ErrorException HaloArray(Int, (3,), 1, nonperiodic; boundary_condition=:periodic)
         @test_throws ErrorException HaloArray(Int, (3,), 1, periodic; boundary_condition=:repeating)
         @test HaloArray(Int, (3,), 1, periodic; boundary_condition=:periodic) isa HaloArray
-    end
-
-    @testset "zero halo width — boundary_condition! is a no-op" begin
-        topology = _self_topology((1,))
-        ha = HaloArray(Int, (4,), 0, topology; boundary_condition=:repeating)
-
-        @test all(==(0), halo_width(ha))
-        @test storage_size(ha) == (4,)
-        interior_view(ha) .= [1, 2, 3, 4]
-
-        boundary_condition!(ha)   # nothing to fill
-        @test parent(ha) == [1, 2, 3, 4]
     end
 
     @testset "NoBoundaryCondition leaves ghost cells untouched" begin

@@ -66,14 +66,12 @@ end
     for color in 0:1
         cb = interior_cell_window(cr, color)
         w  = linear_cell_window(u, color)
-        for J in CartesianIndices(w.size)
-            is_cell_linear_index_inbounds(w, J) || continue
+        @test all(CartesianIndices(w.size)) do J
+            is_cell_linear_index_inbounds(w, J) || return true
             I = cell_index(cb, J)
             g = interior_to_global_index(u, Tuple(I) .- h)
-            @test global_cell_index(cb, Tuple(J)) == g
-            @test global_cell_index(w, Tuple(J)) == g
-            @test cell_coordinates(w, Tuple(J)) == Tuple(I)
-            @test mod(sum(g), 2) == color
+            global_cell_index(cb, Tuple(J)) == g && global_cell_index(w, Tuple(J)) == g &&
+                cell_coordinates(w, Tuple(J)) == Tuple(I) && mod(sum(g), 2) == color
         end
     end
     full = interior_cell_window(cr)

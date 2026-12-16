@@ -90,12 +90,10 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         ls = field_storages(gl)
         for tid in 1:tile_count(t)
             ts = tile_parent(gt, tid)
-            for I in _noncorner(ts.x, 1)          # tile corners are never exchanged
+            @test all(_noncorner(ts.x, 1)) do I       # tile corners are never exchanged
                 G = interior_to_global_index(t, tid, ntuple(d -> 1, 2)) .+ (Tuple(I) .- 1 .- 1)
                 J = CartesianIndex(G .+ 1)             # storage index in the single block
-                @test ts.x[I] ≈ ls.x[J]
-                @test ts.y[I] ≈ ls.y[J]
-                @test ts.hy[I] ≈ ls.hy[J]
+                ts.x[I] ≈ ls.x[J] && ts.y[I] ≈ ls.y[J] && ts.hy[I] ≈ ls.hy[J]
             end
         end
     end

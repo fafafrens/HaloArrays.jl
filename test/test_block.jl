@@ -98,6 +98,17 @@ using StaticArrays
         fv_block!(d1, u); fv_peel!(d2, u)
         @test all(gather_haloarray(a) == gather_haloarray(b) for (a, b) in zip(eachfield(d1), eachfield(d2)))
         @test any(!=(0), gather_haloarray(first(eachfield(d1))))
+        # the face loop is conservative: on a periodic domain every field's update sums to zero
+        @test all(f -> abs(sum(f)) < 1e-9, eachfield(d1))
+        # a reduction over the blocks of a collection, all fields of a cell at once
+        totals = mapreduce_block((a, b) -> a .+ b, u) do s
+            acc = zero(sitevector(s, first(interior_cells(s))))
+            for I in interior_cells(s)
+                acc += sitevector(s, I)
+            end
+            acc
+        end
+        @test collect(totals) ≈ [sum(f) for f in eachfield(u)]
     end
 
     @testset "what a block exposes" begin
