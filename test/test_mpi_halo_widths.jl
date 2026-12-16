@@ -2,6 +2,8 @@ using Test
 using MPI
 using HaloArrays
 using LinearAlgebra
+using StaticArrays
+using HDF5
 
 # A different halo width per dimension, and width 0, on a HaloArray. Every
 # rank builds the LocalHaloArray of the whole domain with the same widths and
@@ -49,6 +51,81 @@ using LinearAlgebra
             @test halo_width(parent(q)) === w[2:end]
             gq = gather_haloarray(parent(q))
             is_root(parent(q)) && @test gq ≈ dropdims(sum(interior_view(r); dims=1); dims=1)
+        end
+    end
+
+    @testset "loops, windows and output: $sz per rank, widths $w" for (sz, w) in (((6, 4), (2, 1)), ((6, 4), (1, 0)), ((6, 4), (0, 2)),
+                                                                              ((4, 4, 6), (2, 0, 1)), ((4, 4, 6), (0, 0, 0)))
+        N = length(sz)
+        topo = CartesianTopology(comm, ntuple(_ -> 0, N); periodic=ntuple(_ -> true, N))
+        u = HaloArray(Float64, sz, w, topo; boundary_condition=:periodic)
+        r = LocalHaloArray(Float64, size(u), w; boundary_condition=:periodic)
+        fill_from_global_indices!(f, u); fill_from_global_indices!(f, r); synchronize_halo!(r)
+        total = sum(u)
+
+        # all cells once, then the two colours through each kind of window
+        foreach_block(u) do b
+            all_cells = interior_cell_window(b)
+            @test all(J -> b[cell_index(all_cells, J)] == f(Tuple(global_cell_index(all_cells, J))), CartesianIndices(all_cells.size))
+            for color in 0:1
+                cw = interior_cell_window(b, color)
+                for J in CartesianIndices(cw.size)
+                    I = cell_index(cw, J)
+                    is_cell_index_inbounds(cw, I) && (b[I] += 1)
+                end
+                lw = linear_cell_window(b, color)
+                for J in CartesianIndices(lw.size)
+                    is_cell_linear_index_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
+                end
+            end
+        end
+        @test sum(u) ≈ total + 2length(u)
+
+        # face loops along the dimensions that have ghosts: the second difference of the global field
+        fill_from_global_indices!(f, u); synchronize_halo!(u)
+        for d in 1:N
+            du = zero(u)
+            if w[d] == 0
+                foreach_block(b -> (@test_throws ArgumentError interior_faces(b, d)), u)
+                continue
+            end
+            foreach_block(du, u) do db, b
+                e = unit_vector(b, d)
+                for IL in interior_faces(b, d)
+                    F = b[IL + e] - b[IL]
+                    db[IL] += F; db[IL + e] -= F
+                end
+            end
+            p = parent(r); ed = CartesianIndex(ntuple(k -> Int(k == d), N))
+            g = gather_haloarray(du)
+            is_root(du) && @test g ≈ [p[I + ed] - 2p[I] + p[I - ed] for I in CartesianIndices(interior_range(r))]
+        end
+
+        # HDF5 time series of the interior
+        path = joinpath(tempdir(), "haloarrays_mpi_widths_$(N)d_$(join(w)).h5")
+        is_root(u) && rm(path; force=true)
+        MPI.Barrier(comm)
+        append_haloarray!(path, "u", u)
+        u .= 2 .* u
+        append_haloarray!(path, "u", u)
+        MPI.Barrier(comm)
+        if is_root(u)
+            A = h5open(fid -> read(fid["u"]), path, "r")
+            @test size(A) == (2, size(u)...)
+            @test selectdim(A, 1, 1) == interior_view(r) && selectdim(A, 1, 2) == 2 .* interior_view(r)
+            rm(path; force=true)
+        end
+
+        # static cells
+        g2(I) = SVector(f(I), -f(I))
+        s = HaloArray(SVector{2,Float64}, sz, w, topo; boundary_condition=:periodic)
+        rs = LocalHaloArray(SVector{2,Float64}, size(s), w; boundary_condition=:periodic)
+        fill_from_global_indices!(g2, s); fill_from_global_indices!(g2, rs)
+        synchronize_halo!(s); synchronize_halo!(rs)
+        shift = interior_to_global_index(s, ntuple(_ -> 1, N)) .- 1
+        @test all(CartesianIndices(parent(s))) do I
+            count(d -> !(w[d] < I[d] <= w[d] + sz[d]), 1:N) <= 1 || return true
+            parent(s)[I] == parent(rs)[(Tuple(I) .+ shift)...]
         end
     end
 

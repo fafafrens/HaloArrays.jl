@@ -98,8 +98,11 @@ d)`. [`FaceRanges`](@ref)`(u)` precomputes, per dimension, the faces that touch
 the interior: along `d` the lower cells run from `first_interior - 1` to
 `last_interior`, `n + 1` faces for `n` cells, and all interior cells in the
 transverse directions. The first and last of them are the two boundary faces,
-`ghost | interior` and `interior | ghost`. It requires a halo width of at least
-1, because of them.
+`ghost | interior` and `interior | ghost`. Because of them, a face loop along
+`d` needs a halo width of at least 1 along `d`: on an array with
+[a width per dimension](indexing.md#Storage), `interior_faces(fr, d)` and
+`interior_face_window(fr, d)` throw for a dimension of width 0 and work along
+the others.
 
 ```julia
 fr = FaceRanges(u)

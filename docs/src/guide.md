@@ -307,6 +307,20 @@ interior_view(u) .= 1.0
 synchronize_halo!(u)
 ```
 
+The halo width is one number for all dimensions, or a tuple with one width per
+dimension, on every backend. Width 0 gives a dimension without ghost cells,
+for an axis no stencil steps across (an internal index, the nodes of an
+element, a direction that is only reduced over):
+
+```julia
+u = LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0); boundary_condition=:periodic)
+halo_width(u)        # (2, 1, 0): always a tuple
+halo_width(u, 1)     # 2
+```
+
+The halo refresh fills nothing along a dimension of width 0, and tiles and MPI
+ranks exchange nothing across it. See [Index spaces](indexing.md#Storage).
+
 For position-dependent initial conditions, use
 [`fill_from_global_indices!`](@ref) — the callback receives the **global** index
 tuple, so the same `f` produces one consistent field regardless of how the

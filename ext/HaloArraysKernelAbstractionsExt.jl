@@ -143,8 +143,14 @@ HaloArrays._traverse!(backend::KA.Backend, a, rule, g::HaloArrays.FaceGeometry) 
     bc = halo.boundary_condition[d][s]
     g = HaloArrays._face_geometry(halo, Side(s), Dim(d), bc, nothing)
     owned = HaloArrays._rule_owns(halo, Side(s), Dim(d)) && !(bc isa NoBoundaryCondition)
-    return (owned ? g : HaloArrays._empty_face(g), prepare_boundary(bc, g))
+    return (owned ? g : HaloArrays._empty_face(g), _face_rule(bc, g))
 end
+
+# The rule of a face. A face of halo width 0 (the width is in the geometry's
+# type) has no ghost layer: the per-face fill returns before `prepare_boundary`
+# there, so the fused one does not call the condition's hook either.
+@inline _face_rule(bc, g::HaloArrays.FaceGeometry) = prepare_boundary(bc, g)
+@inline _face_rule(bc, ::HaloArrays.FaceGeometry{N,D,S,0}) where {N,D,S} = NoBoundaryCondition()
 
 # every rule face of the block
 function HaloArrays._fused_fill!(halo::Union{LocalHaloArray{T,N},HaloArray{T,N}}) where {T,N}

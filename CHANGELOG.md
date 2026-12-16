@@ -34,8 +34,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - `FaceRanges(u)` no longer throws on an array without ghost cells. A face
   loop needs halo width 1 or more along its own dimension only:
-  `interior_faces(ranges, dim)` throws for a dimension of width 0 and works
-  for the others.
+  `interior_faces(ranges, dim)` and `interior_face_window(ranges, dim)` throw
+  for a dimension of width 0 and work for the others.
 - **Breaking:** `halo_width(u)` returns a tuple with one width per dimension,
   `(2, 2)` where it returned `2`; `halo_width(u, d)` is the width of dimension
   `d`. Code that did arithmetic with the width either broadcasts

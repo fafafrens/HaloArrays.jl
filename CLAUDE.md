@@ -135,6 +135,8 @@ U = ArrayOfHaloArray(LocalHaloArray, Float64, (2, 2), (16, 16, 16), 1;
 Every constructor takes `storage=` (`zeros` by default, e.g. `CUDA.zeros`);
 `Adapt.adapt(CuArray, u)` moves an existing array with its boundary conditions.
 Positional arguments are always `(T, per-block size, halo width[, topology])`.
+The halo width is a number or a tuple per dimension (`(2, 1, 0)`); a dimension of
+width 0 has no ghosts, is skipped by the exchange and refuses face loops.
 
 ### Boundary conditions
 

@@ -8,6 +8,24 @@ const KA = KernelAbstractions
 struct DirichletExt{T} <: HaloArrays.AbstractBoundaryCondition; value::T; end
 (bc::DirichletExt)(u, k) = 2bc.value - u(0)
 
+# a condition whose per-face preparation cannot be done without a ghost layer
+struct NeedsGhostLayer <: HaloArrays.AbstractBoundaryCondition end
+(::NeedsGhostLayer)(u, k) = -u(k - 1)
+HaloArrays.prepare_boundary(bc::NeedsGhostLayer, g::HaloArrays.FaceGeometry) =
+    halo_width(g) > 0 ? bc : throw(ArgumentError("NeedsGhostLayer prepared on a face without ghosts"))
+
+@testset "KernelAbstractions extension: a width-0 face is not prepared" begin
+    x = reshape(collect(1.0:42.0), 7, 6)                 # storage of a 5×6 interior, widths (1, 0)
+    bc = ((Reflecting(), Repeating()), (NeedsGhostLayer(), NeedsGhostLayer()))
+    cpu = LocalHaloArray(copy(x), (1, 0), bc)
+    dev = LocalHaloArray(JLArray(copy(x)), (1, 0), bc)
+    synchronize_halo!(cpu)
+    synchronize_halo!(dev)                               # the fused launch: threw before the fix
+    @test Array(parent(dev)) == parent(cpu)
+    @test_throws ArgumentError HaloArrays.prepare_boundary(NeedsGhostLayer(),
+        HaloArrays._face_geometry(cpu, Side(1), Dim(2), NeedsGhostLayer()))
+end
+
 @testset "KernelAbstractions extension: GPU face copies" begin
     # JLArray storage must take the kernel path for these tests to mean anything
     @test !(KA.get_backend(JLArray(zeros(2))) isa KA.CPU)
