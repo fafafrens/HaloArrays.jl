@@ -52,6 +52,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for a rotation, `tmp .= x; x .= y; y .= tmp` for a swap. Two arrays of a
   time stepper are swapped by exchanging the variables, `u, unew = unew, u`.
   `axpy!`, `axpby!`, `rmul!`, `lmul!`, `dot`, `norm` and `dots!` stay.
+- **Breaking:** `HaloKrylovKit`, the LinearSolve algorithm that ran KrylovKit's
+  linear solvers, is removed. Write `HaloGMRES()`, `HaloCG()` or
+  `HaloBiCGStab()` instead of `HaloKrylovKit(:gmres)`, `(:cg)` or
+  `(:bicgstab)`: the same matrix-free solve, with a cached workspace and
+  preconditioning. KrylovKit itself still works on a halo array or a
+  collection (`KrylovKit.linsolve`, `eigsolve`, `exponentiate` called
+  directly); that extension now loads with `KrylovKit` alone, without
+  LinearSolve. The two implicit reaction-diffusion examples use `HaloGMRES()`
+  and print the same results; the `examples` environment no longer depends on
+  KrylovKit.
 - **Breaking:** `SiteView` has no dimension parameter: a site view is always a
   vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
 

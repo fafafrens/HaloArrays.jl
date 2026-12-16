@@ -234,7 +234,6 @@ append_haloarray!(file_or_name, "u", u)      # HDF5 time series (needs HDF5 load
 
 ```julia
 using LinearSolve                             # HaloCG, HaloMINRES, HaloBiCGStab, HaloGMRES, HaloFGMRES
-using KrylovKit                               # + HaloKrylovKit(:gmres | :cg | :bicgstab)
 sol = solve(LinearProblem(A, b; u0 = zero(b)), HaloCG())        # always pass u0
 solve(prob, FBDF(linsolve = HaloGMRES(), concrete_jac = false)) # implicit ODE: iterative linsolve required
 

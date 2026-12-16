@@ -73,12 +73,18 @@ include_test(name) = include(joinpath(@__DIR__, name))
         else
             @info "Skipping KernelAbstractions extension tests (JLArrays/KernelAbstractions not in this environment; run via Pkg.test)"
         end
-        # LinearSolve/KrylovKit extensions: available under Pkg.test, skipped on a
+        # LinearSolve extension: available under Pkg.test, skipped on a
         # bare --project=. run (same as Aqua).
-        if all(p -> Base.find_package(p) !== nothing, ("LinearSolve", "KrylovKit", "OrdinaryDiffEq"))
+        if all(p -> Base.find_package(p) !== nothing, ("LinearSolve", "OrdinaryDiffEq"))
             include_test("test_linearsolve_ext.jl")
         else
-            @info "Skipping LinearSolve extension tests (LinearSolve/KrylovKit/OrdinaryDiffEq not in this environment; run via Pkg.test)"
+            @info "Skipping LinearSolve extension tests (LinearSolve/OrdinaryDiffEq not in this environment; run via Pkg.test)"
+        end
+        # KrylovKit extension (halo arrays as KrylovKit vectors), likewise.
+        if Base.find_package("KrylovKit") !== nothing
+            include_test("test_krylovkit_ext.jl")
+        else
+            @info "Skipping KrylovKit extension tests (KrylovKit not in this environment; run via Pkg.test)"
         end
     else
         @info "Skipping unit tests (set HALOARRAYS_RUN_UNIT_TESTS=true to enable)"
@@ -99,11 +105,17 @@ include_test(name) = include(joinpath(@__DIR__, name))
             include_test("test_mpi_reduction_plan.jl")
             include_test("test_mpi_dots.jl")
             include_test("test_mpi_grid.jl")
-            # Distributed implicit solve (HaloKrylovKit) — available under Pkg.test.
-            if all(p -> Base.find_package(p) !== nothing, ("LinearSolve", "KrylovKit", "OrdinaryDiffEq"))
+            # Distributed implicit solve (FBDF + HaloGMRES) — available under Pkg.test.
+            if all(p -> Base.find_package(p) !== nothing, ("LinearSolve", "OrdinaryDiffEq"))
                 include_test("test_mpi_implicit.jl")
             else
-                @info "Skipping MPI implicit test (LinearSolve/KrylovKit/OrdinaryDiffEq not in this environment)"
+                @info "Skipping MPI implicit test (LinearSolve/OrdinaryDiffEq not in this environment)"
+            end
+            # KrylovKit on a distributed halo array (collective inner products).
+            if Base.find_package("KrylovKit") !== nothing
+                include_test("test_krylovkit_ext.jl")
+            else
+                @info "Skipping MPI KrylovKit test (KrylovKit not in this environment)"
             end
         end
     else
