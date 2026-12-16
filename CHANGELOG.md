@@ -30,14 +30,34 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     as a group with one dataset per field, as before; an array with static
     cells gathers to, and is written as, one array of static cells;
   - reducing along one of several field axes (`sum(U; dims=2)` giving a smaller
-    collection): `sum(state; dims=1)` on a `MultiHaloArray` folds all its
-    fields into one array, as before;
+    collection); reductions along dimensions are removed altogether, see below;
   - `similar(c, T, dims)` with another number of fields;
   - a field count that is not part of the collection's type, per-field boundary
     conditions passed as an array (`boundary_conditions=[...]`; a `MultiHaloArray` takes them as a
     `NamedTuple`), and `halo_width`, `tile_count`, `tile_size`,
     `tile_coordinates`, `neighbor_tile_id`, `CellRanges` and `FaceRanges` of a
     plain `Array` of halo arrays (pass one of the arrays, or the collection).
+- **Breaking:** reductions along dimensions are removed: the `dims=` keyword
+  of `sum`, `prod`, `maximum`, `minimum`, `extrema`, `any`, `all`, `count`,
+  `mapreduce` on a halo array or a `MultiHaloArray`, `DimReductionPlan`,
+  `reduce!` and `free!`. A call with `dims=` throws an `ArgumentError` that
+  names the replacements:
+  - gather, then reduce the `Array`:
+    `A = gather_haloarray(u); is_root(u) && sum(A; dims=2)` (collective on MPI,
+    the whole domain on the root);
+  - or accumulate the profile into a small array per block in
+    `mapreduce_block`, and `MPI.Allreduce` it over `communicator(u)`.
+
+  The global reductions (`sum(u)`, `maximum(u)`, `mapreduce(f, op, u)`, `any`,
+  `all`, `dot`, `norm`, `dots!`) are unchanged.
+- **Breaking:** `MaybeHaloArray`, the wrapper around the result of a reduction
+  along dimensions on MPI, is removed with everything defined on it (broadcast,
+  indexing, `similar`/`copy`/`zero`, `dot`/`norm`, reductions, `swap!`,
+  `rotate!`, `reflect!`, Adapt, `gather_haloarray`, `append_haloarray!`) and
+  the unexported `HaloArrays.getdata`. `is_active` stays for halo arrays,
+  collections and topologies (a `HaloArray` built on an inactive
+  `CartesianTopology`). `gather_haloarray(u)` of an MPI `HaloArray` returns
+  the `Array` on the root and `nothing` on the other ranks, as before.
 - **Breaking:** `FieldCollection` is no longer a name: `MultiHaloArray` is the
   collection type itself, not an alias, so dispatch on `MultiHaloArray` (or on
   `AbstractHaloCollection`).
@@ -108,8 +128,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Internal: unused code is removed and duplicated methods are merged, with no
   change to the exported API. Unexported helpers that are gone:
   `HaloArrays.interior_face_range` (use `interior_faces(FaceRanges(u), dim)`),
-  `HaloArrays.unwrap`, `HaloArrays.active`, `HaloArrays.inactive` (use
-  `parent(m)` and `MaybeHaloArray(a, active)`), `HaloArrays.map_over_field`,
+  `HaloArrays.unwrap`, `HaloArrays.active`, `HaloArrays.inactive`,
+  `HaloArrays.map_over_field`,
   `HaloArrays.face_side`, `HaloArrays.versors(u)` (`versors(Val(N))` stays),
   `halo_width(u, Dim(d))` (use `halo_width(u, d)`) and
   `HaloArrays.inactive_cartesian_topology(n::Int)`.

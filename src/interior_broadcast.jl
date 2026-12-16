@@ -7,18 +7,16 @@ using Base.Broadcast: Broadcasted, broadcastable, BroadcastStyle, AbstractArrayS
 # them: a scalar keeps the halo style; a plain array turns the broadcast into
 # plain-array semantics (DefaultArrayStyle); any other AbstractArrayStyle
 # wins; two of the same kind keep the larger dimensionality. Cross-kind pairs
-# are ruled on individually (below, and in the collection / Maybe files).
+# are ruled on individually (below, and in the collection file).
 # ------------------------------------------------------------------------------
 
 struct HaloArrayStyle{N}         <: AbstractArrayStyle{N} end   # HaloArray, LocalHaloArray
 struct ThreadedHaloArrayStyle{N} <: AbstractArrayStyle{N} end   # ThreadedHaloArray
 struct MultiHaloArrayStyle{N}    <: AbstractArrayStyle{N} end   # MultiHaloArray
-struct MaybeHaloArrayStyle{N}    <: AbstractArrayStyle{N} end   # MaybeHaloArray
 
-const _HaloStyle{N} = Union{HaloArrayStyle{N},ThreadedHaloArrayStyle{N},
-                            MultiHaloArrayStyle{N},MaybeHaloArrayStyle{N}}
+const _HaloStyle{N} = Union{HaloArrayStyle{N},ThreadedHaloArrayStyle{N},MultiHaloArrayStyle{N}}
 
-for S in (:HaloArrayStyle, :ThreadedHaloArrayStyle, :MultiHaloArrayStyle, :MaybeHaloArrayStyle)
+for S in (:HaloArrayStyle, :ThreadedHaloArrayStyle, :MultiHaloArrayStyle)
     @eval begin
         $S(::Val{N}) where {N} = $S{N}()
         $S{M}(::Val{N}) where {M,N} = $S{N}()   # Base's convention: Style{M}(Val(N)) is Style{N}

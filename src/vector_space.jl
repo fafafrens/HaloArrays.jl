@@ -77,19 +77,6 @@ LinearAlgebra.dot(x::AbstractSingleHaloArray, y::AbstractSingleHaloArray) =
     _global(_local_dot(x, y), +, communicator(x))
 LinearAlgebra.dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _global(_local_dot(x, y), +, communicator(x))
-# MaybeHaloArray: forward to the inner array (its own dot/norm already do the right
-# global reduction); an inactive value contributes nothing. Without these, `dot`
-# hits the two-arg-mapreduce fallback below and `norm` hits Base's generic path —
-# both O(N) per call (the same hot-path leak fixed for collections above).
-# An inactive value contributes the SCALAR zero of the reduction (`dot`/`norm`
-# return a scalar even for vector-valued cells — `zero(eltype)` would be an
-# `SVector`), so `_dot_zero`/`_sqnorm_zero` give the right type on every eltype.
-LinearAlgebra.dot(x::MaybeHaloArray, y::MaybeHaloArray) =
-    is_active(x) ? LinearAlgebra.dot(getdata(x), getdata(y)) : _dot_zero(eltype(x), eltype(y))
-LinearAlgebra.norm(m::MaybeHaloArray) =
-    is_active(m) ? LinearAlgebra.norm(getdata(m)) : sqrt(_sqnorm_zero(eltype(m)))
-LinearAlgebra.norm(m::MaybeHaloArray, p::Real) =
-    is_active(m) ? LinearAlgebra.norm(getdata(m), p) : sqrt(_sqnorm_zero(eltype(m)))
 # Every kind has its own `dot` above; a mixed pair (a single array with a
 # collection) is an error. Without this method it reached Base's generic
 # `dot(::AbstractArray, ::AbstractArray)`: scalar-indexed and rank-local under
@@ -99,7 +86,7 @@ LinearAlgebra.dot(x::AbstractHaloArray, y::AbstractHaloArray) = throw(ArgumentEr
 
 # ---- in-place BLAS-1 updates (elementwise) -----------------------------------
 # Default path: the interior-only broadcast — correct on every backend (GPU
-# included) and for collections/Maybe. But the interior view is strided, so on a
+# included) and for collections. But the interior view is strided, so on a
 # dense CPU `Array` this broadcast vectorizes poorly (~1.7× slower than contiguous).
 # The single-array backends route through contiguous `@simd` kernels (below) that
 # dispatch on the parent type: dense `Array` → vectorized loop; anything else
@@ -208,8 +195,7 @@ the primitive classical Gram–Schmidt needs (see `HaloArrays.Krylov`).
 `h` is a `Vector` (or a contiguous view of one — the MPI path reduces it in
 place) of length ≥ `j`; entries past `j` are untouched. `V` is indexable
 (`V[i]`); `w` and every `V[i]` must share geometry. A collection reduces once as
-well, over all its fields. Anything else (e.g. [`MaybeHaloArray`](@ref), plain
-vectors) falls back to `j` calls of `dot`.
+well, over all its fields. Anything else (e.g. plain vectors) falls back to `j` calls of `dot`.
 """
 function dots!(h, V, w, j)
     for i in 1:j

@@ -54,10 +54,10 @@ MPI.Initialized() || MPI.Init()
         @test norm(td) ≈ norm(t)
     end
 
-    @testset "collections and Maybe wrappers keep their type through adapt" begin
+    @testset "collections keep their type through adapt" begin
         # Without dedicated adapt_structure methods, Adapt's generic AbstractArray
         # recursion strips these wrappers to a bare device array — losing the halo
-        # metadata (BCs, topology, field names, active flag).
+        # metadata (BCs, topology, field names).
         mk() = (u = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic);
                 interior_view(u) .= rand(4, 3); u)
 
@@ -77,39 +77,6 @@ MPI.Initialized() || MPI.Init()
         gh = adapt(Array, gd)                    # and back to the host
         @test gh isa CellGeometry{Polar} && parent(gh.r) isa Array
         @test cell_volume(gh, CartesianIndex(2, 2)) == cell_volume(g, CartesianIndex(2, 2))
-
-        mb = MaybeHaloArray(mk())
-        mbd = adapt(JLArray, mb)
-        @test mbd isa MaybeHaloArray
-        @test is_active(mbd) == is_active(mb)
-        @test parent(HaloArrays.getdata(mbd)) isa JLArray
-        # an inactive value stays inactive
-        mbi = MaybeHaloArray(mk(), false)
-        @test !is_active(adapt(JLArray, mbi))
-    end
-
-    @testset "dims= reductions stay on the device" begin
-        g(i, j) = Float64(i + 100j)
-        ref = [sum(g(i, j) for j in 1:6) for i in 1:4]
-
-        u = LocalHaloArray(Float64, (4, 6), 1; boundary_condition=:periodic)
-        fill_from_global_indices!(I -> g(I...), u)
-        ud = adapt(JLArray, u)
-        rd = sum(ud; dims=2)                                  # scalar-free end to end
-        @test parent(rd) isa JLArray                          # result lives on the device
-        @test vec(Array(parent(rd))[interior_range(rd)...]) ≈ ref
-
-        plan = DimReductionPlan(ud, 2)                        # plan output too
-        @test parent(reduce!(plan, identity, +, ud)) isa JLArray
-        @test reduce!(plan, identity, +, ud) === plan.output
-        free!(plan)
-
-        t = ThreadedHaloArray(Float64, (2, 6), 1; dims=(2, 1), boundary_condition=:periodic)
-        for I in CartesianIndices(axes(t)); t[Tuple(I)...] = g(Tuple(I)...); end
-        td = adapt(JLArray, t)
-        rt = sum(td; dims=2)
-        @test rt isa ThreadedHaloArray && tile_parent(rt, 1) isa JLArray
-        @test vcat((vec(Array(tile_parent(rt, k))[interior_range(rt)...]) for k in 1:tile_count(rt))...) ≈ ref
     end
 
     @testset "BLAS-1 on a device parent (Array-gated kernels fall back correctly)" begin

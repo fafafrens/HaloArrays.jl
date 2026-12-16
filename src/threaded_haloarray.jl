@@ -167,6 +167,12 @@ ThreadedHaloArray(tile_size::NTuple{N,<:Integer}, halo::_HaloSpec; kwargs...) wh
 # distributed `HaloArray` there is no such free conversion — use
 # `gather_haloarray` / explicit construction (a convert would hide a collective).
 
+# Rebuild `x`'s storage on the device `proto` lives on (no-op for host arrays).
+# The typename wrapper is the base array constructor Adapt targets
+# (JLArray{Float64,2} → JLArray).
+_on_device_of(::Array, x) = x
+_on_device_of(proto::AbstractArray, x) = Adapt.adapt(Base.typename(typeof(proto)).wrapper, x)
+
 # The interior sub-range of tile `coord` (1-based tile coordinate) in a global
 # interior gridded by `tile_size` — shared by both directions.
 @inline _tile_interior_range(coord::NTuple{N,Int}, ts::NTuple{N,Int}) where {N} =

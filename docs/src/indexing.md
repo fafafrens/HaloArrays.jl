@@ -244,9 +244,7 @@ A face is named by [`Side`](@ref) (`1` the low end, `2` the high end) and
 
 A [`MultiHaloArray`](@ref) has the field axes
 **first**, then the spatial axes: `size(state) == (field_shape(state)...,
-size(field)...)`. `eachindex(state)` and the `dims=` keyword of the reductions
-use this order, so `sum(state; dims=1)` sums over the fields of a flat
-collection and `sum(state; dims=2)` over the first spatial axis.
+size(field)...)`. `eachindex(state)` uses this order.
 
 The per-cell accessors take **spatial** indices only: `siteview(state, I)` with
 `I` a storage index, `fill_from_global_indices!(f, state)` with `f(I)` receiving

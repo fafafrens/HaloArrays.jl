@@ -45,13 +45,6 @@ using HDF5
         @test halo_width(copy(u)) === w && halo_width(zero(u)) === w
         g = gather_haloarray(u)
         is_root(u) && @test g == interior_view(r)
-
-        q = reduce!(DimReductionPlan(u, 1), identity, +, u)
-        if is_active(q)
-            @test halo_width(parent(q)) === w[2:end]
-            gq = gather_haloarray(parent(q))
-            is_root(parent(q)) && @test gq ≈ dropdims(sum(interior_view(r); dims=1); dims=1)
-        end
     end
 
     @testset "loops, windows and output: $sz per rank, widths $w" for (sz, w) in (((6, 4), (2, 1)), ((6, 4), (1, 0)), ((6, 4), (0, 2)),

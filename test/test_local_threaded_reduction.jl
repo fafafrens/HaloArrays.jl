@@ -32,11 +32,6 @@ using LinearAlgebra: dot, norm
     @test all(x -> x > 0, local_u)
     @test any(x -> x == 3, local_u)
 
-    maybe_local = MaybeHaloArray(local_u)
-    @test sum(maybe_local) == 10
-    @test maximum(maybe_local) == 4
-    @test minimum(maybe_local) == 1
-
     local_fields = MultiHaloArray((; u=local_u, v=local_v))
     @test mapreduce(identity, +, local_fields) == 110
     @test sum(local_fields) == 110
@@ -86,11 +81,6 @@ using LinearAlgebra: dot, norm
     @test all(x -> x > 0, threaded_u)
     @test any(x -> x == 6, threaded_u)
 
-    maybe_threaded = MaybeHaloArray(threaded_u)
-    @test sum(maybe_threaded) == 21
-    @test maximum(maybe_threaded) == 6
-    @test minimum(maybe_threaded) == 1
-
     threaded_fields = MultiHaloArray((; u=threaded_u, v=threaded_v))
     @test mapreduce(identity, +, threaded_fields) == 231
     @test @inferred(mapreduce(identity, +, threaded_fields)) == 231
@@ -102,10 +92,44 @@ using LinearAlgebra: dot, norm
     @test all(x -> x > 0, threaded_fields)
     @test any(x -> x == 60, threaded_fields)
 
-    # Reducing along every dimension via dims= is rejected on all backends
-    # (use the scalar reduction); the sum itself is the no-dims form.
-    @test_throws ArgumentError mapreduce(identity, +, threaded_u; dims=1)
-    @test sum(threaded_u) == 21
+    @testset "reductions along dimensions are refused: $(nameof(typeof(x)))" for x in
+            (local_u, threaded_u, local_fields, threaded_fields)
+        # Removed in 0.19: every `dims=` form reaches one refusal, not a Base
+        # fallback that scalar-indexes a block or returns a local result.
+        err = try sum(x; dims=1) catch e; e end
+        @test err isa ArgumentError
+        @test occursin("gather_haloarray", err.msg) && occursin("mapreduce_block", err.msg)
+        @test_throws ArgumentError sum(abs2, x; dims=1)
+        @test_throws ArgumentError maximum(x; dims=1)
+        @test_throws ArgumentError minimum(x; dims=(1,))
+        @test_throws ArgumentError prod(x; dims=1)
+        @test_throws ArgumentError extrema(x; dims=1)
+        @test_throws ArgumentError any(>(0), x; dims=1)
+        @test_throws ArgumentError all(>(0), x; dims=1)
+        @test_throws ArgumentError count(>(0), x; dims=1)
+        @test_throws ArgumentError mapreduce(identity, +, x; dims=1)
+        @test_throws ArgumentError mapreduce(identity, +, x; dims=:)
+        @test_throws ArgumentError mapfoldl(identity, +, x; dims=1)
+        @test_throws ArgumentError mapfoldr(identity, +, x; dims=1)
+        @test_throws ArgumentError mapreduce(+, +, x, x; dims=1)
+    end
+    # what replaces it: reduce the gathered array
+    @test sum(gather_haloarray(threaded_u)) == sum(threaded_u) == 21
+    # ... or accumulate the profile per block (what scales on MPI, with an
+    # `MPI.Allreduce` of the small array over `communicator(u)`)
+    @testset "profile through mapreduce_block: $(nameof(typeof(w)))" for w in (
+            LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic),
+            ThreadedHaloArray(Float64, (3, 2), 1; dims=(2, 2), boundary_condition=:periodic))
+        fill_from_global_indices!(I -> 10.0 * I[1] + I[2], w)
+        profile = mapreduce_block(+, w) do b
+            p = zeros(size(w, 1))
+            for I in interior_cells(b)
+                p[global_index(b, I)[1]] += b[I]
+            end
+            p
+        end
+        @test profile == vec(sum(gather_haloarray(w); dims=2))
+    end
 
     @testset "tile_mapreduce (cross-tile combine)" begin
         # The per-tile results are combined with `op` via the backend's

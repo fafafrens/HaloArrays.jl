@@ -45,11 +45,6 @@ using StaticArrays
         @test size(interior_cells(CellRanges(u))) == sz
         @test occursin(string(w), repr(MIME("text/plain"), u))
 
-        # a dimension reduction keeps the widths of the kept dimensions
-        q = reduce!(DimReductionPlan(u, 1), identity, +, u)
-        @test halo_width(q) === w[2:end]
-        @test interior_view(q) ≈ dropdims(sum(interior_view(u); dims=1); dims=1)
-
         # cell loops, the two colours and the block loop cover the interior once
         n = zeros(Int, storage_size(u))
         for color in 0:1, sub in interior_cells(CellRanges(u), color), I in sub
@@ -204,10 +199,6 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
         @test gather_haloarray(u) == interior_view(r)
         @test occursin(string(w), repr(MIME("text/plain"), u))
 
-        q = reduce!(DimReductionPlan(u, 1), identity, +, u)
-        @test halo_width(q) === w[2:end]
-        @test gather_haloarray(q) ≈ dropdims(sum(interior_view(r); dims=1); dims=1)
-
         # to one block and back
         l = LocalHaloArray(u)
         @test halo_width(l) === w && interior_view(l) == interior_view(r)
@@ -337,7 +328,5 @@ end
         end
         @test (@allocated synchronize_halo!(u)) == 0
         @test sum(u) ≈ sum(r) && gather_haloarray(u) == interior_view(r)
-        q = parent(reduce!(DimReductionPlan(u, (1, 3)), identity, +, u))
-        @test halo_width(q) === (w[2],) && interior_view(q) ≈ dropdims(sum(interior_view(r); dims=(1, 3)); dims=(1, 3))
     end
 end

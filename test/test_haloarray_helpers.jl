@@ -548,7 +548,6 @@ end
         @test is_root(local_field)
         @test is_root(threaded)
         @test is_root(fields)
-        @test is_root(MaybeHaloArray(local_field))
         @test !is_root(distributed; root=1)
     end
 
@@ -564,7 +563,6 @@ end
         @test halo_backend(MultiHaloArray((; rho=distributed, mom=similar(distributed)))) isa MPIHaloBackend
         @test halo_backend(MultiHaloArray((; rho=local_field, mom=similar(local_field)))) isa LocalHaloBackend
         @test halo_backend(MultiHaloArray((; rho=threaded, mom=similar(threaded)))) isa ThreadedHaloBackend
-        @test halo_backend(MaybeHaloArray(threaded)) isa ThreadedHaloBackend
 
         @test_throws ArgumentError MultiHaloArray((; rho=local_field, mom=threaded))
     end
@@ -853,13 +851,6 @@ end
         ua[1] = 42
         @test isassigned(ua, 1)
         @test !isassigned(ua, 2)       # neighbouring slot still unassigned
-
-        # the MaybeHaloArray wrapper gets the same instructive slice refusal
-        m = MaybeHaloArray(u)
-        @test_throws ArgumentError m[:, 1]
-        @test_throws ArgumentError m[1:2, 1]
-        @test_throws ArgumentError m[:, 1] = [1.0, 2.0]
-        @test m[2, 3] == u[2, 3]       # scalar forms unaffected
     end
 
     @testset "size/axes honor the trailing-dimension contract" begin
@@ -878,10 +869,6 @@ end
         mha = MultiHaloArray((; a=u, b=similar(u)))   # ndims == 2 (field axis + 1 spatial)
         @test size(mha, 3) == 1
         @test axes(mha, 3) == Base.OneTo(1)
-
-        m = MaybeHaloArray(u)
-        @test size(m, 2) == 1
-        @test axes(m, 2) == Base.OneTo(1)
 
         # getindex/setindex! must accept trailing singleton indices to match
         # axes (e.g. Diagonal's ldiv!, used as a preconditioner, does `A[i, 1]`).

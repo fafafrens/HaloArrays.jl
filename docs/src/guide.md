@@ -375,7 +375,7 @@ Two limits of static cells:
   integrator. `solve` refuses it up front with SciML's `NonNumberEltypeError`.
 - `gmres!`, `fgmres!`, `minres!`, `bicgstab!` and the `FunctionOperator` of a
   LinearSolve problem need a scalar element type. `cg!`, `dot`, `norm`, broadcast, the halo exchange,
-  boundary rules, reductions (also along `dims`), HDF5 output and gather work
+  boundary rules, reductions, HDF5 output and gather work
   with static cells.
 
 ## Reductions
@@ -396,91 +396,18 @@ norm(u)            # global 2-norm
 
 `sum`/`prod`/`maximum`/`minimum` and `mapreduce` all work; `dot`/`norm` and the
 in-place BLAS‑1 updates make a halo array a drop-in Krylov/`OrdinaryDiffEq`
-vector. `mapfoldl`/`mapfoldr` also work, but their strict ordering makes them
-incompatible with the `dims=` keyword below (use the commutative `mapreduce`
-forms there).
+vector. `mapfoldl`/`mapfoldr` also work; across tiles and ranks their order is
+unspecified, so use them with an order-sensitive operation on a single block only.
 
-### Reducing along dimensions
+### Profiles along a dimension
 
-Passing `dims=` collapses only some axes and keeps a distributed array. Every
-backend returns a reduced array of **the same backend** with the reduced
-dimensions **dropped** (kept dimensions keep their halo width and boundary
-conditions):
-
-```julia
-# the same call, returning a reduced array of u's own backend:
-#   LocalHaloArray    → LocalHaloArray
-#   ThreadedHaloArray → ThreadedHaloArray (tiled by the kept dimensions)
-#   HaloArray (MPI)   → MaybeHaloArray    (see below)
-r = sum(u; dims=2)
-r = mapreduce(abs2, +, u; dims=2)   # explicit form, same result
-```
-
-For an MPI `HaloArray` the collapsed result lives only on the **coordinate‑0
-slice** of the reduced dimensions and is returned as a [`MaybeHaloArray`](@ref):
-`is_active(r)` is `true` on the ranks that hold it (and always `true` for serial
-backends), [`gather_haloarray`](@ref)`(r)` assembles it there (a copy on
-`LocalHaloArray`, the tiles stitched on `ThreadedHaloArray`, the root of the
-active ranks on MPI, `nothing` elsewhere), and [`free!`](@ref)`(r)` releases
-the sub-communicator it owns (optional — otherwise reclaimed at `MPI.Finalize`;
-call it to keep communicator use bounded when reducing in a loop). These three
-behave uniformly on every return kind, so reduction-consuming code needs no
-backend branches:
-
-```julia
-r = sum(u; dims=2)
-P = gather_haloarray(r)      # the assembled profile, or nothing on a rank that does not hold it
-P === nothing || save(P)
-free!(r)
-```
-
-One-shot reductions promote the element type like Base (so `sum` of a `Bool`
-array counts in `Int`).
-
-### Reusing a plan in a loop
-
-Each `sum(u; dims=…)` builds and releases MPI sub-communicators. For a reduction
-that runs every step, build a [`DimReductionPlan`](@ref) **once** and
-[`reduce!`](@ref) into it — one `MPI.Reduce` per call, no communicator churn, and
-the same call compiles on every backend:
-
-```julia
-plan = DimReductionPlan(u, 2)          # once, outside the loop
-for step in 1:nsteps
-    step!(u)
-    profile = reduce!(plan, identity, +, u)   # overwrites the plan's output
-    is_active(profile) && save(profile)
-end
-free!(plan)
-```
-
-A plan fixes its output element type at construction (pass `output_eltype` to
-override); a promoting reduction against it errors with a pointer to the
-one-shot forms. On `LocalHaloArray`/`ThreadedHaloArray` the plan build and the
-whole reduction are type-stable and allocation-free (even for a runtime
-`dims::Int`).
-
-### Reducing collections
-
-On a [`MultiHaloArray`](@ref), `dims=` uses
-**collection coordinates**: the field axis comes first, then the shared
-spatial axes — the same order as `size(c)`. The field axis reduces
-**locally** (an elementwise fold across the fields — no communication) and
-returns one bare `HaloArray` (the field names are dropped); spatial axes
-reduce per field and rebuild the collection under the same names. The field
-axis of a collection whose fields are collections of equal shape cannot be
-reduced: reduce the inner collections. The `MaybeHaloArray` wrapper, when a spatial axis was reduced on MPI, is
-always outermost.
-
-```julia
-state = MultiHaloArray((; rho, mom))    # 2-D fields → size (2, nx, ny)
-sum(state; dims=1)                       # sum over fields → one HaloArray (nx, ny)
-sum(state; dims=3)                       # reduce spatial-y → collection (nx,)
-sum(state; dims=(1, 3))                  # both → one HaloArray (nx,)
-```
-
-`mapreduce(f, op, c; dims=dims)` and `DimReductionPlan(c, dims)` accept
-collections the same way.
+Reductions take no `dims=` keyword: `sum(u; dims=2)` throws an `ArgumentError`.
+For a profile, gather and reduce the `Array`
+(`A = gather_haloarray(u); is_root(u) && sum(A; dims=2)`), which is collective
+on MPI and holds the whole domain on the root. When the domain is too large
+for that, accumulate the profile into a small array per block inside
+[`mapreduce_block`](@ref), indexed by [`global_index`](@ref), combine the
+blocks with `+`, and `MPI.Allreduce` the result over `communicator(u)`.
 
 ### Gather and output
 
@@ -493,8 +420,7 @@ step of a time-series dataset (time on the leading axis) into a file you opened
 with HDF5.jl — collectively for a distributed array, each rank writing its own
 block — and returns the dataset so you can attach attributes. A snapshot is a
 single append. `append_haloarray!(filename, name, u)` opens the file for you on
-the array's own communicator, which suits a `dims=` reduction result
-(`MaybeHaloArray`). For a gathered global array use plain HDF5.jl:
+the array's own communicator. For a gathered global array use plain HDF5.jl:
 `A = gather_haloarray(u); is_root(u) && h5write("snap.h5", "rho", A)`.
 See [Arrays, layout & reductions](@ref) for the full API.
 
