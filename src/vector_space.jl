@@ -152,13 +152,11 @@ LinearAlgebra.ldiv!(J::UniformScaling, b::AbstractHaloArray) = (b .= b ./ J.λ; 
 LinearAlgebra.rdiv!(b::AbstractHaloArray, J::UniformScaling) = (b .= b ./ J.λ; b)
 
 # The one kernel behind every in-place elementwise update of one tile's
-# interior: `_interior_map!(f, dest, rng[, src])` writes `dest[I] = f(dest[I][, src[I]])`,
-# `_interior_map2!(f, px, py, rng)` writes `(px[I], py[I]) = f(px[I], py[I])` in
-# one fused pass (both outputs from both old inputs, no temporary). On a dense
-# `Array` parent: a contiguous `@simd` loop over the leading dimension (the
-# closure inlines; same speed as the hand-written loops it replaces). On any
-# other parent (GPU): a broadcast over the interior views, so device parents
-# keep their on-device kernels — the two-output form needs one temporary there.
+# interior: `_interior_map!(f, dest, rng[, src])` writes `dest[I] = f(dest[I][, src[I]])`.
+# On a dense `Array` parent: a contiguous `@simd` loop over the leading
+# dimension (the closure inlines; same speed as the hand-written loops it
+# replaces). On any other parent (GPU): a broadcast over the interior views, so
+# device parents keep their on-device kernels.
 @inline function _interior_map!(f::F, dest::Array, rng::Tuple) where {F}
     inner = rng[1]; outer = CartesianIndices(Base.tail(rng))
     @inbounds for J in outer
@@ -173,22 +171,10 @@ end
     end
     return nothing
 end
-@inline function _interior_map2!(f::F, px::Array, py::Array, rng::Tuple) where {F}
-    @inbounds for I in CartesianIndices(rng)
-        px[I], py[I] = f(px[I], py[I])
-    end
-    return nothing
-end
 @inline _interior_map!(f::F, dest::AbstractArray, rng::Tuple) where {F} =
     (@views dest[rng...] .= f.(dest[rng...]); nothing)
 @inline _interior_map!(f::F, dest::AbstractArray, rng::Tuple, src::AbstractArray) where {F} =
     (@views dest[rng...] .= f.(dest[rng...], src[rng...]); nothing)
-@inline function _interior_map2!(f::F, px::AbstractArray, py::AbstractArray, rng::Tuple) where {F}
-    @views xi = px[rng...]; @views yi = py[rng...]
-    t = f.(xi, yi)                        # the pairs, one temporary
-    xi .= first.(t); yi .= last.(t)
-    return nothing
-end
 
 # Per-tile driving goes through `_foreach_tile` (abstract_haloarray.jl, next to
 # the one-tile decomposition trait it is built on). The two-array kernels index
@@ -207,27 +193,6 @@ function LinearAlgebra.axpby!(s::Number, x::AbstractSingleHaloArray, t::Number, 
     _check_same_geometry(x, y, "axpby!")
     _foreach_tile(tt -> _interior_map!((yv, xv) -> s * xv + t * yv, tile_parent(y, tt), interior_range(x, tt), tile_parent(x, tt)), x)
     return y
-end
-
-# ---- swap + Givens/Householder on two vectors (elementwise, MPI-safe) --------
-# These complete the BLAS-1 surface (SSWAP, SROT). Each mixes two whole vectors
-# elementwise — no reduction — so it is correct local-per-rank/tile (MPI-safe);
-# each is one pair-valued cell function through `_interior_map2!` above.
-# Collections delegate per field, so each field picks its own driver.
-
-"""
-    swap!(x, y) -> (x, y)
-
-Swap the interior contents of two halo arrays in place (BLAS-1 `swap`), with no
-temporary allocation. Ghost cells are left as-is (re-filled by the next
-[`synchronize_halo!`](@ref)). `x` and `y` must share geometry; works on any
-backend and is MPI-safe (each rank/tile swaps its own cells). On a
-[`ThreadedHaloArray`](@ref) the tiles are processed in parallel.
-"""
-function swap!(x::AbstractSingleHaloArray, y::AbstractSingleHaloArray)
-    _check_same_geometry(x, y, "swap!")
-    _foreach_tile(t -> _interior_map2!((a, b) -> (b, a), tile_parent(x, t), tile_parent(y, t), interior_range(x, t)), x)
-    return x, y
 end
 
 """
@@ -261,45 +226,4 @@ function dots!(h, V, w::Union{AbstractSingleHaloArray,AbstractHaloCollection}, j
     end
     _global(view(h, 1:j), +, communicator(w))
     return h
-end
-
-# Givens rotation:  x .= c*x + s*y,  y .= -conj(s)*x + c*y
-function LinearAlgebra.rotate!(x::AbstractSingleHaloArray, y::AbstractSingleHaloArray, c, s)
-    _check_same_geometry(x, y, "rotate!")
-    _foreach_tile(t -> _interior_map2!((a, b) -> (c * a + s * b, c * b - conj(s) * a),
-                                       tile_parent(x, t), tile_parent(y, t), interior_range(x, t)), x)
-    return x, y
-end
-
-# Householder reflection:  x .= c*x + s*y,  y .= conj(s)*x − c*y
-function LinearAlgebra.reflect!(x::AbstractSingleHaloArray, y::AbstractSingleHaloArray, c, s)
-    _check_same_geometry(x, y, "reflect!")
-    _foreach_tile(t -> _interior_map2!((a, b) -> (c * a + s * b, conj(s) * a - c * b),
-                                       tile_parent(x, t), tile_parent(y, t), interior_range(x, t)), x)
-    return x, y
-end
-
-# Field collections: apply the per-field method (each field picks serial/threaded).
-# Tuple broadcast rather than a two-tuple `foreach`, which silently stops at the
-# shorter tuple (see the collection `dot`); `Ref` keeps the scalars out of it.
-swap!(x::AbstractHaloCollection, y::AbstractHaloCollection) =
-    (swap!.(eachfield(x), eachfield(y)); (x, y))
-LinearAlgebra.rotate!(x::AbstractHaloCollection, y::AbstractHaloCollection, c, s) =
-    (rotate!.(eachfield(x), eachfield(y), Ref(c), Ref(s)); (x, y))
-LinearAlgebra.reflect!(x::AbstractHaloCollection, y::AbstractHaloCollection, c, s) =
-    (reflect!.(eachfield(x), eachfield(y), Ref(c), Ref(s)); (x, y))
-
-# MaybeHaloArray: forward to the inner array when active, no-op when inactive
-# (completes the BLAS-1 surface — `dot`/`norm`/`axpy!`/… already cover Maybe).
-function swap!(x::MaybeHaloArray, y::MaybeHaloArray)
-    is_active(x) && swap!(getdata(x), getdata(y))
-    return x, y
-end
-function LinearAlgebra.rotate!(x::MaybeHaloArray, y::MaybeHaloArray, c, s)
-    is_active(x) && LinearAlgebra.rotate!(getdata(x), getdata(y), c, s)
-    return x, y
-end
-function LinearAlgebra.reflect!(x::MaybeHaloArray, y::MaybeHaloArray, c, s)
-    is_active(x) && LinearAlgebra.reflect!(getdata(x), getdata(y), c, s)
-    return x, y
 end

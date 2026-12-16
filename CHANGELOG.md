@@ -44,6 +44,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** `field_storages!` is removed. `field_storages(u)` returns the
   storages under the field names without allocating, and
   `tile_parent(u, t)` is what a loop uses.
+- **Breaking:** `swap!`, and the `LinearAlgebra.rotate!` and
+  `LinearAlgebra.reflect!` methods for halo arrays and collections, are
+  removed; nothing in the package or its solvers used them. Write the update
+  as a broadcast over the interior, with a copy where both outputs need both
+  old values: `tmp .= x; x .= c .* x .+ s .* y; y .= c .* y .- conj(s) .* tmp`
+  for a rotation, `tmp .= x; x .= y; y .= tmp` for a swap. Two arrays of a
+  time stepper are swapped by exchanging the variables, `u, unew = unew, u`.
+  `axpy!`, `axpby!`, `rmul!`, `lmul!`, `dot`, `norm` and `dots!` stay.
 - **Breaking:** `SiteView` has no dimension parameter: a site view is always a
   vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
 

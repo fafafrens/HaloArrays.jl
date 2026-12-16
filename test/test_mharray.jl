@@ -1,7 +1,7 @@
 using Test
 using MPI
 using HaloArrays
-using LinearAlgebra: norm, dot, axpy!, rotate!, reflect!
+using LinearAlgebra: norm, dot, axpy!
 
 if !MPI.Initialized()
     MPI.Init()
@@ -418,14 +418,8 @@ end
     _dot_calls(n, a, b) = (s = 0.0; for _ in 1:n; s += dot(a, b); end; s)
     _dot_calls(1, m2, m2b); _dot_calls(1000, m2, m2b)
     @test @allocated(_dot_calls(1, m2, m2b)) == @allocated(_dot_calls(1000, m2, m2b))
-    x = copy(m2); y = copy(m2b); fill!(y, 2.0)
-    swap!(x, y); @test all(==(2.0), x) && all(==(1.0), y)
-    rotate!(x, y, 0.6, 0.8);  @test all(≈(0.6 * 2 + 0.8 * 1), x) && all(≈(0.6 * 1 - 0.8 * 2), y)
     # mismatched: a partial result would be silently wrong; must throw
     @test_throws DimensionMismatch dot(m2, m3)
-    @test_throws DimensionMismatch swap!(copy(m2), m3)
-    @test_throws DimensionMismatch rotate!(copy(m2), m3, 0.6, 0.8)
-    @test_throws DimensionMismatch reflect!(copy(m2), m3, 0.6, 0.8)
 end
 
 # Measured through functions, so `@allocated` sees the compiled broadcast only.

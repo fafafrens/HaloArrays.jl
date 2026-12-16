@@ -220,7 +220,7 @@ Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 ### Bulk operations, reductions, output
 
 Broadcast (`u .= u .+ dt .* du`), `fill!`, `copyto!`, `axpy!`, `axpby!`, `rmul!`,
-`swap!` act on the interior. `sum`, `maximum`, `mapreduce`, `dot`, `norm`, `dots!`
+`lmul!` act on the interior. `sum`, `maximum`, `mapreduce`, `dot`, `norm`, `dots!`
 are global: one `Allreduce` on MPI, a tile reduce when threaded.
 
 ```julia
