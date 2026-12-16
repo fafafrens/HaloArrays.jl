@@ -68,17 +68,17 @@ q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
 """
 @inline function siteview(state::AbstractSingleHaloArray{T}, I::CartesianIndex,
         tile::Union{Nothing,Integer}=nothing) where {T}
-    return SiteView{T,1,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
+    return SiteView{T,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
 end
 
 # One level of fields: one component per field.
 @inline function siteview(state::AbstractHaloCollection{T}, I::CartesianIndex,
         tile::Union{Nothing,Integer}=nothing) where {T}
     _check_one_level(_fields(state))
-    return SiteView{T,1,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
+    return SiteView{T,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
 end
 
-struct SiteView{T,N,C,I,K} <: AbstractArray{T,N}
+struct SiteView{T,C,I,K} <: AbstractVector{T}
     state::C
     index::I
     tile::K
@@ -197,7 +197,7 @@ struct _TileSite{S<:_TileStorage}
     storage::S
 end
 
-Base.parent(q::SiteView{T,N,<:_TileSite}) where {T,N} = q.state.storage
+Base.parent(q::SiteView{T,<:_TileSite}) where {T} = q.state.storage
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
 # linear form computes one offset per site instead of one per field, which is
@@ -205,7 +205,7 @@ Base.parent(q::SiteView{T,N,<:_TileSite}) where {T,N} = q.state.storage
 const _SiteIndex = Union{CartesianIndex,Integer}
 
 @inline siteview(storage::_TileStorage, I::_SiteIndex) =
-    SiteView{_leaf_eltype(storage),1,_TileSite{typeof(storage)},typeof(I),Nothing}(
+    SiteView{_leaf_eltype(storage),_TileSite{typeof(storage)},typeof(I),Nothing}(
         _TileSite(storage), I, nothing)
 
 Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
@@ -279,7 +279,7 @@ end
 @inline (store::_StoreAt)(array, k) = (@inbounds array[store.index] = store.source[k]; nothing)
 @inline _leaf_positions(::Tuple{Vararg{Any,N}}) where {N} = ntuple(identity, Val(N))
 
-@inline function Base.copyto!(q::SiteView{T,1}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T}
+@inline function Base.copyto!(q::SiteView{T}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T}
     arrays = _site_arrays(q)
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
     _static_map(_StoreAt(Base.Broadcast.preprocess(q, bc), q.index), arrays, _leaf_positions(arrays))

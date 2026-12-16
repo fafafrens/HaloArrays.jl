@@ -38,6 +38,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `NamedTuple`), and `halo_width`, `tile_count`, `tile_size`,
     `tile_coordinates`, `neighbor_tile_id`, `CellRanges` and `FaceRanges` of a
     plain `Array` of halo arrays (pass one of the arrays, or the collection).
+- **Breaking:** `FieldCollection` is no longer a name: `MultiHaloArray` is the
+  collection type itself, not an alias, so dispatch on `MultiHaloArray` (or on
+  `AbstractHaloCollection`).
+- **Breaking:** `field_storages!` is removed. `field_storages(u)` returns the
+  storages under the field names without allocating, and
+  `tile_parent(u, t)` is what a loop uses.
+- **Breaking:** `SiteView` has no dimension parameter: a site view is always a
+  vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
 
 ### Changed
 - Examples are written with block loops: one `foreach_block` /

@@ -18,8 +18,7 @@ src/haloarray.jl             HaloArray        (MPI, on a CartesianTopology)
 src/mpi_support.jl           MPI exchange state, per-face pack/post/unpack/finish
 src/cartesian_topology.jl    CartesianTopology / ThreadedCartesianTopology
 src/thread_backend.jl        ThreadsBackend / SerialBackend / Polyester / OhMyThreads
-src/field_collection.jl      FieldCollection: the type behind MultiHaloArray
-src/multihaloarray.jl        MultiHaloArray   (named fields)
+src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection type
 src/field_access.jl          siteview / sitevector / field_storages
 src/maybehaloarray.jl        MaybeHaloArray (root-only results), is_active
 src/boundary.jl              boundary conditions as per-cell rules bc(u, k)

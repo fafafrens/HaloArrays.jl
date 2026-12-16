@@ -161,11 +161,6 @@ end
     @test field_storages(local_fields).rho === parent(local_fields.arrays.rho)
     @test keys(field_storages(local_fields)) == keys(local_fields.arrays)
 
-    # field_storages! also fills a named container, in declaration order.
-    named_cache = collect(field_storages(local_fields))
-    @test field_storages!(named_cache, local_fields) === named_cache
-    @test Tuple(named_cache) == Tuple(field_storages(local_fields))
-
     threaded_fields = MultiHaloArray(ThreadedHaloArray, Int, (3,), 1;
         dims=(2,),
         boundary_conditions=(; rho=:repeating, mom=:repeating))
@@ -305,14 +300,9 @@ end
     @test size(similar(nested_fields, (2, 2, 6, 4))) == (2, 2, 6, 4)
     @test_throws DimensionMismatch similar(nested_fields, (3, 2, 3, 2))   # the outer field set cannot grow
     @test_throws DimensionMismatch similar(nested_fields, (2, 3, 3, 2))   # nor the inner ones
-    # raw storages: nested containers down to the leaves; the flat refill takes
-    # one leaf per entry in column-major field order
+    # raw storages: nested containers down to the leaves
     fs = field_storages(nested_fields)
     @test keys(fs) == (:q, :p) && fs.q[2] === parent(q[2]) && fs.p[1] === parent(p[1])
-    cache = Vector{Matrix{Float64}}(undef, 4)
-    @test field_storages!(cache, nested_fields) === cache
-    @test cache[1] === parent(q[1]) && cache[2] === parent(p[1]) && cache[4] === parent(p[2])
-    @test_throws DimensionMismatch field_storages!(Vector{Matrix{Float64}}(undef, 2), nested_fields)
     # alias checks reach the field arrays: self-aliased site operations are detected
     sq = siteview(nested_fields.q, CartesianIndex(2, 2))
     @test Base.mightalias(sq, parent(q[1])) && !Base.mightalias(sq, zeros(2))
@@ -413,11 +403,6 @@ end
         g = gather_haloarray(r)
         @test keys(g) == (:rho, :v, :w) && length(g.w) == 6 && size(g.w.w6) == (6, 4)
         @test size(parent(cell_geometry(r, UniformAxis(0, 1), UniformAxis(0, 1)))) == (4, 6, 4)
-        if backend === :local
-            cache = Vector{Matrix{Float64}}(undef, 11)
-            field_storages!(cache, r)
-            @test cache[1] === parent(rho) && cache[2] === parent(v.a) && cache[6] === parent(w[1])
-        end
     end
 end
 
