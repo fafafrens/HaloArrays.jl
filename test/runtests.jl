@@ -91,6 +91,7 @@ include_test(name) = include(joinpath(@__DIR__, name))
         else
             include_test("test_mpi_cartesian_topology.jl")
             include_test("test_mpi_halo_exchange.jl")
+            include_test("test_mpi_halo_widths.jl")
             include_test("test_reduce.jl")
             include_test("test_reduce_marray.jl")
             include_test("test_gather.jl")
