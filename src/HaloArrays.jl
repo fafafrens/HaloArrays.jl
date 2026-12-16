@@ -12,9 +12,8 @@ include("cartesian_topology.jl")
 include("haloarray.jl")
 include("local_haloarray.jl")
 include("threaded_haloarray.jl")
-include("field_collection.jl")
-include("field_access.jl")
 include("multihaloarray.jl")
+include("field_access.jl")
 include("face_ranges.jl")
 include("cell_ranges.jl")
 include("face_kernel_windows.jl")
@@ -54,7 +53,6 @@ export HaloArray,
     PolyesterBackend,
     LocalHaloArray,
     ThreadedHaloArray,
-    FieldCollection,
     MultiHaloArray,
     MaybeHaloArray,
     AbstractCartesianTopology,
@@ -100,7 +98,6 @@ export interior_view,
     tile_count,
     tile_parent,
     field_storages,
-    field_storages!,
     siteview,
     sitevector,
     tile_coordinates,

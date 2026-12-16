@@ -68,8 +68,8 @@ abstract type AbstractSerialHaloArray{T,N} <: AbstractSingleHaloArray{T,N} end
 
 A bundle of same-geometry halo fields exposed as one `N`-dimensional array over
 `S` spatial dimensions (so `N - S` index dimensions select the field). The
-concrete type is `FieldCollection`, with the exported alias `MultiHaloArray`
-(fields in a `NamedTuple`, accessed by name or by position).
+concrete type is [`MultiHaloArray`](@ref): fields in a `NamedTuple`, accessed
+by name or by position.
 """
 abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 
@@ -77,7 +77,7 @@ abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 # These are the kinds that have tiles.
 const HaloArrayField = Union{AbstractSingleHaloArray,AbstractHaloCollection}
 
-# Field layouts carried by FieldCollection's L parameter: stacked field axes,
+# Field layouts carried by MultiHaloArray's L parameter: stacked field axes,
 # or one leaf axis over all leaves.
 struct Stacked end
 struct LeafAxis end
@@ -276,12 +276,12 @@ end
 @inline _field_value(v, k) = v[k]
 
 # Leaf `k` of a collection — the one leaf lookup of the package (site views,
-# scalar indexing, fill_from_global_indices!, field_storages!). Two orders:
+# scalar indexing, fill_from_global_indices!). Two orders:
 #   - stacked fields (equal field shapes): column-major over `field_shape`, the
 #     outer container index fastest; flat collections take one direct lookup
 #     (the path Julia 1.10 keeps allocation-free);
 #   - a leaf axis (named fields of different field shapes): every field's
-#     leaves concatenated in declaration order (method in field_collection.jl).
+#     leaves concatenated in declaration order (method in multihaloarray.jl).
 @inline _leaf_field(a::AbstractSingleHaloArray, k) = a
 @inline _leaf_field(c::AbstractHaloCollection, k) = _leaf_in(_fields(c), k)
 @inline _leaf_in(fields::Tuple{Vararg{AbstractSingleHaloArray}}, k) = fields[k]
@@ -552,7 +552,7 @@ end
 # ---- AbstractHaloCollection helpers (Group 3) -------------------------
 # _first_field: the reference field used for geometry queries
 # _fields:      all fields as an iterable (for operations like is_active)
-# Concrete methods are defined in field_collection.jl
+# Concrete methods are defined in multihaloarray.jl
 # (the type does not exist at this point in the load order).
 function _first_field end
 function _fields end

@@ -209,7 +209,7 @@ Base.all(f::F, u::AbstractSingleHaloArray) where {F} = _global(_local_all(f, u),
 # version). Base has `any(f::Function, ::AbstractArray; dims)`, so a plain
 # function needs these to resolve the ambiguity; they forward to the untyped
 # methods.
-for T in (:AbstractSingleHaloArray, :FieldCollection, :MaybeHaloArray)
+for T in (:AbstractSingleHaloArray, :MultiHaloArray, :MaybeHaloArray)
     @eval begin
         Base.any(f::Function, u::$T) = invoke(Base.any, Tuple{Any,$T}, f, u)
         Base.all(f::Function, u::$T) = invoke(Base.all, Tuple{Any,$T}, f, u)
@@ -267,9 +267,9 @@ end
 
 # Field-wise all/any for a collection:
 # reduce over fields, each field reducing over its own interior.
-Base.all(f::F, c::FieldCollection) where {F} =
+Base.all(f::F, c::MultiHaloArray) where {F} =
     _static_mapreduce(field -> all(f, field), &, _fields(c))
-Base.any(f::F, c::FieldCollection) where {F} =
+Base.any(f::F, c::MultiHaloArray) where {F} =
     _static_mapreduce(field -> any(f, field), |, _fields(c))
 
 for func in (:mapreduce, :mapfoldl, :mapfoldr)
@@ -709,5 +709,5 @@ end
 _reduce_field_axes(f::F, op::OP, c::MultiHaloArray, ::Any) where {F,OP} =
     _fold_fields(f, op, _reduced_eltype(f, op, eltype(c)), _fold_sources(c))
 _fold_sources(c::AbstractHaloCollection) = eachfield(c)
-_fold_sources(c::FieldCollection{T,D,S,C,LeafAxis}) where {T,D,S,C} =
+_fold_sources(c::MultiHaloArray{T,D,S,C,LeafAxis}) where {T,D,S,C} =
     Tuple(_leaf_field(c, k) for k in 1:n_field(c))
