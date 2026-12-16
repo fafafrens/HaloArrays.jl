@@ -408,8 +408,7 @@ abstract type AbstractCoupledBoundaryCondition end
 """
     eachfield(state::AbstractHaloCollection)
 
-Iterate the underlying field arrays of a [`MultiHaloArray`](@ref) (in declared
-order) or an [`ArrayOfHaloArray`](@ref) (in index order) uniformly — useful when
+The fields of a [`MultiHaloArray`](@ref) as a tuple, in declared order — useful when
 writing a coupled boundary condition that reads/writes every field.
 """
 @inline eachfield(state::AbstractHaloCollection) = _fields(state)
@@ -437,7 +436,7 @@ condition only where one belongs.
     apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition, state, Side(s), Dim(d))
 
 Apply a coupled boundary condition to a multi-field `state` (a
-[`MultiHaloArray`](@ref) or [`ArrayOfHaloArray`](@ref)).
+[`MultiHaloArray`](@ref)).
 
 You implement **one five-argument method** for your `bc` type — the same method
 runs on every backend. It receives the face and a `tile` handle (`nothing` for

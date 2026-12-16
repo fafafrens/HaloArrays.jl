@@ -232,11 +232,9 @@ end
 
 # mapreduce/mapfoldl/mapfoldr over a multi-field container reduce each field
 # across the inputs, then reduce the per-field results. One definition covers any
-# AbstractHaloCollection (MultiHaloArray + ArrayOfHaloArray) via `eachfield`.
+# AbstractHaloCollection via `eachfield`.
 # Single collection (the common case: sum/maximum/minimum/norm/…): fold over
-# the fields directly. No intermediate results container — 0-alloc for BOTH the
-# tuple-backed MultiHaloArray and the array-backed ArrayOfHaloArray (unlike a
-# `map` over `eachfield`, which materializes a Vector for the array case). The
+# the fields directly, with no intermediate results container. The
 # field-combine op is `op` itself; `kws` (e.g. `init`) apply at that combine.
 # `mapreduce` additionally supports `dims=`: each field is reduced along `dims`
 # and the same collection kind is rebuilt around the reduced fields.
@@ -255,8 +253,8 @@ end
 for func in (:mapreduce, :mapfoldl, :mapfoldr)
 
     # Two or more collections: combine the i-th field across inputs, then reduce.
-    # `map` over `eachfield` keeps the tuple case 0-alloc; the array case
-    # materializes O(#fields) (a `zip` of tuples would be type-unstable).
+    # `map` over the field tuples is allocation-free (a `zip` of tuples would be
+    # type-unstable).
     @eval function Base.$func(
             f::F, op::OP, halo::AbstractHaloCollection, etc::Vararg{AbstractHaloCollection}; kws...,
         ) where {F, OP}
@@ -267,7 +265,7 @@ for func in (:mapreduce, :mapfoldl, :mapfoldr)
 end
 
 
-# Field-wise short-circuit all/any for any collection kind (named or indexed):
+# Field-wise all/any for a collection:
 # reduce over fields, each field reducing over its own interior.
 Base.all(f::F, c::FieldCollection) where {F} =
     _static_mapreduce(field -> all(f, field), &, _fields(c))
@@ -512,12 +510,11 @@ end
 #   elsewhere) and **owns the sub-communicator** its topology lives on —
 #   [`free!`](@ref) it when done to keep communicator use bounded when reducing
 #   in a loop (otherwise it is reclaimed at `MPI.Finalize`).
-# - `MultiHaloArray` / `ArrayOfHaloArray` → `dims` is in **collection**
+# - `MultiHaloArray` → `dims` is in **collection**
 #   coordinates: field axes come first (`1:F`), then the shared spatial axes
-#   (`F+1:D`). Field axes reduce **locally** (an elementwise fold across fields —
-#   no communication, always a bare result), collapsing every field axis into one
-#   `HaloArray` (`MultiHaloArray` drops the field names) or a partial set into a
-#   smaller collection. Spatial axes reduce per field as above. The result is
+#   (`F+1:D`). The field axis reduces **locally** (an elementwise fold across fields —
+#   no communication, always a bare result), collapsing the fields into one
+#   `HaloArray` (the field names are dropped). Spatial axes reduce per field as above. The result is
 #   `MaybeHaloArray`-wrapped (outermost) only when a spatial axis was reduced on
 #   MPI; a pure field reduction is never wrapped.
 #
@@ -581,8 +578,8 @@ free!(plan::SerialDimReductionPlan) = plan
 #   • FIELD axes reduce LOCALLY — every rank holds all its fields (they share a
 #     topology), so it is an elementwise fold across fields: no communication,
 #     no plan, and the result is a bare array/collection (never MaybeHaloArray).
-#     Collapsing every field axis yields one HaloArray (MultiHaloArray drops the
-#     field names); a partial reduction yields a smaller collection.
+#     It collapses the field axis into one HaloArray (the field names are
+#     dropped).
 #   • SPATIAL axes reduce through the per-field array machinery (a transient
 #     DimReductionPlan each), MaybeHaloArray-wrapped on MPI.
 # A mixed reduction folds fields first, then spatial-reduces the result; the
@@ -598,7 +595,7 @@ function _classify_collection_dims(c::AbstractHaloCollection, dims)
     isempty(dn) && throw(ArgumentError("dims must select at least one dimension"))
     fdims = _tfilter(d -> d <= Fax, dn)
     sdims = map(d -> d - Fax, _tfilter(d -> d > Fax, dn))   # shifted to field-local coords
-    (!isempty(fdims) && Fax > _container_ndims(c)) && throw(ArgumentError(
+    (!isempty(fdims) && Fax > 1) && throw(ArgumentError(
         "reducing over a field axis of a nested collection is not supported; reduce the inner collections"))
     (length(fdims) == Fax && length(sdims) == S) && throw(ArgumentError(
         "Reducing every axis of a collection to a scalar is not supported; use `sum(c)` etc."))
@@ -674,8 +671,8 @@ function reduce!(plan::CollectionDimReductionPlan, f::F, op::OP, c::AbstractHalo
     return _rewrap_reduced(src, reduced)
 end
 
-# Single folded field spatially reduced → wrap that one field; a (smaller)
-# collection → rebuild the same kind around the reduced fields. Maybe outermost.
+# Single folded field spatially reduced → wrap that one field; a collection →
+# rebuild it, under the same names, around the reduced fields. Maybe outermost.
 _rewrap_reduced(::AbstractSingleHaloArray, reduced) =
     _wrap_reduced(halo_backend(reduced[1]), reduced[1])
 _rewrap_reduced(src::AbstractHaloCollection, reduced) =
@@ -683,8 +680,6 @@ _rewrap_reduced(src::AbstractHaloCollection, reduced) =
 
 _rebuild_like(c::MultiHaloArray, fields) =
     MultiHaloArray(NamedTuple{keys(getfield(c, :arrays))}(Tuple(fields)))
-_rebuild_like(c::ArrayOfHaloArray, fields) =
-    ArrayOfHaloArray(reshape(collect(fields), _container_shape(c)))   # one reduced field per outer field
 
 free!(plan::CollectionDimReductionPlan) = (foreach(free!, plan.spatial_plans); plan)
 _release_transient!(plan::CollectionDimReductionPlan) =
@@ -709,36 +704,10 @@ function _fold_fields(f::F, op::OP, S_elt::Type, fields) where {F,OP}
     return acc
 end
 
-# MultiHaloArray has one field axis, so a field reduction always collapses every
-# named field into a single (name-free) HaloArray.
+# A collection has one field axis of its own, so a field reduction always
+# collapses every named field into a single (name-free) HaloArray.
 _reduce_field_axes(f::F, op::OP, c::MultiHaloArray, ::Any) where {F,OP} =
     _fold_fields(f, op, _reduced_eltype(f, op, eltype(c)), _fold_sources(c))
 _fold_sources(c::AbstractHaloCollection) = eachfield(c)
 _fold_sources(c::FieldCollection{T,D,S,C,LeafAxis}) where {T,D,S,C} =
     Tuple(_leaf_field(c, k) for k in 1:n_field(c))
-
-# ArrayOfHaloArray field axes may be multi-dimensional: fold along `fdims`,
-# each kept-index group becoming one field. All field axes consumed → a single
-# HaloArray; a partial reduction → a smaller ArrayOfHaloArray.
-function _reduce_field_axes(f::F, op::OP, c::ArrayOfHaloArray, fdims) where {F,OP}
-    container = getfield(c, :arrays)
-    S_elt = _reduced_eltype(f, op, eltype(c))
-    Fax   = ndims(container)
-    kept  = Tuple(d for d in 1:Fax if !(d in fdims))
-    redshape  = ntuple(i -> size(container, fdims[i]), length(fdims))
-    keptshape = ntuple(i -> size(container, kept[i]), length(kept))
-    fibre(ok) = _fold_fields(f, op, S_elt,
-        (container[_weave_index(fdims, kept, Fax, rk, ok)...] for rk in CartesianIndices(redshape)))
-    isempty(kept) && return fibre(CartesianIndex())      # every field axis → one field
-    outfields = [fibre(ok) for ok in CartesianIndices(keptshape)]
-    return ArrayOfHaloArray(reshape(outfields, keptshape))
-end
-
-# Reconstruct a full container index from the reduced-axis index `rk` (over
-# `fdims`) and the kept-axis index `ok` (over `kept`).
-@inline function _weave_index(fdims, kept, Fax::Int, rk, ok)
-    ntuple(Fax) do d
-        j = findfirst(==(d), fdims)
-        j === nothing ? Tuple(ok)[findfirst(==(d), kept)::Int] : Tuple(rk)[j]
-    end
-end

@@ -240,7 +240,7 @@ A face is named by [`Side`](@ref) (`1` the low end, `2` the high end) and
 
 ## Collection coordinates
 
-A [`MultiHaloArray`](@ref) or [`ArrayOfHaloArray`](@ref) has the field axes
+A [`MultiHaloArray`](@ref) has the field axes
 **first**, then the spatial axes: `size(state) == (field_shape(state)...,
 size(field)...)`. `eachindex(state)` and the `dims=` keyword of the reductions
 use this order, so `sum(state; dims=1)` sums over the fields of a flat

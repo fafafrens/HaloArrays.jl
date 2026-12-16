@@ -7,10 +7,8 @@ Assemble the global interior (ghost-free) data of `u` into an ordinary `Array`.
   assembled global array and every other rank returns `nothing`. Collective.
 - [`LocalHaloArray`](@ref) / [`ThreadedHaloArray`](@ref): returns the assembled
   interior directly (tiles are stitched in global order); `root` is ignored.
-- [`ArrayOfHaloArray`](@ref): an array with the field axes first, then the
-  spatial axes (`field_shape(u)..., size(field)...`). [`MultiHaloArray`](@ref):
-  a `NamedTuple` with one assembled array per field. Distributed collections
-  follow the `HaloArray` rule per field.
+- [`MultiHaloArray`](@ref): a `NamedTuple` with one assembled array per field.
+  Distributed collections follow the `HaloArray` rule per field.
 - [`MaybeHaloArray`](@ref) (a `dims=` reduction result): active ranks gather on
   its sub-communicator, inactive ranks return `nothing`.
 
@@ -77,23 +75,6 @@ function gather_haloarray(halo::ThreadedHaloArray{T,N}; root::Int=0) where {T,N}
             ((coords[d] - 1) * owned[d] + 1):(coords[d] * owned[d])
         end
         data[inds...] .= interior_view(halo, tile_id)
-    end
-    return data
-end
-
-function gather_haloarray(halo::ArrayOfHaloArray; root::Int=0)
-    fields = parent(halo)
-    data = nothing
-    # Gather every field on every rank (each is a collective on MPI); assemble
-    # whatever comes back, which is `nothing` only on non-root MPI ranks.
-    # One outer field at a time: a nested field's gathered data already carries
-    # the inner field axes, so only the container's own shape is prepended.
-    for I in CartesianIndices(fields)
-        field_data = gather_haloarray(fields[I]; root=root)
-        field_data === nothing && continue
-        data === nothing &&
-            (data = Array{eltype(halo)}(undef, (_container_shape(halo)..., size(field_data)...)))
-        data[Tuple(I)..., ntuple(_ -> Colon(), ndims(field_data))...] .= field_data
     end
     return data
 end

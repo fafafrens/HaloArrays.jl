@@ -5,8 +5,7 @@
 - [`HaloArray`](@ref): MPI-backed array with local interior cells and halo cells.
 - [`LocalHaloArray`](@ref): no-MPI halo array for local problems and boundary-condition-only workflows.
 - [`ThreadedHaloArray`](@ref): thread-local tiled halo array for shared-memory workflows.
-- [`MultiHaloArray`](@ref): named collection of MPI-backed halo fields.
-- [`ArrayOfHaloArray`](@ref): index-addressed collection of fields.
+- [`MultiHaloArray`](@ref): collection of named halo fields on one grid, on any backend.
 - [`CartesianTopology`](@ref): MPI Cartesian topology helper.
 
 `size(u)` and `axes(u)` describe the global logical domain for every halo
@@ -57,15 +56,15 @@ A = gather_haloarray(u)               # the assembled global array (on the MPI r
 
 ### Reading and writing all fields at one cell
 
-Use `siteview(u, I[, tile])` to access all components as a lazy, writable array
-shaped like the fields, without copying values or building a container of
+Use `siteview(u, I[, tile])` to access all fields of a collection at one cell
+as a lazy, writable vector, without copying values or building a container of
 backing arrays. These CPU
 operations use **local padded-storage indices**, including ghost cells, and
 perform no communication:
 
 ```julia
-u = ArrayOfHaloArray(LocalHaloArray, Float64, (3,), (32,32), 1;
-                     boundary_condition=:periodic)
+u = MultiHaloArray(LocalHaloArray, Float64, (32,32), 1;
+                   fields=(:rho, :mx, :my), boundary_condition=:periodic)
 U = zeros(3)
 I = first(interior_cells(CellRanges(u)))
 q = siteview(u, I)
@@ -73,21 +72,6 @@ copyto!(U, q)                # fields -> vector
 copyto!(q, U)                # overwrite fields
 q .+= 0.5 .* U               # accumulate into initialized fields
 snapshot = copy(q)           # independent Vector
-```
-
-An `ArrayOfHaloArray` with a multidimensional field shape gives a site array of
-that shape. For fields of size `(2, 2, nx, ny, nz)`, each site is a lazy 2×2
-matrix:
-
-```julia
-U = ArrayOfHaloArray(LocalHaloArray, Float64, (2, 2), (16, 16, 16), 1;
-                     boundary_condition=:periodic)
-I = first(interior_cells(CellRanges(U)))
-m = siteview(U, I)          # 2×2: m[a, b] is field (a, b) at cell I
-m[1, 2] = 1.0               # writes field (1, 2) directly
-m .+= 0.5 .* M              # broadcast operands must be 2×2 (or broadcastable)
-copyto!(buf, m)             # a flat buffer of length 4, column-major
-vec(m) .= buf               # flat view for broadcasting with flat buffers
 ```
 
 When a kernel works with static arrays, `sitevector(u, I[, tile])` reads the
@@ -104,9 +88,7 @@ siteview(u, I) .= 2 .* q    # write back through the view
 ```
 
 It compiles to one load per field, like `SVector{4}(siteview(u, I))` written by
-hand. An `ArrayOfHaloArray` backed by an `Array` has a runtime field count, so
-it is not supported: the call throws an `ArgumentError`, and the explicit
-`SVector{N}(siteview(...))` form stays the one to use there.
+hand.
 
 Site access takes one level of fields. For a nested state, take the
 sub-collection first:
@@ -128,11 +110,9 @@ q .*= 3                     # the cell now contains 6.0
 ```
 
 A vector- or matrix-valued cell is one component; its contents are not flattened.
-Collections must be flat. `size(q) == field_shape(u)`; linear indexing and
-`copyto!` follow column-major field order, and named collections use declaration
-order. Threaded arrays and collections require a final tile ID argument. The
-number of dimensions is part of the view's type; the extents of an
-`ArrayOfHaloArray` site are runtime values. The view is not contiguous memory.
+Collections must be flat. `size(q) == field_shape(u)`; indexing and
+`copyto!` follow the declaration order of the fields. Threaded arrays and
+collections require a final tile ID argument. The view is not contiguous memory.
 
 Writes take effect immediately. Take a snapshot if a calculation needs the
 original state throughout an update. Site views have no internal snapshot buffer.
@@ -350,11 +330,47 @@ synchronize_halo!(u)
 
 ### When multi-field containers are useful
 
-`MultiHaloArray` (named) and `ArrayOfHaloArray`
-(indexed) help when a solver evolves several fields on one grid (`rho`, `u`, `v`,
-`p`, …). Use one when all fields share geometry and halo width and you want a
-single `synchronize_halo!(state)` for the whole state. Keep independent arrays
-when fields need different halo widths, layouts, or topologies.
+A `MultiHaloArray` helps when a solver evolves several fields on one grid
+(`rho`, `u`, `v`, `p`, …). Use one when all fields share geometry and halo
+width and you want a single `synchronize_halo!(state)` for the whole state.
+Keep independent arrays when fields need different halo widths, layouts, or
+topologies.
+
+### Choosing a layout for several components
+
+Several numbers per cell can be stored in three ways. They differ in what sits
+next to what in memory, and in which solvers accept the result as a state.
+
+| The components are | Use | Example |
+|---|---|---|
+| used together at each cell (a vector, a matrix, the unknowns of one stencil) | one halo array with static cells | `LocalHaloArray(SVector{4,Float32}, (nx, ny), 1; boundary_condition=:periodic)` |
+| separate or named fields, or the state of a solver | a [`MultiHaloArray`](@ref) | `MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:rho, :mx, :my), boundary_condition=:periodic)` |
+| independent copies of one field (replicas, ensemble members) | one more dimension of halo width 0 | `LocalHaloArray(Float64, (nx, ny, R), (1, 1, 0); boundary_condition=:periodic)` |
+
+With static cells the components of a cell are contiguous and a stencil reads
+one array: prefer them when a kernel reads most components of a cell at once.
+`reinterpret(reshape, E, tile_parent(u, t))` gives the same storage with a
+leading component axis, for a kernel that wants plain numbers of type `E`.
+
+A `MultiHaloArray` keeps one array per field, each with its own boundary
+conditions. A field is reached by name (`state.rho`) or by position
+(`state[k]`), and `fields=ntuple(k -> Symbol(:f, k), n)` names any number of
+them. Its element type is a number, so it is the layout for a state handed to
+OrdinaryDiffEq, to the Krylov solvers or to LinearSolve.
+
+A dimension of halo width 0 has no ghost cells, exchanges nothing and is
+skipped by the boundary conditions, so the copies never see each other; the
+stencil runs over the other dimensions and the array is still one block per
+tile or rank.
+
+Two limits of static cells:
+
+- A halo array with static cells cannot be the state of an OrdinaryDiffEq
+  integrator. `solve` refuses it up front with SciML's `NonNumberEltypeError`.
+- `gmres!`, `fgmres!`, `minres!`, `bicgstab!` and the `FunctionOperator` of a
+  LinearSolve problem need a scalar element type. `cg!`, `dot`, `norm`, broadcast, the halo exchange,
+  boundary rules, reductions (also along `dims`), HDF5 output and gather work
+  with static cells.
 
 ## Reductions
 
@@ -440,13 +456,14 @@ whole reduction are type-stable and allocation-free (even for a runtime
 
 ### Reducing collections
 
-On a [`MultiHaloArray`](@ref)/[`ArrayOfHaloArray`](@ref), `dims=` uses
-**collection coordinates**: the field axes come first (`1:F`), then the shared
-spatial axes (`F+1:D`) — the same order as `size(c)`. Field axes reduce
-**locally** (an elementwise fold across the fields — no communication), so
-reducing every field axis returns one bare `HaloArray` (a `MultiHaloArray` drops
-the field names); spatial axes reduce per field and rebuild the same collection
-kind. The `MaybeHaloArray` wrapper, when a spatial axis was reduced on MPI, is
+On a [`MultiHaloArray`](@ref), `dims=` uses
+**collection coordinates**: the field axis comes first, then the shared
+spatial axes — the same order as `size(c)`. The field axis reduces
+**locally** (an elementwise fold across the fields — no communication) and
+returns one bare `HaloArray` (the field names are dropped); spatial axes
+reduce per field and rebuild the collection under the same names. The field
+axis of a collection whose fields are collections of equal shape cannot be
+reduced: reduce the inner collections. The `MaybeHaloArray` wrapper, when a spatial axis was reduced on MPI, is
 always outermost.
 
 ```julia
@@ -463,8 +480,8 @@ collections the same way.
 
 [`gather_haloarray`](@ref)`(u)` assembles the global interior into an `Array` on
 any backend (a copy on `LocalHaloArray`, stitched tiles on `ThreadedHaloArray`,
-the root rank on MPI; collections give the field axes first, or a `NamedTuple`
-per field). HDF5 output (weak dependency, `using HDF5`) is one function,
+the root rank on MPI; a collection gives a `NamedTuple` with one array per
+field). HDF5 output (weak dependency, `using HDF5`) is one function,
 [`append_haloarray!`](@ref)`(file, name, u)`: it appends the interior as the next
 step of a time-series dataset (time on the leading axis) into a file you opened
 with HDF5.jl — collectively for a distributed array, each rank writing its own
@@ -612,6 +629,6 @@ Where an array's memory lives is the `storage=` keyword of every constructor:
 `LocalHaloArray(Float32, (64, 64), 1; boundary_condition=:periodic, storage=CUDA.zeros)`
 allocates the padded block on the device (`storage(T, sizes...)` is the
 allocator; `zeros` by default), and the same keyword on a `ThreadedHaloArray`,
-an MPI `HaloArray` (its exchange buffers follow), a `MultiHaloArray` or an
-`ArrayOfHaloArray` places every tile or field there. Wrapping an existing
+an MPI `HaloArray` (its exchange buffers follow) or a `MultiHaloArray`
+places every tile or field there. Wrapping an existing
 device array, `LocalHaloArray(CuArray(data), halo, bc)`, is the other way in.

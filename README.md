@@ -30,7 +30,7 @@ to fight.
   `parent`; no hidden communication in `getindex`.
 - **A halo width per dimension**, including width 0 for a dimension that needs
   no ghost cells: `LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0))`.
-- **Multi-field containers** (`MultiHaloArray`, `ArrayOfHaloArray`) exchanged at once.
+- **Multi-field containers** (`MultiHaloArray`) exchanged at once.
 - **Boundary conditions** — periodic, reflecting, antireflecting, repeating,
   custom, and *coupled* (characteristic) conditions across fields.
 - **Global reductions** — `sum`/`maximum`/`dot`/`norm` Allreduce (MPI) or

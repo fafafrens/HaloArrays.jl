@@ -494,4 +494,4 @@ _free_result_comm!(c::AbstractHaloCollection) =
     (_foreach_unrolled(_free_result_comm!, _fields(c)); nothing)
 
 # Compatibility name; the generic collection method above covers both
-# MultiHaloArray and ArrayOfHaloArray.
+# MultiHaloArray.

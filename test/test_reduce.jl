@@ -61,13 +61,9 @@ end
     @test all(x -> x >= 0, fields)
     @test any(x -> x == 1, fields)
 
-    array_fields = ArrayOfHaloArray([u, v])
-    @test mapreduce(identity, +, array_fields) ≈ MPI.Allreduce(local_field_sum, MPI.SUM, topology.cart_comm)
-    @test sum(array_fields) ≈ mapreduce(identity, +, array_fields)
-    @test maximum(array_fields) ≈ mapreduce(identity, max, array_fields)
-    @test minimum(array_fields) ≈ mapreduce(identity, min, array_fields)
-    @test all(x -> x >= 0, array_fields)
-    @test any(x -> x == 1, array_fields)
+    @test sum(fields) ≈ mapreduce(identity, +, fields)
+    @test maximum(fields) ≈ mapreduce(identity, max, fields)
+    @test minimum(fields) ≈ mapreduce(identity, min, fields)
 end
 
 @testset "MPI sum/mapreduce of SVector cells (static-array result)" begin

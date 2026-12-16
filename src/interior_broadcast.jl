@@ -12,7 +12,7 @@ using Base.Broadcast: Broadcasted, broadcastable, BroadcastStyle, AbstractArrayS
 
 struct HaloArrayStyle{N}         <: AbstractArrayStyle{N} end   # HaloArray, LocalHaloArray
 struct ThreadedHaloArrayStyle{N} <: AbstractArrayStyle{N} end   # ThreadedHaloArray
-struct MultiHaloArrayStyle{N}    <: AbstractArrayStyle{N} end   # MultiHaloArray, ArrayOfHaloArray
+struct MultiHaloArrayStyle{N}    <: AbstractArrayStyle{N} end   # MultiHaloArray
 struct MaybeHaloArrayStyle{N}    <: AbstractArrayStyle{N} end   # MaybeHaloArray
 
 const _HaloStyle{N} = Union{HaloArrayStyle{N},ThreadedHaloArrayStyle{N},

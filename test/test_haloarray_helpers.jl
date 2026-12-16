@@ -177,10 +177,7 @@ end
             rho=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
             mom=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
         )))
-        array_field_ranges = FaceRanges(ArrayOfHaloArray([
-            LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating) for _ in 1:2, _ in 1:2
-        ]))
-        for other in (mpi_ranges, threaded_ranges, field_ranges, array_field_ranges)
+        for other in (mpi_ranges, threaded_ranges, field_ranges)
             @test collect(interior_faces(other, 1)) == collect(interior_faces(range_struct, 1))
             @test unit_vector(other, 1) == CartesianIndex(1, 0)
             @test interior_face_window(other, 1) == interior_face_window(range_struct, 1)
@@ -378,11 +375,8 @@ end
             rho=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
             mom=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
         ))
-        array_fields = ArrayOfHaloArray([
-            LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating) for _ in 1:2, _ in 1:2
-        ])
 
-        for other in (mpi_ha, threaded_ha, fields, array_fields)
+        for other in (mpi_ha, threaded_ha, fields)
             other_ranges = CellRanges(other)
             @test collect(interior_cells(other_ranges)) == collect(interior_cells(ranges))
             @test _cell_subrange_indices(interior_cells(other_ranges, 0)) == color0_cells
@@ -553,13 +547,11 @@ end
         local_field = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
         threaded = ThreadedHaloArray(Float64, (4,), 1; dims=(2,), boundary_condition=:repeating)
         fields = MultiHaloArray((; rho=local_field, mom=similar(local_field)))
-        array_fields = ArrayOfHaloArray([local_field, similar(local_field)])
 
         @test is_root(distributed)
         @test is_root(local_field)
         @test is_root(threaded)
         @test is_root(fields)
-        @test is_root(array_fields)
         @test is_root(MaybeHaloArray(local_field))
         @test !is_root(distributed; root=1)
     end
@@ -576,12 +568,9 @@ end
         @test halo_backend(MultiHaloArray((; rho=distributed, mom=similar(distributed)))) isa MPIHaloBackend
         @test halo_backend(MultiHaloArray((; rho=local_field, mom=similar(local_field)))) isa LocalHaloBackend
         @test halo_backend(MultiHaloArray((; rho=threaded, mom=similar(threaded)))) isa ThreadedHaloBackend
-        @test halo_backend(ArrayOfHaloArray([local_field, similar(local_field)])) isa LocalHaloBackend
-        @test halo_backend(ArrayOfHaloArray([threaded, similar(threaded)])) isa ThreadedHaloBackend
         @test halo_backend(MaybeHaloArray(threaded)) isa ThreadedHaloBackend
 
         @test_throws ArgumentError MultiHaloArray((; rho=local_field, mom=threaded))
-        @test_throws ArgumentError ArrayOfHaloArray(Any[local_field, threaded])
     end
 
     @testset "CellWindow cell_index and is_cell_index_inbounds" begin

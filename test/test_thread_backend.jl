@@ -229,7 +229,7 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
     @test sweeps(() -> fill!(cu[:a], 1.0)) == 1          # a single array: unchanged
 
     # collections of collections: still one sweep, every leaf written
-    nested(b) = ArrayOfHaloArray([threaded(b), threaded(b)])
+    nested(b) = MultiHaloArray((; p=threaded(b), q=threaded(b)))
     n, m = nested(CountingBackend()), nested(CountingBackend())
     @test sweeps(() -> fill!(m, 2.0)) == 1
     @test sweeps(() -> (n .= m .* 3)) == 1
@@ -252,11 +252,11 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
     # one sweep has one tiling and one thread backend: both are fixed at construction
     one_tile = MultiHaloArray(ThreadedHaloArray, Float64, (8, 12), 1; fields=names,
         boundary_condition=:periodic, dims=(1, 1))
-    @test_throws DimensionMismatch ArrayOfHaloArray([one_tile, three])      # nested, other tile grid
-    @test_throws DimensionMismatch ArrayOfHaloArray([three, one_tile])
+    @test_throws DimensionMismatch MultiHaloArray((; p=one_tile, q=three))      # nested, other tile grid
+    @test_throws DimensionMismatch MultiHaloArray((; p=three, q=one_tile))
     @test_throws ArgumentError MultiHaloArray((; a = three[:a], b = threaded(SerialBackend())[:a]))
     @test thread_backend(three) === ThreadsBackend()
-    @test thread_backend(ArrayOfHaloArray([three, three])) === ThreadsBackend()
+    @test thread_backend(MultiHaloArray((; p=three, q=three))) === ThreadsBackend()
 
     # fields of different types (boundary conditions are type parameters) are
     # walked statically: nothing allocates beyond the backend's own tasks

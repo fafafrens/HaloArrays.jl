@@ -10,8 +10,8 @@ common API isn't buried among the advanced kernel and threading internals.
 - Distributed (MPI): [`HaloArray`](@ref) on a [`CartesianTopology`](@ref)
 - Shared-memory tiles: [`ThreadedHaloArray`](@ref)
 - Several fields on one grid: [`MultiHaloArray`](@ref) — built per backend with
-  `MultiHaloArray(LocalHaloArray, …)` / `MultiHaloArray(ThreadedHaloArray, …)` — or, for
-  index- rather than name-addressed fields, [`ArrayOfHaloArray`](@ref)
+  `MultiHaloArray(LocalHaloArray, …)` / `MultiHaloArray(ThreadedHaloArray, …)`; a
+  field is reached by name or by position
 
 ## Reading and sizing the data
 
@@ -48,9 +48,8 @@ common API isn't buried among the advanced kernel and threading internals.
 - [`FaceRanges`](@ref) + [`interior_faces`](@ref) — the faces of the
   conservative face-flux update, one loop per direction
 - [`CellRanges`](@ref) — owned-cell iteration for source terms and updates
-- [`siteview`](@ref) — a lazy, writable array of all fields at a local storage
-  index, shaped like the fields (a 2×2 matrix for `(2, 2, nx, ny, nz)` fields);
-  use `copyto!` and broadcasting to read, overwrite, or accumulate
+- [`siteview`](@ref) — a lazy, writable vector of all fields at a local storage
+  index; use `copyto!` and broadcasting to read, overwrite, or accumulate
 - [`sitevector`](@ref) — the same fields as an `SVector{N}`, `N` from the
   type of the state; for static-array kernels that read a cell and write back
   through `siteview`

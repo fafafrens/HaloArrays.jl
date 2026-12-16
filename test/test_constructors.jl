@@ -46,8 +46,6 @@ end
     # collections report the widths of their fields
     m = MultiHaloArray(LocalHaloArray, Float64, (4, 6), (1, 1); fields=(:a, :b))
     @test halo_width(m) === (1, 1) && halo_width(m, 2) === 1
-    a = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (4, 6), (1, 1))
-    @test halo_width(a) === (1, 1)
 
     # a tuple of the wrong length has no method; a negative width is refused
     @test_throws MethodError LocalHaloArray(Float64, (4, 6), (1, 1, 1))
@@ -73,19 +71,4 @@ end
     m = MultiHaloArray(HaloArray, Float64, (3,), 1, self1d; fields=(:a, :b), boundary_condition=:periodic)
     @test m.a isa HaloArray && m.a.topology === self1d
     @test_throws ArgumentError MultiHaloArray(LocalHaloArray, Float64, (3,), 1)   # neither fields nor boundary_conditions
-end
-
-@testset "ArrayOfHaloArray: shape from field_shape or from the conditions array" begin
-    a = ArrayOfHaloArray(LocalHaloArray, Float32, (2,), (3,), 1; boundary_condition=:periodic, storage=sevens)
-    @test field_shape(a) == (2,) && parent(a[2]) == fill(7.0f0, 5)
-    b = ArrayOfHaloArray(LocalHaloArray, Float32, (3,), 1; boundary_conditions=[:periodic, :repeating, :periodic])
-    @test field_shape(b) == (3,) && b[2].boundary_condition[1][1] isa Repeating
-    c = ArrayOfHaloArray(ThreadedHaloArray, (2, 2), (2,), 1; dims=(2,), storage=sevens)   # Float64 forwarder
-    @test field_shape(c) == (2, 2) && eltype(c) === Float64 && all(==(7.0), c[2, 2].data[1])
-    d = ArrayOfHaloArray(HaloArray, Float64, (2,), (3,), 1, self1d; boundary_condition=:periodic)   # MPI with field_shape
-    @test field_shape(d) == (2,) && d[1] isa HaloArray
-    e = ArrayOfHaloArray(HaloArray, Float64, (3,), 1, self1d; boundary_conditions=fill(:periodic, 2, 1))
-    @test field_shape(e) == (2, 1)
-    @test_throws DimensionMismatch ArrayOfHaloArray(LocalHaloArray, Float32, (2, 2), (3,), 1;
-        boundary_conditions=fill(:repeating, 3))
 end

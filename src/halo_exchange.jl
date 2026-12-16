@@ -55,7 +55,7 @@ function synchronize_halo!(halo::LocalHaloArray; threads::Bool=false)
     return halo
 end
 
-# ---- AbstractHaloCollection (covers MultiHaloArray + ArrayOfHaloArray) --
+# ---- AbstractHaloCollection (MultiHaloArray) ---------------------------
 
 function halo_exchange!(halo::AbstractHaloCollection; threads::Bool=false)
     # two constant calls rather than a closure over `threads`, as in the

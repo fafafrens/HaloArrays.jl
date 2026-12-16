@@ -22,7 +22,7 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
     nx = 6
 
     @testset "swap BC ($(nameof(typeof(bc)))) on $(nameof(typeof(make())))" for bc in (SwapBC(),), make in (
-            () -> ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (nx,), 1;
+            () -> MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; fields=(:a, :b),
                       boundary_condition=((:noboundary, :noboundary),)),
             () -> MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; boundary_conditions=(
                       a=((NoBoundaryCondition(), NoBoundaryCondition()),),
@@ -48,7 +48,7 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
     @testset "driver fires all boundary" begin
         ny = 4
         # x = :noboundary (coupled), y = :periodic (handled per field by sync)
-        state = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (nx, ny), 1;
+        state = MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:a, :b),
             boundary_condition=((:noboundary, :noboundary), (:periodic, :periodic)))
         a, b = eachfield(state)
         for I in CartesianIndices((nx, ny))
@@ -71,7 +71,7 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
         u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:noboundary)
         @test is_physical_boundary(u, Side(1), Dim(1))   # local edges are always physical
 
-        state = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (4,), 1;
+        state = MultiHaloArray(LocalHaloArray, Float64, (4,), 1; fields=(:a, :b),
             boundary_condition=((:noboundary, :noboundary),))
         @test length(eachfield(state)) == 2
         @test_throws MethodError apply_coupled_bc!(UnimplementedBC(), state)
@@ -79,7 +79,7 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
 
     @testset "threaded fields ($(nameof(typeof(bc))), boundary tiles only)" for bc in (SwapBC(),)
         # 8 cells over 2 tiles of 4; tile 1 owns 1..4, tile 2 owns 5..8.
-        state = ArrayOfHaloArray(ThreadedHaloArray, Float64, (2,), (4,), 1;
+        state = MultiHaloArray(ThreadedHaloArray, Float64, (4,), 1; fields=(:a, :b),
             dims=(2,), boundary_condition=:noboundary)
         a, b = eachfield(state)
         for i in 1:8

@@ -41,28 +41,23 @@ using HaloArrays
         @test gathered === nothing
     end
 
-    # Collections gather per field: an array with the field axis first, or a
-    # NamedTuple of per-field arrays; nothing on the other ranks.
+    # Collections gather per field: a NamedTuple of per-field arrays; nothing
+    # on the other ranks.
     hb = copy(ha)
     interior_view(hb) .*= 2
-    aoh = gather_haloarray(ArrayOfHaloArray([ha, hb]); root=0)
     nt = gather_haloarray(MultiHaloArray((a=ha, b=hb)); root=0)
     if MPI.Comm_rank(topology.cart_comm) == 0
-        @test size(aoh) == (2, size(gathered)...)
-        @test aoh[1, :, :] == gathered
-        @test aoh[2, :, :] == 2 .* gathered
         @test nt.a == gathered
         @test nt.b == 2 .* gathered
     else
-        @test aoh === nothing
         @test nt.a === nothing && nt.b === nothing
     end
     # A non-zero root receives the collection; everyone else gets nothing.
-    aoh1 = gather_haloarray(ArrayOfHaloArray([ha, hb]); root=1)
+    nt1 = gather_haloarray(MultiHaloArray((a=ha, b=hb)); root=1)
     if MPI.Comm_rank(topology.cart_comm) == 1
-        @test aoh1[2, :, :] == 2 .* expected
+        @test nt1.b == 2 .* expected
     else
-        @test aoh1 === nothing
+        @test nt1.a === nothing && nt1.b === nothing
     end
 
     MPI.Barrier(comm)
