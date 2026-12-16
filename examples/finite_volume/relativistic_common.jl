@@ -226,7 +226,7 @@ function run_relativistic_sod(make_state, apply_bc!;
 
     # The right-going shock compresses the originally low-density right state.
     d = field_storages(u)
-    h = halo_width(u.D)
+    h = halo_width(u.D, 1)
     i_probe = h + round(Int, 0.75 * nx)
     ρ_probe, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
     @printf("  ρ at x≈0.75 = %.4f  (initial right = 0.125, shock raises it)\n", ρ_probe)

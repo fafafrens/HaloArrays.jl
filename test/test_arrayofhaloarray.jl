@@ -42,7 +42,7 @@ end
     @test interior_size(fields) == (2, 2, 3)
     @test size(fields) == (2, 2, 3)
     @test storage_size(fields) == (2, 2, 5)
-    @test halo_width(fields) == 1
+    @test all(==(1), halo_width(fields))
     @test parent(fields) === arrays
     # field_storages pushes parent to the leaves: an array of raw storages,
     # matching the field-container shape.

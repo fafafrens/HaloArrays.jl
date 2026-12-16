@@ -17,7 +17,7 @@ using HaloArrays
     @test parent(maybe) === ha
     @test eltype(maybe) === Int
     @test HaloArrays.unwrap(maybe) === ha
-    @test halo_width(maybe) == 1
+    @test all(==(1), halo_width(maybe))
 
     shifted = maybe .+ 10
     @test shifted isa MaybeHaloArray
@@ -64,7 +64,7 @@ using HaloArrays
     multi = MultiHaloArray((; u, v))
     maybe_multi = MaybeHaloArray(multi)
     @test maybe_multi isa AbstractArray{Int,2}
-    @test halo_width(maybe_multi) == 1
+    @test all(==(1), halo_width(maybe_multi))
 
     shifted_multi = maybe_multi .+ 5
     @test shifted_multi isa MaybeHaloArray
@@ -76,7 +76,7 @@ using HaloArrays
     local_ha = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating)
     maybe_local = MaybeHaloArray(local_ha)
     @test is_active(maybe_local)
-    @test halo_width(maybe_local) == 1
+    @test all(==(1), halo_width(maybe_local))
     interior_view(local_ha) .= [4, 5, 6, 7]
     @test eltype(typeof(maybe_local)) === Int
     @test maybe_local[3] == 6
@@ -93,7 +93,7 @@ using HaloArrays
     threaded_ha = ThreadedHaloArray(Int, (2,), 1; dims=(2,), boundary_condition=:repeating)
     maybe_threaded = MaybeHaloArray(threaded_ha)
     @test is_active(maybe_threaded)
-    @test halo_width(maybe_threaded) == 1
+    @test all(==(1), halo_width(maybe_threaded))
 
     @test_throws ArgumentError maybe .+ ha
     @test_throws ArgumentError ha .+ maybe

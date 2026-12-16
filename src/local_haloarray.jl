@@ -12,7 +12,8 @@ and `eachindex` address the interior cells only; the ghost padding is hidden.
 # Arguments
 - `T`: element type (defaults to `Float64` if omitted).
 - `owned_dims::NTuple{N,Int}`: size of the interior region.
-- `halo::Int`: ghost-cell width on each side, in each dimension.
+- `halo`: ghost-cell width on each side: one number for every dimension, or a
+  tuple with one width per dimension (the widths must be equal for now).
 - `boundary_condition`: how ghosts are filled by [`synchronize_halo!`](@ref) /
   [`boundary_condition!`](@ref). A symbol (`:periodic`, `:repeating`,
   `:reflecting`, `:antireflecting`), a boundary-condition instance, or a
@@ -39,31 +40,33 @@ end
 
 @inline halo_backend(::Type{<:LocalHaloArray}) = LocalHaloBackend()
 
-function LocalHaloArray(data::AbstractArray{T,N}, halo::Int, boundary_condition) where {T,N}
+function LocalHaloArray(data::AbstractArray{T,N}, halo::_HaloSpec, boundary_condition) where {T,N}
+    widths = _require_equal_widths(_halo_widths(halo, Val(N)))
     bc = normalize_boundary_condition(boundary_condition, N)
-    _check_periodic_extent(size(data), halo, bc)
-    return LocalHaloArray{T,N,typeof(data),halo,typeof(bc)}(data, bc)
+    _check_periodic_extent(size(data), widths, bc)
+    return LocalHaloArray{T,N,typeof(data),widths,typeof(bc)}(data, bc)
 end
 
-# A periodic ghost slab is a copy of the opposite interior edge, `halo` wide:
+# A periodic ghost slab is a copy of the opposite interior edge, `halo[d]` wide:
 # with fewer interior cells than that the "edge" reaches into the ghosts and
 # the fill reads what it writes. Reject the geometry rather than fill garbage.
-function _check_periodic_extent(fullsize::NTuple{N,Int}, halo::Int, bc) where {N}
+function _check_periodic_extent(fullsize::NTuple{N,Int}, halo::NTuple{N,Int}, bc) where {N}
     for d in 1:N
         (bc[d][1] isa Periodic || bc[d][2] isa Periodic) || continue
-        interior = fullsize[d] - 2halo
-        interior >= halo || throw(ArgumentError(
-            "periodic dimension $d has $interior interior cells, fewer than the halo width $halo"))
+        interior = fullsize[d] - 2halo[d]
+        interior >= halo[d] || throw(ArgumentError(
+            "periodic dimension $d has $interior interior cells, fewer than the halo width $(halo[d])"))
     end
     return nothing
 end
 
-function LocalHaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::Integer;
+function LocalHaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec;
         boundary_condition=:repeating, storage=zeros) where {T,N}
-    return LocalHaloArray(_padded_storage(storage, T, owned_dims, halo), Int(halo), boundary_condition)
+    widths = _halo_widths(halo, Val(N))
+    return LocalHaloArray(_padded_storage(storage, T, owned_dims, widths), widths, boundary_condition)
 end
 
-LocalHaloArray(owned_dims::NTuple{N,<:Integer}, halo::Integer; kwargs...) where {N} =
+LocalHaloArray(owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec; kwargs...) where {N} =
     LocalHaloArray(Float64, owned_dims, halo; kwargs...)
 
 # size, axes, length, eltype, ndims, parent, interior_axes, eachindex, iterate
@@ -101,7 +104,7 @@ tile id: `interior_view(u, tile_id)`. See also [`interior_range`](@ref).
 function Base.similar(halo::LocalHaloArray{T,N,A,Halo,BCondition}, ::Type{AA},
         dims::Dims{M}) where {T,N,A,Halo,BCondition,AA,M}
     M == N || throw(DimensionMismatch("LocalHaloArray similar dims must have $N dimensions"))
-    fullsize = ntuple(i -> Int(dims[i]) + 2 * halo_width(halo), Val(N))
+    fullsize = ntuple(i -> Int(dims[i]) + 2 * halo_width(halo, i), Val(N))
     data = similar(parent(halo), AA, fullsize)
     return LocalHaloArray(data, halo_width(halo), halo.boundary_condition)
 end
@@ -115,7 +118,7 @@ end
 
 interior_to_global_index(::LocalHaloArray, owned_idx::NTuple{N,<:Integer}) where {N} = owned_idx
 global_to_storage_index(halo::LocalHaloArray, global_idx::NTuple{N,<:Integer}) where {N} =
-    all(i -> 1 <= global_idx[i] <= interior_size(halo, i), 1:N) ? ntuple(i -> global_idx[i] + halo_width(halo), Val(N)) : nothing
+    all(i -> 1 <= global_idx[i] <= interior_size(halo, i), 1:N) ? ntuple(i -> global_idx[i] + halo_width(halo, i), Val(N)) : nothing
 _global_size(halo::LocalHaloArray) = interior_size(halo)
 
 # Scalar indexing by GLOBAL index on the single-block kinds. The explicit

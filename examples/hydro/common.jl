@@ -117,7 +117,7 @@ function fill_pressure_bump!(::_HydroFlatBackend, u; gamma=1.4)
 
     @inbounds for I in CartesianIndices(interior_range(u[:rho]))
         storage_i, storage_j = Tuple(I)
-        global_i, global_j = interior_to_global_index(u[:rho], (storage_i - h, storage_j - h))
+        global_i, global_j = interior_to_global_index(u[:rho], (storage_i - h[1], storage_j - h[2]))
         rho, mx, my, energy = initial_hydro_state(global_i, global_j, nx, ny, gamma)
 
         data.rho[I] = rho
@@ -141,8 +141,8 @@ function fill_pressure_bump!(::ThreadedHaloBackend, u; gamma=1.4)
 
         @inbounds for I in CartesianIndices(interior_range(u[:rho]))
             storage_i, storage_j = Tuple(I)
-            owned_i = storage_i - h
-            owned_j = storage_j - h
+            owned_i = storage_i - h[1]
+            owned_j = storage_j - h[2]
             global_i = (coord[1] - 1) * tile_cells[1] + owned_i
             global_j = (coord[2] - 1) * tile_cells[2] + owned_j
             rho, mx, my, energy = initial_hydro_state(global_i, global_j, nx, ny, gamma)

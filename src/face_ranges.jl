@@ -25,7 +25,7 @@ function interior_face_range(halo, dim::Int)
     # The two boundary faces scatter into ghost cells; with halo width 0 there
     # are none — the range would start at storage index 0 and the @inbounds
     # flux loop would corrupt memory. The face sweep is undefined without ghosts.
-    halo_width(halo) >= 1 || throw(ArgumentError(
+    all(>=(1), halo_width(halo)) || throw(ArgumentError(
         "FaceRanges/interior_face_range require halo width >= 1: the boundary " *
         "faces scatter into the ghost cells, which a halo-0 array does not have."))
     ranges = _spatial_interior_range(halo)

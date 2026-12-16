@@ -73,7 +73,7 @@ end
 # storage is looked up once and read/written through sitevector / siteview.
 function rel_rhs!(du, u, eos, r_min, dr)
     synchronize_halo!(u)
-    fr = FaceRanges(u); cells = interior_cells(CellRanges(u)); h = halo_width(u.N)
+    fr = FaceRanges(u); cells = interior_cells(CellRanges(u)); h = halo_width(u.N, 1)
     tile_foreach(u) do t
         s, d = tile_parent(u, t), tile_parent(du, t)
         offset = interior_to_global_index(u.N, t, (1,))[1] - 1
@@ -138,7 +138,7 @@ function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, 
     ut = MultiHaloArray(ThreadedHaloArray, Float64, (nx ÷ nt,), 1; dims=(nt,), boundary_conditions=(
         N=((:reflecting, :repeating),), M=((:antireflecting, :repeating),),
         E=((:reflecting, :repeating),)))
-    h = halo_width(ut.N)
+    h = halo_width(ut.N, 1)
     for tile_id in 1:tile_count(ut)
         dN = tile_parent(ut.N, tile_id); dM = tile_parent(ut.M, tile_id); dE = tile_parent(ut.E, tile_id)
         for oi in 1:tile_size(ut)[1]

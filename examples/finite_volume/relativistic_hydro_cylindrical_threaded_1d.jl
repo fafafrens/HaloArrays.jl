@@ -126,7 +126,7 @@ function rel_rhs!(du, u, eos, r_min, dr)
     synchronize_halo!(u)                       # inter-tile copies + axis/outflow BC
     fr    = FaceRanges(u)
     cells = interior_cells(CellRanges(u))     # per-tile owned cells (same each tile)
-    h     = halo_width(u.N)
+    h     = halo_width(u.N, 1)
 
     tile_foreach(u) do t                       # on the state's thread backend
         s, d = tile_parent(u, t), tile_parent(du, t)   # NamedTuples of this tile's arrays
@@ -157,7 +157,7 @@ end
 # ─── Diagnostics (serial reduction over tiles; area-weighted integrals) ───────
 
 function diagnostics(u, eos, r_min, dr)
-    h = halo_width(u.N)
+    h = halo_width(u.N, 1)
     cells = interior_cells(CellRanges(u))
     charge = 0.0; energy = 0.0; vmax = 0.0
     for tile_id in 1:tile_count(u)
@@ -194,7 +194,7 @@ function run_cylindrical_blast_threaded(; A=1.0, nx=400, ntiles=max(1, Threads.n
     du = similar(u)
 
     # Initial condition: hot core (r < r_mid) / cool halo, per global radius.
-    h = halo_width(u.N)
+    h = halo_width(u.N, 1)
     for tile_id in 1:tile_count(u)
         dN = tile_parent(u.N, tile_id)
         dM = tile_parent(u.M, tile_id)

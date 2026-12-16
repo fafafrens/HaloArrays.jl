@@ -30,7 +30,7 @@ function update_color!(phi::SerialField2D, rng, color::Bool, p)
 
     @inbounds for I in CartesianIndices(interior_range(phi))
         storage_i, storage_j = Tuple(I)
-        global_i, global_j = interior_to_global_index(phi, (storage_i - h, storage_j - h))
+        global_i, global_j = interior_to_global_index(phi, (storage_i - h[1], storage_j - h[2]))
 
         if checkerboard_color(global_i, global_j) == color
             mean = p.kappa * neighbor_sum_2d(data, I) / p.denom
@@ -52,8 +52,8 @@ function update_color!(phi::ThreadedHaloArray, rngs, color::Bool, p)
 
         @inbounds for I in CartesianIndices(interior_range(phi))
             storage_i, storage_j = Tuple(I)
-            owned_i = storage_i - h
-            owned_j = storage_j - h
+            owned_i = storage_i - h[1]
+            owned_j = storage_j - h[2]
             global_i = (coord[1] - 1) * tile_cells[1] + owned_i
             global_j = (coord[2] - 1) * tile_cells[2] + owned_j
 

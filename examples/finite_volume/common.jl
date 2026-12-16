@@ -159,7 +159,7 @@ function _fv_max_exact_error_1d(u::_FVSerialHaloArray, exact_value, args...)
 
     @inbounds for I in CartesianIndices(interior_range(u))
         storage_i = Tuple(I)
-        owned_i = ntuple(d -> storage_i[d] - h, Val(ndims(u)))
+        owned_i = ntuple(d -> storage_i[d] - h[d], Val(ndims(u)))
         global_i = interior_to_global_index(u, owned_i)[1]
         local_error = max(local_error, abs(parent(u)[I] - exact_value(global_i, nx, args...)))
     end
@@ -179,7 +179,7 @@ function _fv_max_exact_error_1d(u::ThreadedHaloArray, exact_value, args...)
 
         @inbounds for I in CartesianIndices(interior_range(u))
             storage_i = Tuple(I)
-            owned_i = storage_i[1] - h
+            owned_i = storage_i[1] - h[1]
             global_i = (coord[1] - 1) * owned_tile_size[1] + owned_i
             tile_error = max(tile_error, abs(data[I] - exact_value(global_i, nx, args...)))
         end

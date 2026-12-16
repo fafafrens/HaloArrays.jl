@@ -13,7 +13,7 @@ using HaloArrays
     end
 
     @testset "halo_width" begin
-        @test halo_width(arrays) == 1
+        @test all(==(1), halo_width(arrays))
     end
 
     @testset "CellRanges fallback" begin

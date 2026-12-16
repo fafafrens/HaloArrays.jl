@@ -39,7 +39,7 @@ function pressure_snapshot(u; gamma=1.4)
     @inbounds for I in CartesianIndices(interior_range(u[:rho]))
         i, j = Tuple(I)
         _, _, _, p, _ = primitive(sitevector(data, I), gamma)
-        pressure[i - h, j - h] = p
+        pressure[i - h[1], j - h[2]] = p
     end
 
     return pressure

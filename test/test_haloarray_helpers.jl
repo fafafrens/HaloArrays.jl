@@ -86,11 +86,11 @@ end
 
     @testset "uninitialized HaloArray constructor (undef)" begin
         bc = HaloArrays.normalize_boundary_condition((:repeating, :repeating), 2)
-        h = HaloArrays.HaloArray{Float64,2,Array{Float64,2},1}(undef, bc)
+        h = HaloArrays.HaloArray{Float64,2,Array{Float64,2},(1, 1)}(undef, bc)
 
         @test eltype(h) === Float64
         @test ndims(h) == 2
-        @test HaloArrays.halo_width(h) == 1
+        @test HaloArrays.halo_width(h) == (1, 1)
 
         @test isdefined(h, :topology)
         @test h.topology.cart_comm == MPI.COMM_NULL

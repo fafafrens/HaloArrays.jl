@@ -51,7 +51,7 @@ function fill_heat_initial!(halo::ThreadedHaloArray{T,N}, problem_size) where {T
         data = tile_parent(halo, tile_id)
 
         @inbounds for I in CartesianIndices(interior_range(halo, tile_id))
-            global_I = ntuple(d -> tile_offset[d] + I[d] - h, Val(N))
+            global_I = ntuple(d -> tile_offset[d] + I[d] - h[d], Val(N))
             data[I] = heat_initial_value(global_I, problem_size)
         end
     end

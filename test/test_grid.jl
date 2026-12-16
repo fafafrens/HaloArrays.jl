@@ -42,7 +42,7 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         @test g isa CellGeometry{Cartesian} && parent(g) isa MultiHaloArray
         @test coordinate_system(g) === Cartesian()
         @test propertynames(g) == (:x, :y, :hx, :hy)
-        @test interior_size(g.x) == (8, 4) && halo_width(g.x) == 2
+        @test interior_size(g.x) == (8, 4) && all(==(2), halo_width(g.x))
         gs = field_storages(g)
         # uniform axis: centres at (i - 1/2) h, continued through the ghosts on
         # physical edges by the geometry's own FunctionBC
@@ -77,7 +77,7 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         # a collection source uses its spatial layout
         m = MultiHaloArray(LocalHaloArray, Float64, (8, 4), 2; fields=(:a, :b))
         gm = cell_geometry(m, UniformAxis(0, 1), UniformAxis(0, 1))
-        @test interior_size(gm.x) == (8, 4) && halo_width(gm.x) == 2
+        @test interior_size(gm.x) == (8, 4) && all(==(2), halo_width(gm.x))
     end
 
     @testset "ThreadedHaloArray tiles agree with the single block" begin

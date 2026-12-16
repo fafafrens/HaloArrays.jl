@@ -84,7 +84,7 @@ end
         topology = _self_topology((1,))
         ha = HaloArray(Int, (4,), 0, topology; boundary_condition=:repeating)
 
-        @test halo_width(ha) == 0
+        @test all(==(0), halo_width(ha))
         @test storage_size(ha) == (4,)
         interior_view(ha) .= [1, 2, 3, 4]
 
