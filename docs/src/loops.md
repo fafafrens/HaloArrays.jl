@@ -199,10 +199,8 @@ cannot hoist that lookup out of a loop that also stores into the fields: a 2-D
 relativistic flux loop ran 2.7 times slower that way. Keep the three-argument
 forms for setup, diagnostics and read-only loops.
 
-`sitevector` needs a compile-time field count, so it serves a `MultiHaloArray`
-of single arrays and a single array; an `ArrayOfHaloArray` backed by an `Array`
-has a runtime field count and uses `SVector{N}(siteview(state, I))` with `N`
-written out.
+`sitevector` reads the field count off the type of the state: it serves a
+`MultiHaloArray` of single arrays and a single array.
 
 Both accessors take one level of fields. With a nested state, such as
 `u = MultiHaloArray((; c, w))` where `c` and `w` are collections, peel the

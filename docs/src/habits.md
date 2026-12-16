@@ -202,8 +202,8 @@ between them falls back to scalar indexing.
 
 ## With several fields
 
-Put fields that share geometry and halo width in a [`MultiHaloArray`](@ref) or
-an [`ArrayOfHaloArray`](@ref), so one `synchronize_halo!(state)` and one
+Put fields that share geometry and halo width in a [`MultiHaloArray`](@ref),
+so one `synchronize_halo!(state)` and one
 `dot(state, state)` cover them all, and the Krylov solvers see one vector.
 Keep separate arrays when the halo widths or layouts differ. Read and write
 all fields at one cell through [`siteview`](@ref) or [`sitevector`](@ref);

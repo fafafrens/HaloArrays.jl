@@ -86,7 +86,7 @@ tile_foreach(u) do tile
 end
 ```
 
-`u` may be a collection ([`MultiHaloArray`](@ref), [`ArrayOfHaloArray`](@ref)):
+`u` may be a collection ([`MultiHaloArray`](@ref)):
 its fields share one decomposition, so the kernel runs once per tile and reads
 every field of that tile through `tile_parent(u, tile)`.
 

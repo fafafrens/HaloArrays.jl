@@ -1,26 +1,22 @@
 # ============================================================
-# FieldCollection — the single collection type behind MultiHaloArray and
-# ArrayOfHaloArray.
+# FieldCollection — the collection type behind MultiHaloArray.
 #
-# A collection of same-geometry halo fields is one concept with two field
-# containers: a NamedTuple (access by name) or an AbstractArray (access by
-# index). Both public names are parametric aliases of this struct, so all
-# shared behaviour (geometry, reductions, broadcast, boundary conditions, data
-# ops) is defined once on FieldCollection / AbstractHaloCollection, while the
-# genuinely container-specific surface (getproperty vs shape indexing, HDF5
-# layout, …) dispatches on the alias.
+# A collection of same-geometry halo fields held in a NamedTuple: a field is
+# reached by name or by position. The shared behaviour (geometry, reductions,
+# broadcast, boundary conditions, data ops) is defined on FieldCollection /
+# AbstractHaloCollection; the named surface (getproperty, the HDF5 group, …)
+# on the public alias MultiHaloArray.
 # ============================================================
 
 """
     FieldCollection{T,D,S,C,L} <: AbstractHaloCollection{T,D,S}
 
-The common storage for multi-field halo collections: `arrays::C` is either a
-`NamedTuple` of fields ([`MultiHaloArray`](@ref)) or an `AbstractArray` of
-fields ([`ArrayOfHaloArray`](@ref)). `T` is the promoted element type, `D` the
-total logical dimensionality (field axes + spatial axes), and `S` the spatial
-dimensionality of the fields. `L` is the field layout (`Stacked` or `LeafAxis`),
-chosen by the constructor and carried only in the type. Construct through the
-aliases.
+The storage of a multi-field halo collection: `arrays::C` is the `NamedTuple`
+of its fields ([`MultiHaloArray`](@ref)). `T` is the promoted element type, `D`
+the total logical dimensionality (field axes + spatial axes), and `S` the
+spatial dimensionality of the fields. `L` is the field layout (`Stacked` or
+`LeafAxis`), chosen by the constructor and carried only in the type. Construct
+through the alias.
 """
 struct FieldCollection{T,D,S,C,L} <: AbstractHaloCollection{T,D,S}
     arrays::C
@@ -47,9 +43,8 @@ of pre-built arrays, which must share geometry, halo width, backend, and (for
 threaded fields) tiling.
 
 Use this when a solver evolves several fields on one grid (e.g. `rho`, `u`, `v`,
-`p`). For an integer/matrix-indexed collection instead of names, see
-[`ArrayOfHaloArray`](@ref). Both are aliases of one underlying type
-(`FieldCollection`), so they share all generic behaviour.
+`p`). A field is also reached by position, `state[k]`, and
+`fields=ntuple(k -> Symbol(:f, k), n)` names any number of them.
 
 Fields may themselves be collections. When they share their field shape
 (`MultiHaloArray((; a, b))` with `a`, `b` collections of 4 fields each) the
@@ -74,61 +69,22 @@ q = MultiHaloArray(ThreadedHaloArray, Float64, (32, 32), 1; dims=(2, 2),
 """
 const MultiHaloArray{T,D,S,C<:NamedTuple,L} = FieldCollection{T,D,S,C,L}
 
-"""
-    ArrayOfHaloArray(FieldType, T, field_shape, dims, halo[, topology]; boundary_condition, kwargs...)
-    ArrayOfHaloArray(FieldType, T, dims, halo[, topology]; boundary_conditions, kwargs...)
-    ArrayOfHaloArray(array_of_fields)
-
-A collection of halo-array fields stored in an `AbstractArray` and addressed by
-**integer / Cartesian index** rather than by name — the counterpart to
-[`MultiHaloArray`](@ref) (both are aliases of one underlying type). All fields
-share the same geometry and backend.
-
-Natural when the number of fields is decided at runtime, or when they form a
-grid/tensor layout: a conserved state vector `q = (ρ, ρu, E)` as a `(3,)` array,
-a velocity as `(2,)`, or a stress tensor as `(2, 2)`. `field_shape` is the shape
-of the field container, with one `boundary_condition` for every field or a
-`boundary_conditions` array of that shape; given the array alone, its size is
-the field shape. `FieldType` is [`LocalHaloArray`](@ref), [`ThreadedHaloArray`](@ref)
-(with `dims=`) or [`HaloArray`](@ref) (MPI, with a `topology`); the remaining
-keywords (`dims`, `thread_backend`, `storage`, …) go to the field constructor.
-
-Index fields with `arr[i]` / `arr[i, j]`; [`synchronize_halo!`](@ref) and
-broadcast act on every field at once.
-
-# Examples
-```julia
-vel = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (16, 16), 1;
-                       boundary_condition=:periodic)
-interior_view(vel[1]) .= 1.0
-synchronize_halo!(vel)
-```
-"""
-const ArrayOfHaloArray{T,D,S,C<:AbstractArray,L} = FieldCollection{T,D,S,C,L}
-
 # ---- field-compatibility checks ------------------------------------------
 # Every field must match the first in spatial dimensionality, interior size,
-# halo width and backend. With `same_field_shape` (an ArrayOfHaloArray, whose
-# fields form a grid) nested fields must also share their field shape, so the
-# whole is one rectangular array; a MultiHaloArray may mix field shapes, and
-# then lists its leaves along one field axis (LeafAxis).
-# `labeled_fields` is an iterable of (label, field) pairs (the label only
-# colours the error message — a field name for MultiHaloArray, an index for
-# ArrayOfHaloArray).
-function _check_fields_compatible(what::AbstractString, ref, labeled_fields; same_field_shape::Bool=true)
+# halo width and backend. Nested fields may differ in field shape; the
+# collection then lists its leaves along one field axis (LeafAxis).
+# `labeled_fields` is an iterable of (name, field) pairs (the name only
+# colours the error message).
+function _check_fields_compatible(what::AbstractString, ref, labeled_fields)
     ref_ndims   = _spatial_ndims(ref)
     ref_size    = _spatial_interior_size(ref)
     ref_halo    = halo_width(ref)
     ref_backend = halo_backend(ref)
-    ref_fshape  = field_shape(ref)
     for (label, a) in labeled_fields
         _spatial_ndims(a) == ref_ndims ||
             throw(ArgumentError("$what field `$label` has dimensionality $(_spatial_ndims(a)) != $ref_ndims"))
         _spatial_interior_size(a) == ref_size ||
             throw(DimensionMismatch("$what field `$label` has interior size $(_spatial_interior_size(a)) != $ref_size"))
-        (!same_field_shape || field_shape(a) == ref_fshape) ||
-            throw(DimensionMismatch("$what field `$label` has field shape $(field_shape(a)) != $ref_fshape " *
-                "(the fields of an ArrayOfHaloArray must share their field shape; a MultiHaloArray accepts different ones)"))
         halo_width(a) == ref_halo ||
             throw(DimensionMismatch("$what field `$label` has halo width $(halo_width(a)) != $ref_halo"))
         halo_backend(a) isa typeof(ref_backend) ||
@@ -157,55 +113,36 @@ function _check_same_tiling(what, label, a::ThreadedHaloArray, ref::ThreadedHalo
     return nothing
 end
 
-# ---- ground-truth constructors --------------------------------------------
+# ---- ground-truth constructor ---------------------------------------------
 
 function MultiHaloArray(arrs::NamedTuple)
     isempty(arrs) && throw(ArgumentError("MultiHaloArray requires at least one field"))
     fields = values(arrs)
-    _check_fields_compatible("MultiHaloArray", first(fields), pairs(arrs); same_field_shape=false)
+    _check_fields_compatible("MultiHaloArray", first(fields), pairs(arrs))
     ref_shape = field_shape(first(fields))
     L = all(f -> field_shape(f) == ref_shape, fields) ? Stacked : LeafAxis
     return _wrap_fields(arrs, L)
 end
 
-function ArrayOfHaloArray(arrays::AbstractArray)
-    isempty(arrays) && throw(ArgumentError("ArrayOfHaloArray requires at least one field"))
-    all(a -> a isa HaloArrayField, arrays) ||
-        throw(ArgumentError("All fields must be HaloArray, LocalHaloArray, or ThreadedHaloArray"))
-    _check_fields_compatible("ArrayOfHaloArray", first(arrays),
-        ((I, arrays[I]) for I in CartesianIndices(arrays)))
-    return _wrap_fields(arrays, Stacked)
-end
-
-# Shared bookkeeping after validation: stacked fields prepend the container's
-# axes; a leaf layout has one field axis over all leaves.
-function _wrap_fields(arrays, ::Type{L}) where {L}
+# Bookkeeping after validation: stacked fields put the collection's own field
+# axis in front of the fields' axes; a leaf layout has one field axis over all
+# leaves.
+function _wrap_fields(arrays::NamedTuple, ::Type{L}) where {L}
     fields = values(arrays)
     ref = first(fields)
     T = promote_type(map(eltype, fields)...)
     S = _spatial_ndims(ref)
-    D = L === Stacked ? ndims(ref) + _container_ndims(arrays) : S + 1
+    D = L === Stacked ? ndims(ref) + 1 : S + 1
     return FieldCollection{T, D, S, typeof(arrays), L}(arrays)
 end
 
-# Rebuild the same kind of collection from a new field container (used by
-# _map_fields and similar).
-@inline _rebuild_collection(arrs::NamedTuple)    = MultiHaloArray(arrs)
-@inline _rebuild_collection(arrs::AbstractArray) = ArrayOfHaloArray(arrs)
+# Rebuild a collection from a new field container (used by _map_fields, adapt).
+@inline _rebuild_collection(arrs::NamedTuple) = MultiHaloArray(arrs)
 
-# ---- container-generic methods ---------------------------------------------
-# `values` is the identity on AbstractArrays and the field tuple on NamedTuples,
-# and `keys`/`map` preserve the container kind — so one definition covers both
-# flavors for everything below. (`parent` stays per-alias: for MultiHaloArray it
-# is the NamedTuple of raw storages, for ArrayOfHaloArray the field array itself
-# — a test-asserted contract.)
+# ---- methods on the field container -----------------------------------------
 
 @inline _fields(c::FieldCollection)      = _field_tuple(getfield(c, :arrays))
 @inline _first_field(c::FieldCollection) = first(_fields(c))
-# Number of axes of the field container itself (1 for a NamedTuple).
-@inline _container_ndims(::NamedTuple) = 1
-@inline _container_ndims(arrays::AbstractArray) = ndims(arrays)
-@inline _container_ndims(c::FieldCollection) = _container_ndims(getfield(c, :arrays))
 
 # LeafAxis overrides the default stacked leaf order by concatenating fields'
 # leaves in declaration order. Layout-dependent methods dispatch directly on L.
@@ -220,32 +157,23 @@ end
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
         throw(DimensionMismatch("collection copyto! requires matching field layout"))
 
-# One tile accessor for both flavors: the result keeps the container kind.
+# The tile storage of every field, under the field names.
 @inline tile_parent(c::FieldCollection, tile_id::Integer) =
     _static_map(a -> tile_parent(a, tile_id), getfield(c, :arrays))
 
 # ---- indexing: field axes first, then spatial axes --------------------------
-# The container's own axes come first (1 for named collections); the rest of
-# the indices go to the selected field, which recurses for a nested collection
-# and reaches a cell on a leaf. Short indexing with up to the container's axes
-# returns the field. NamedTuples support integer indexing, so this covers both
-# flavors.
+# The collection's own field axis comes first; the rest of the indices go to
+# the selected field, which recurses for a nested collection and reaches a
+# cell on a leaf. One index returns the field (a NamedTuple takes an integer).
 
 Base.getindex(c::FieldCollection, I...) = _getindex(c, I...)
 Base.getindex(c::FieldCollection, I::CartesianIndex) = getindex(c, Tuple(I)...)
 Base.setindex!(c::FieldCollection, value, I...) = (_setindex!(c, value, I...); c)
 
 function _getindex(c::FieldCollection{T,D,S,C,Stacked}, I...) where {T,D,S,C}
-    cn = _container_ndims(c)
-    if length(I) <= cn
-        return getindex(getfield(c, :arrays), I...)
-    elseif length(I) == D
-        field_idx = ntuple(d -> I[d], cn)
-        rest = ntuple(d -> I[cn + d], D - cn)
-        return getindex(getfield(c, :arrays)[field_idx...], rest...)
-    else
-        throw(BoundsError(c, I))
-    end
+    length(I) <= 1 && return getindex(getfield(c, :arrays), I...)
+    length(I) == D || throw(BoundsError(c, I))
+    return getindex(getfield(c, :arrays)[I[1]], Base.tail(I)...)
 end
 function _getindex(c::FieldCollection{T,D,S,C,LeafAxis}, I...) where {T,D,S,C}
     (length(I) == 1 || length(I) == D) && 1 <= I[1] <= n_field(c) || throw(BoundsError(c, I))
@@ -255,10 +183,7 @@ end
 
 function _setindex!(c::FieldCollection{T,D,S,C,Stacked}, value, I...) where {T,D,S,C}
     length(I) == D || throw(BoundsError(c, I))
-    cn = _container_ndims(c)
-    field_idx = ntuple(d -> I[d], cn)
-    rest = ntuple(d -> I[cn + d], D - cn)
-    setindex!(getfield(c, :arrays)[field_idx...], value, rest...)
+    setindex!(getfield(c, :arrays)[I[1]], value, Base.tail(I)...)
 end
 function _setindex!(c::FieldCollection{T,D,S,C,LeafAxis}, value, I...) where {T,D,S,C}
     length(I) == D && 1 <= I[1] <= n_field(c) || throw(BoundsError(c, I))
@@ -269,37 +194,26 @@ Base.setindex!(c::FieldCollection, value, I::CartesianIndex) =
     setindex!(c, value, Tuple(I)...)
 
 # ---- similar with explicit dims ----------------------------------------------
-# The field-shape prefix may only change for array containers; named collections
-# cannot grow or shrink their field set.
+# The fields are named: `similar` cannot grow or shrink the field set.
 
-@inline _reshape_field_container(arrs::AbstractArray, new_shape, prototype, build) =
-    (out = similar(arrs, typeof(prototype), new_shape);
-     for I in CartesianIndices(out); out[I] = build(); end; out)
-@inline _reshape_field_container(::NamedTuple, new_shape, prototype, build) =
-    throw(DimensionMismatch("cannot change the field count of a named collection (MultiHaloArray) via similar"))
+@noinline _throw_field_count_change() = throw(DimensionMismatch(
+    "cannot change the field count of a named collection (MultiHaloArray) via similar"))
 
 function Base.similar(c::FieldCollection{AA,D}, ::Type{T}, dims::Dims{M}) where {AA,D,T,M}
     M == D ||
         throw(DimensionMismatch("collection similar dims must have $D dimensions"))
     return _similar(c, T, dims)
 end
-# The container's own axes come first; the rest (inner field axes of a nested
-# field, then spatial) are the dims of each field.
+# The collection's own field axis comes first; the rest (inner field axes of a
+# nested field, then spatial) are the dims of each field.
 function _similar(c::FieldCollection{AA,D,S,C,Stacked}, ::Type{T}, dims) where {AA,D,S,C,T}
-    cn = _container_ndims(c)
-    new_container_shape = ntuple(d -> Int(dims[d]), cn)
-    field_dims = ntuple(d -> Int(dims[cn + d]), D - cn)
-    new_container_shape == _container_shape(c) &&
-        return _map_fields(a -> similar(a, T, field_dims), c)
-    ref = _first_field(c)
-    arrs = _reshape_field_container(getfield(c, :arrays), new_container_shape,
-        similar(ref, T, field_dims), () -> similar(ref, T, field_dims))
-    return _rebuild_collection(arrs)
+    Int(dims[1]) == length(_fields(c)) || _throw_field_count_change()
+    field_dims = ntuple(d -> Int(dims[1 + d]), D - 1)
+    return _map_fields(a -> similar(a, T, field_dims), c)
 end
 # The leaf count is fixed by the named fields.
 function _similar(c::FieldCollection{AA,D,S,C,LeafAxis}, ::Type{T}, dims) where {AA,D,S,C,T}
-    Int(dims[1]) == n_field(c) || throw(DimensionMismatch(
-        "cannot change the field count of a named collection (MultiHaloArray) via similar"))
+    Int(dims[1]) == n_field(c) || _throw_field_count_change()
     spatial = ntuple(d -> Int(dims[1 + d]), D - 1)
     return _map_fields(a -> similar(a, T, (field_shape(a)..., spatial...)), c)
 end
@@ -311,25 +225,21 @@ Base.similar(c::FieldCollection, dims::NTuple{M,<:Integer}) where {M} =
     similar(c, eltype(c), dims)
 
 # ---- field-wise maps over the whole collection ------------------------------
-# These all keep the container kind: a NamedTuple result for MultiHaloArray, an
-# array result for ArrayOfHaloArray (`map`/`values` preserve the container).
+# These all keep the field names: the result is a NamedTuple or a collection.
 
 """
     map(f, c::FieldCollection)
 
-Apply `f` elementwise to every field, returning a collection of the same kind
-(a [`MultiHaloArray`](@ref) for named fields, an [`ArrayOfHaloArray`](@ref) for
-indexed fields).
+Apply `f` elementwise to every field, returning a [`MultiHaloArray`](@ref) with
+the same field names.
 """
 Base.map(f, c::FieldCollection) = _map_fields(field -> map(f, field), c)
 
 """
     interior_view(c::FieldCollection[, tile_id])
 
-The interior (ghost-free) view of every field, in the same container kind as the
-collection (a `NamedTuple` for [`MultiHaloArray`](@ref), an array for
-[`ArrayOfHaloArray`](@ref)). Pass `tile_id` for the per-tile interior of a
-threaded collection.
+The interior (ghost-free) view of every field, as a `NamedTuple` under the
+field names. Pass `tile_id` for the per-tile interior of a threaded collection.
 """
 interior_view(c::FieldCollection) = map(interior_view, getfield(c, :arrays))
 interior_view(c::FieldCollection, tile_id::Integer) =
@@ -338,9 +248,8 @@ interior_view(c::FieldCollection, tile_id::Integer) =
 """
     map_over_field(f, c::FieldCollection)
 
-Apply `f` to each **whole field** of `c` (not elementwise), returning the raw
-field container — a `NamedTuple` of results for [`MultiHaloArray`](@ref), an
-array of results for [`ArrayOfHaloArray`](@ref).
+Apply `f` to each **whole field** of `c` (not elementwise), returning a
+`NamedTuple` of the results under the field names.
 """
 map_over_field(f, c::FieldCollection) = map(f, getfield(c, :arrays))
 
@@ -349,10 +258,10 @@ map_over_field(f, c::FieldCollection) = map(f, getfield(c, :arrays))
 """
     parent(c::FieldCollection)
 
-The collection's field container — the conventional one-level unwrap: a
-`NamedTuple` of fields for a [`MultiHaloArray`](@ref), an array of fields for an
-[`ArrayOfHaloArray`](@ref). For the raw padded backing array of every field
-(e.g. to index with ghost offsets in a stencil), use [`field_storages`](@ref).
+The collection's field container — the conventional one-level unwrap: the
+`NamedTuple` of the fields of a [`MultiHaloArray`](@ref). For the raw padded
+backing array of every field (e.g. to index with ghost offsets in a stencil),
+use [`field_storages`](@ref).
 """
 @inline Base.parent(c::FieldCollection) = getfield(c, :arrays)
 
@@ -360,8 +269,7 @@ The collection's field container — the conventional one-level unwrap: a
     field_storages(c::FieldCollection)
 
 The raw padded backing array of every field — `parent` pushed down to the
-leaves — in the same container kind as the collection (a `NamedTuple` for
-[`MultiHaloArray`](@ref), an array for [`ArrayOfHaloArray`](@ref)). Index these
+leaves — as a `NamedTuple` under the field names. Index these
 with **storage** indices (ghost-inclusive), e.g. over [`interior_range`](@ref)
 or a [`FaceRanges`](@ref) sweep. Contrast `parent` (the field container) and
 [`interior_view`](@ref) (ghost-free views). A nested collection gives nested
@@ -376,17 +284,14 @@ containers, one level per collection, down to the leaf storages.
 
 Fill `dest` with the raw padded backing array of every field and return `dest`.
 
-[`field_storages`](@ref) builds a fresh container on every call, which allocates
-for an [`ArrayOfHaloArray`](@ref) (its field count is not part of its type, so
-the result cannot be a stack-allocated tuple). A hot loop that needs the raw
-storages can hoist a `dest` container out of the loop and refill it here instead,
-staying allocation-free. `dest` must be indexable in the collection's field
-order with `prod(field_shape(c))` entries (the leaf fields in column-major
-[`field_shape`](@ref) order for a nested collection) — `similar(field_storages(c))`
-gives a suitable one for a flat collection.
+[`field_storages`](@ref) returns the storages under the field names, nested like
+the collection. This form lists them by position instead, one entry per leaf
+field: `dest` must be indexable with `prod(field_shape(c))` entries, filled in
+field order (the leaf fields in column-major [`field_shape`](@ref) order for a
+nested collection). Refilling a `dest` kept outside a loop does not allocate.
 
 ```julia
-cache = similar(field_storages(u))
+cache = Vector{Matrix{Float64}}(undef, prod(field_shape(u)))
 field_storages!(cache, u)          # no allocation: `cache[k]` is the padded array of field k
 ```
 """

@@ -10,10 +10,9 @@
 Append the interior (ghost-free) data of `u` as the next step of the time-series
 dataset `name`: the dataset has time on its leading axis, is created on the
 first call and grows by one slab per call, and an existing dataset is validated
-(shape and element type) before it is reused. A single halo array or an
-[`ArrayOfHaloArray`](@ref) is one dataset (field axes first for the latter); a
-[`MultiHaloArray`](@ref) is a group with one such dataset per field. A snapshot
-is a single append.
+(shape and element type) before it is reused. A single halo array is one
+dataset; a [`MultiHaloArray`](@ref) is a group with one such dataset per field
+(a group per nested collection). A snapshot is a single append.
 
 With an `HDF5.File` or `HDF5.Group` the caller owns the file: open it once for
 the whole run, and open it collectively (`h5open(path, mode, communicator(u),

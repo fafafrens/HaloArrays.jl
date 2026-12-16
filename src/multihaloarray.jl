@@ -42,23 +42,21 @@ Base.propertynames(mha::MultiHaloArray) = keys(getfield(mha, :arrays))
 
 The shape of the field index of a halo collection `c`: the sizes of the index
 dimensions that select a field, leaving the spatial dimensions out. For a
-`MultiHaloArray` of `n` named fields this is `(n,)`; for an `ArrayOfHaloArray` it
-is the `size` of the backing field array (e.g. `(4, 2)` for a `4×2` grid of
-fields). For a nested collection the outer container's shape is followed by
-the fields' own field shape; a `MultiHaloArray` whose fields differ in field
-shape has the single axis `(number of leaves,)`. `prod(field_shape(c))` is the
+`MultiHaloArray` of `n` named fields this is `(n,)`. For a nested collection the
+number of outer fields is followed by the fields' own field shape (`(2, 4)` for
+two collections of four fields each); a `MultiHaloArray` whose fields differ in
+field shape has the single axis `(number of leaves,)`. `prod(field_shape(c))` is the
 number of leaf fields; a single halo array has field shape `()`.
 """
 @inline field_shape(c::AbstractHaloCollection) =
-    (_container_shape(c)..., field_shape(_first_field(c))...)
+    (length(_fields(c)), field_shape(_first_field(c))...)
 @inline field_shape(c::FieldCollection{T,D,S,C,LeafAxis}) where {T,D,S,C} =
     (_static_mapreduce(_leaf_count, +, _fields(c)),)
 @inline field_shape(::AbstractSingleHaloArray) = ()
-@inline _container_shape(mha::MultiHaloArray) = (length(getfield(mha, :arrays)),)
 # parent (the field NamedTuple) and field_storages (the storage NamedTuple) are
-# container-generic in field_collection.jl.
+# defined in field_collection.jl.
 
-# Everything else MultiHaloArray needs is container-generic and defined once on
+# Everything else MultiHaloArray needs is defined once on
 # FieldCollection (field_collection.jl) / AbstractHaloCollection
 # (abstract_haloarray.jl): the _fields/_first_field/_map_fields/_check_same_fields
 # hooks, tile_parent, integer+Cartesian getindex/

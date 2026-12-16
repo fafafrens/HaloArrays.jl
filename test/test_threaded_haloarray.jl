@@ -463,7 +463,6 @@
         other_tiling = ThreadedHaloArray(Int, (2,), 1; dims=(3,), boundary_condition=:repeating)
         @test size(other_tiling) == size(rho)
         @test_throws DimensionMismatch MultiHaloArray((; rho, other_tiling))
-        @test_throws DimensionMismatch ArrayOfHaloArray([rho, other_tiling])
     end
 
     @testset "fields shorthand and default dims for MultiHaloArray(ThreadedHaloArray, …)" begin

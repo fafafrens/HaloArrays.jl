@@ -68,9 +68,8 @@ abstract type AbstractSerialHaloArray{T,N} <: AbstractSingleHaloArray{T,N} end
 
 A bundle of same-geometry halo fields exposed as one `N`-dimensional array over
 `S` spatial dimensions (so `N - S` index dimensions select the field). The
-concrete type is `FieldCollection`, with the exported aliases `MultiHaloArray`
-(fields in a `NamedTuple`, accessed by name) and `ArrayOfHaloArray` (fields in
-an `AbstractArray`, accessed by index).
+concrete type is `FieldCollection`, with the exported alias `MultiHaloArray`
+(fields in a `NamedTuple`, accessed by name or by position).
 """
 abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 
@@ -285,28 +284,15 @@ end
 #     leaves concatenated in declaration order (method in field_collection.jl).
 @inline _leaf_field(a::AbstractSingleHaloArray, k) = a
 @inline _leaf_field(c::AbstractHaloCollection, k) = _leaf_in(_fields(c), k)
-@inline _leaf_in(fields::Tuple{Vararg{AbstractSingleHaloArray}}, k) = _nth_field(fields, k)
-@inline _leaf_in(fields::AbstractArray{<:AbstractSingleHaloArray}, k) = _nth_field(fields, k)
-@inline function _leaf_in(fields, k)
+@inline _leaf_in(fields::Tuple{Vararg{AbstractSingleHaloArray}}, k) = fields[k]
+@inline function _leaf_in(fields::Tuple, k)
     n = length(fields)
-    return _leaf_field(_nth_field(fields, (k - 1) % n + 1), (k - 1) ÷ n + 1)
+    return _leaf_field(fields[(k - 1) % n + 1], (k - 1) ÷ n + 1)
 end
 _concat_leaf(::Tuple{}, k) = throw(BoundsError((), k))
 @inline function _concat_leaf(fields::Tuple, k)
     n = _leaf_count(first(fields))
     return k <= n ? _leaf_field(first(fields), k) : _concat_leaf(Base.tail(fields), k - n)
-end
-
-# Field `k` of a field container in column-major order. Ordinary arrays and
-# tuples index directly; the general path also handles containers whose axes
-# do not start at 1.
-@inline _nth_field(fields::Tuple, k::Int) = fields[k]
-@inline _nth_field(fields::Array, k::Int) = fields[k]
-@inline function _nth_field(fields::AbstractArray, k::Int)
-    ordinal = CartesianIndices(size(fields))[k]
-    index = CartesianIndex(ntuple(d -> ordinal[d] + first(axes(fields, d)) - 1,
-        Val(ndims(fields))))
-    return fields[index]
 end
 function global_to_storage_index end
 function is_root end
@@ -363,15 +349,6 @@ end
 # the fields itself.
 @inline _foreach_tile(f::F, c::AbstractHaloCollection) where {F} = _foreach_tile(f, _first_field(c))
 @inline _mapreduce_tile(f::F, op, c::AbstractHaloCollection) where {F} = _mapreduce_tile(f, op, _first_field(c))
-
-@inline halo_width(arr::AbstractArray{<:AbstractSingleHaloArray}) = halo_width(first(arr))
-@inline tile_count(arr::AbstractArray{<:AbstractSingleHaloArray}) = tile_count(first(arr))
-@inline tile_size(arr::AbstractArray{<:AbstractSingleHaloArray}) = tile_size(first(arr))
-@inline tile_coordinates(arr::AbstractArray{<:AbstractSingleHaloArray}, tile_id::Integer) =
-    tile_coordinates(first(arr), tile_id)
-@inline neighbor_tile_id(arr::AbstractArray{<:AbstractSingleHaloArray}, tile_id::Integer,
-        dim::Integer, side::Integer) =
-    neighbor_tile_id(first(arr), tile_id, dim, side)
 
 is_active(::AbstractCartesianTopology) = true   # default: subtypes may override
 
@@ -509,7 +486,7 @@ Base.similar(halo::AbstractSingleHaloArray, dims::NTuple{M,<:Integer}) where {M}
     vec(halo::AbstractHaloArray) -> halo
 
 Return the halo array itself — a single halo array of any dimensionality, a
-field collection (`MultiHaloArray`, `ArrayOfHaloArray`, …) or a `MaybeHaloArray`.
+field collection (`MultiHaloArray`) or a `MaybeHaloArray`.
 Base already returns `halo` for a 1-D array; a collection is never 1-D to Base,
 since its `size` is `(fields..., spatial...)`.
 
@@ -575,19 +552,18 @@ end
 # ---- AbstractHaloCollection helpers (Group 3) -------------------------
 # _first_field: the reference field used for geometry queries
 # _fields:      all fields as an iterable (for operations like is_active)
-# Concrete methods are defined in ArrayOfHaloArray.jl and multihaloarray.jl
-# (those types don't exist at this point in the load order).
+# Concrete methods are defined in field_collection.jl
+# (the type does not exist at this point in the load order).
 function _first_field end
 function _fields end
 
 # ---- spatial geometry of the fields -----------------------------------
-# Uniform across single halo arrays, collections, and raw AbstractArrays of
-# fields: `_geometry_field` picks the reference field, and the `_spatial_*`
-# accessors forward to it. Collections read their spatial dimension straight
+# Uniform across single halo arrays and collections: `_geometry_field` picks
+# the reference field, and the `_spatial_*` accessors forward to it.
+# Collections read their spatial dimension straight
 # from the type parameter (AbstractHaloCollection{T,N,S}).
 @inline _geometry_field(a::AbstractSingleHaloArray) = a
 @inline _geometry_field(c::AbstractHaloCollection) = _geometry_field(_first_field(c))   # down to a leaf
-@inline _geometry_field(arr::AbstractArray{<:AbstractSingleHaloArray}) = first(arr)
 
 @inline _spatial_ndims(x) = ndims(_geometry_field(x))
 @inline _spatial_ndims(::AbstractHaloCollection{T,N,S}) where {T,N,S} = S
@@ -600,7 +576,7 @@ function _fields end
 
 # ---- collection shape / axes -------------------------------------------
 # Every size/axes query on a collection is the field-axes prefix (field_shape:
-# (n_field,) for named collections, the container Shape for indexed ones)
+# (n_field,) for a flat collection, more axes for nested ones)
 # followed by the shared spatial geometry of the fields. interior_size falls back
 # to the generic interior_size = interior_size alias above.
 @inline n_field(c::AbstractHaloCollection) = prod(field_shape(c))
@@ -662,13 +638,11 @@ end
 # a two-argument `foreach` closure), every `synchronize_halo!` went through a dynamic
 # `foreach(f!::Function, fields)` that boxed the collection and its field tuple (384 bytes
 # for ten fields). A field tuple gets one static call per field, written out by a
-# generated method (for any number of fields); field arrays (`ArrayOfHaloArray`) keep
-# the plain loop.
+# generated method (for any number of fields).
 function foreach_field!(f!::F, mha::AbstractHaloCollection) where {F}
     _foreach_unrolled(f!, _fields(mha))
     return nothing
 end
-@inline _foreach_unrolled(f!::F, fields) where {F} = foreach(f!, fields)
 @inline _foreach_unrolled(f!::F, fields::Tuple) where {F} = (_static_map(f!, fields); nothing)
 
 # ---- field containers of any length ---------------------------------------
@@ -679,12 +653,11 @@ end
 # fields `tile_parent` of a collection returned an abstract type, so every loop
 # on it was dynamic). The three generated helpers below write one call per
 # field, with the position as a literal, for a tuple of any length; all other
-# code that visits the fields is ordinary code built on them. A field array
-# (`ArrayOfHaloArray`) is homogeneous and keeps Base's functions.
+# code that visits the fields is ordinary code built on them.
 
 # The values of a field container as a tuple (`values(::NamedTuple)` splats,
-# which allocates above 32 fields); a tuple or an array is returned as it is.
-@inline _field_tuple(fields) = fields
+# which allocates above 32 fields); a tuple is returned as it is.
+@inline _field_tuple(fields::Tuple) = fields
 @generated function _field_tuple(nt::NamedTuple)
     N = fieldcount(nt)
     return :(Base.@_inline_meta; Base.Cartesian.@ntuple $N i -> getfield(nt, i))
@@ -699,13 +672,10 @@ end
     end
 end
 @inline _static_map(f::F, nt::NamedTuple{names}) where {F,names} = NamedTuple{names}(_static_map(f, _field_tuple(nt)))
-@inline _static_map(f::F, fields::AbstractArray) where {F} = map(f, fields)
-# anything else (two field arrays, or two containers that do not match): the
-# broadcast rejects a length mismatch
+# two field tuples that do not match: the broadcast rejects a length mismatch
 @inline _static_map(f::F, a, b) where {F} = f.(a, b)
 
 # `op(op(f(t[1]), f(t[2])), ...)`, left to right.
-@inline _static_mapreduce(f::F, op::OP, fields) where {F,OP} = mapreduce(f, op, fields)
 @generated function _static_mapreduce(f::F, op::OP, t::Tuple{Vararg{Any,N}}) where {F,OP,N}
     N == 0 && return :(throw(ArgumentError("reducing over an empty field tuple")))
     return quote

@@ -1,6 +1,6 @@
 using Base.Broadcast: Broadcasted, broadcastable, BroadcastStyle, AbstractArrayStyle, DefaultArrayStyle
 
-# Broadcasting over a FieldCollection (MultiHaloArray / ArrayOfHaloArray): the
+# Broadcasting over a FieldCollection (MultiHaloArray): the
 # style and its shared precedence rules live in interior_broadcast.jl; each
 # field is broadcast on its own, with collection operands replaced by their
 # i-th field and single-block arrays by their interior views.
@@ -16,7 +16,6 @@ Broadcast.BroadcastStyle(::ThreadedHaloArrayStyle{M}, ::MultiHaloArrayStyle{Ndim
 
 Broadcast.broadcastable(x::FieldCollection) = x
 
-_field_leaf(x::FieldCollection, i) = _fields(x)[i]
 _field_leaf(x::FieldCollection, ::Val{i}) where {i} = _fields(x)[i]   # static index: a field tuple of mixed types
 _field_leaf(x::_SingleBlock, i) = interior_view(x)
 _field_leaf(x, i) = x
@@ -37,16 +36,10 @@ _check_field_count(x, n) = nothing
 # field with its position as a type (`Val(1)`, `Val(2)`, ...), so every field
 # and its operands are picked statically: fields of different types (boundary
 # conditions are type parameters) stay inferred, and the walk is allocation-free
-# for any number of fields. A field array is homogeneous and keeps the plain loop.
+# for any number of fields.
 @inline _field_positions(::Tuple{Vararg{Any,N}}) where {N} = ntuple(Val, Val(N))
 @inline function _each_field_broadcast(g::G, out::Tuple, bc_flat::Broadcasted) where {G}
     _static_map((field, position) -> (g(field, _field_broadcast(bc_flat, position)); nothing), out, _field_positions(out))
-    return nothing
-end
-@inline function _each_field_broadcast(g::G, out::AbstractArray, bc_flat::Broadcasted) where {G}
-    for i in eachindex(out)
-        g(out[i], _field_broadcast(bc_flat, i))
-    end
     return nothing
 end
 
@@ -84,7 +77,6 @@ _check_field_counts(dest, bc) = nothing
 # Only fields that are collections have operands of their own to count.
 _check_nested_counts(out, bc_flat) = _each_field_broadcast(_check_field_counts, out, bc_flat)
 _check_nested_counts(::Tuple{Vararg{AbstractSingleHaloArray}}, bc_flat) = nothing
-_check_nested_counts(::AbstractArray{<:AbstractSingleHaloArray}, bc_flat) = nothing
 
 @inline _tile_fields!(op!::F, dest::FieldCollection, bc_flat::Broadcasted, t) where {F} =
     _each_field_broadcast((field, bc) -> _tile_fields!(op!, field, bc, t), _fields(dest), bc_flat)

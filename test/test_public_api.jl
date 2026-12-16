@@ -40,6 +40,7 @@ end
 @testset "public API exports" begin
     ha = HaloArray(Float64, (5,), 2; boundary_condition=:repeating)
 
+    @test !isdefined(HaloArrays, Symbol("ArrayOf", "HaloArray"))   # the array-backed collection is gone
     @test ha isa HaloArray
     @test ha isa AbstractDistributedHaloArray
     @test ha isa AbstractSingleHaloArray

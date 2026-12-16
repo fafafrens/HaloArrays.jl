@@ -13,7 +13,6 @@ include("haloarray.jl")
 include("local_haloarray.jl")
 include("threaded_haloarray.jl")
 include("field_collection.jl")
-include("ArrayOfHaloArray.jl")
 include("field_access.jl")
 include("multihaloarray.jl")
 include("face_ranges.jl")
@@ -57,7 +56,6 @@ export HaloArray,
     ThreadedHaloArray,
     FieldCollection,
     MultiHaloArray,
-    ArrayOfHaloArray,
     MaybeHaloArray,
     AbstractCartesianTopology,
     CartesianTopology,

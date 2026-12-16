@@ -141,26 +141,25 @@ end
     end
 end
 
+# Behind a function barrier: at top level the measurement itself can box.
+_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))
+
 @testset "Mirror: parity as a value, one array type for both parities" begin
     @test Reflecting() === Mirror(1)
     @test Antireflecting() === Mirror(-1)
     @test HaloArrays.to_bc(:reflecting) === Mirror(1)
     @test HaloArrays.to_bc(Reflecting) === Mirror(1)
     @test_throws ArgumentError Mirror(2)
-    # even and odd fields side by side: concretely typed container, odd ghost flips sign
-    bcs = [((Mirror(isodd(a) ? -1 : 1), :repeating),) for a in 1:4]
-    u = ArrayOfHaloArray(LocalHaloArray, Float64, (4,), (6,), 1; boundary_conditions = bcs)
-    @test isconcretetype(eltype(parent(u)))
+    # even and odd fields side by side: the odd ghost flips sign
+    bcs = NamedTuple{(:f1, :f2, :f3, :f4)}(ntuple(a -> ((Mirror(isodd(a) ? -1 : 1), :repeating),), 4))
+    u = MultiHaloArray(LocalHaloArray, Float64, (6,), 1; boundary_conditions = bcs)
     for a in 1:4
-        parent(parent(u)[a])[2] = Float64(a)      # first interior cell
+        parent(u[a])[2] = Float64(a)              # first interior cell
     end
     synchronize_halo!(u)
-    @test [parent(parent(u)[a])[1] for a in 1:4] == [-1.0, 2.0, -3.0, 4.0]
-    @test @allocated(synchronize_halo!(u)) == 0
+    @test [parent(u[a])[1] for a in 1:4] == [-1.0, 2.0, -3.0, 4.0]
+    @test _sync_allocations(u) == 0
 end
-
-# Behind a function barrier: at top level the measurement itself can box.
-_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))
 
 @testset "synchronize_halo! on a MultiHaloArray of many fields allocates nothing" begin
     # Ten named 2-D fields with mixed axis parities and no condition along the
