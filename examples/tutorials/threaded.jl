@@ -10,11 +10,12 @@
 #   3. Synchronisation — halo exchange between tiles
 #   4. Threaded finite-volume Burgers equation (1-D)
 #   5. MultiHaloArray of threaded fields
-#   6. ArrayOfHaloArray with ThreadedHaloArray fields
+#   6. Static cells on tiles
 # ============================================================
 
 using HaloArrays
 using Printf
+using StaticArrays
 
 println("Julia threads available: ", Threads.nthreads())
 
@@ -102,9 +103,9 @@ for t in 1:tile_count(u)
 end
 
 # tile_parent and tile_count also work on collections:
-vel = ArrayOfHaloArray(ThreadedHaloArray, Float64, (2,), tile_size, 1;
-    dims=tile_dims, boundary_condition=:periodic)
-println("tile_count on ArrayOfHaloArray: ", tile_count(vel))
+vel = MultiHaloArray(ThreadedHaloArray, Float64, tile_size, 1;
+    fields=(:u, :v), dims=tile_dims, boundary_condition=:periodic)
+println("tile_count on a MultiHaloArray: ", tile_count(vel))
 
 # ============================================================
 # 3. SYNCHRONISATION — HALO EXCHANGE BETWEEN TILES
@@ -268,30 +269,25 @@ println("max(rho)          : ", maximum(state.rho))
 println("max(vel)          : ", maximum(state.vel))
 
 # ============================================================
-# 6. ArrayOfHaloArray WITH ThreadedHaloArray FIELDS
+# 6. STATIC CELLS ON TILES
 # ============================================================
 #
-# For a runtime-sized or matrix-indexed set of fields use
-# ArrayOfHaloArray.  tile_count, tile_size, tile_coordinates,
-# and neighbor_tile_id all delegate to the first field, so you
-# no longer need to write arr[1].
+# Components that are used together live in the cell: the element
+# type is a static vector.  Tiles, halo exchange, ranges and loops
+# are the same as for a scalar field.
 
 println()
 println("=" ^ 60)
-println("Section 6 — ArrayOfHaloArray + ThreadedHaloArray")
+println("Section 6 — Static cells on tiles")
 println("=" ^ 60)
 
-# A 2-component velocity vector field
-vel2 = ArrayOfHaloArray(ThreadedHaloArray, Float64, (2,), tile_size, 1;
+# A 2-component velocity vector per cell
+vel2 = ThreadedHaloArray(SVector{2,Float64}, tile_size, 1;
     dims=tile_dims, boundary_condition=:periodic)
-
-for tile_id in 1:tile_count(vel2)
-    interior_view(vel2[1], tile_id) .= 1.0
-    interior_view(vel2[2], tile_id) .= 0.0
-end
+fill!(vel2, SVector(1.0, 0.0))
 synchronize_halo!(vel2)
 
-# tile_count, CellRanges, FaceRanges all accept the container directly
+# tile_count, CellRanges, FaceRanges as for any array
 println("tile_count  : ", tile_count(vel2))
 println("interior cells : ", size(interior_cells(CellRanges(vel2))))
 println("face ranges : ", interior_faces(FaceRanges(vel2), 1))
