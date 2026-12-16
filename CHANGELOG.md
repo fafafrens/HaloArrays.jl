@@ -69,6 +69,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `HaloArrays.face_side`, `HaloArrays.versors(u)` (`versors(Val(N))` stays),
   `halo_width(u, Dim(d))` (use `halo_width(u, d)`) and
   `HaloArrays.inactive_cartesian_topology(n::Int)`.
+  Edge cases that changed with the merges: `interior_to_global_index` on a
+  `LocalHaloArray` checks its index like the other array types (an index
+  outside the block throws `BoundsError`); `storage_size(u, i)` with `i`
+  beyond the dimensions throws on every array type; `edge_view`, `ghost_view`
+  and `interior_to_global_index` on a `ThreadedHaloArray` without a tile throw
+  an `ArgumentError` instead of a `MethodError`.
 
 ### Fixed
 - `map(f, u)` and `map!(f, dest, u...)` on a `ThreadedHaloArray` threw a
