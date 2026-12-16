@@ -10,11 +10,12 @@
 #   4. Worked example: 1-D heat equation
 #   5. Multiple fields                (MultiHaloArray, sitevector / siteview)
 #   6. Threaded arrays                (ThreadedHaloArray)
-#   7. Indexed field collections      (ArrayOfHaloArray)
+#   7. Several components per cell    (static cells)
 # ============================================================
 
 using HaloArrays
 using Printf
+using StaticArrays
 
 # Section banner helper (keeps the examples below uncluttered).
 section(title) = (println(); println("="^60); println(title); println("="^60))
@@ -288,33 +289,31 @@ end
 run_heat_1d_threaded()
 
 # ============================================================
-# 7. INDEXED FIELD COLLECTIONS — ArrayOfHaloArray
+# 7. SEVERAL COMPONENTS PER CELL — STATIC CELLS
 # ============================================================
-# Like MultiHaloArray, but fields are accessed by integer / Cartesian
-# index instead of name — handy when the count is decided at runtime or the
-# fields form a matrix (e.g. a 2×2 tensor).  synchronize_halo! and broadcast
-# act on every component; CellRanges/FaceRanges accept the container directly.
+# When the components of a cell are always used together (a velocity vector,
+# a tensor, the nodes of an element), store them in the cell itself: the
+# element type of the halo array is a static vector or matrix.  One halo
+# refresh moves whole cells, a kernel reads a cell with one load, and
+# broadcast and reductions act on the cells.  Use a MultiHaloArray (section 5)
+# instead when the fields are separate, have their own boundary conditions,
+# or the state goes to an ODE or GMRES solver, which need a scalar element type.
 
-section("7 — ArrayOfHaloArray")
+section("7 — Static cells")
 
-# A 2-D velocity field as a (2,) array of LocalHaloArrays:
-vel = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (16, 16), 1;
-    boundary_condition=:periodic)
-interior_view(vel[1]) .= 1.0          # u-component
-interior_view(vel[2]) .= 0.0          # v-component
-synchronize_halo!(vel)                # refreshes every field at once
+# A 2-D velocity field: one SVector{2} per cell.
+vel = LocalHaloArray(SVector{2,Float64}, (16, 16), 1; boundary_condition=:periodic)
+fill!(vel, SVector(1.0, 0.0))         # (u, v) in every cell
+synchronize_halo!(vel)
 
-println("  field shape / interior size : ", field_shape(vel), " / ", interior_size(vel[1]))
-println("  interior cells              : ", size(interior_cells(CellRanges(vel))))
+println("  cell type / interior size   : ", eltype(vel), " / ", interior_size(vel))
+println("  one cell, its u-component   : ", vel[3, 4], " / ", vel[3, 4][1])
 
-# A 2×2 stress-tensor field; broadcast hits all four components:
-sigma = ArrayOfHaloArray(LocalHaloArray, Float64, (2, 2), (8, 8), 1;
-    boundary_condition=:repeating)
-for i in 1:2, j in 1:2
-    fill!(interior_view(sigma[i, j]), Float64(i == j))
-end
+# A 2×2 stress tensor per cell; broadcast scales every cell:
+sigma = LocalHaloArray(SMatrix{2,2,Float64,4}, (8, 8), 1; boundary_condition=:repeating)
+fill!(sigma, SMatrix{2,2}(1.0, 0.0, 0.0, 1.0))
 sigma .*= 2.0
-println("  sigma diag / off-diag    : ", sigma[1, 1][1, 1], " / ", sigma[1, 2][1, 1])  # 2.0 / 0.0
+println("  sigma diag / off-diag    : ", sigma[1, 1][1, 1], " / ", sigma[1, 1][1, 2])  # 2.0 / 0.0
 
 println()
 println("Tutorial complete.")
