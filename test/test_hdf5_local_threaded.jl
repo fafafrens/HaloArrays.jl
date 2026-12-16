@@ -172,4 +172,16 @@ _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
             ArrayOfHaloArray([MultiHaloArray((; a=q1, b=q2)), MultiHaloArray((; a=q1, b=q2))]))
         rm(path; force=true)
     end
+
+    @testset "a halo width per dimension writes the interior" begin
+        path = _h5("widths"); rm(path; force=true)
+        u = LocalHaloArray(Float64, (6, 5), (2, 0); boundary_condition=:periodic)
+        fill_from_global_indices!(I -> Float64(I[1] + 10I[2]), u)
+        append_haloarray!(path, "u", u)
+        u .= 2 .* u
+        append_haloarray!(path, "u", u)
+        A = _read(path, "u")
+        @test size(A) == (2, 6, 5) && A[2, :, :] == interior_view(u) && 2 .* A[1, :, :] == interior_view(u)
+        rm(path; force=true)
+    end
 end

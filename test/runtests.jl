@@ -33,6 +33,7 @@ include_test(name) = include(joinpath(@__DIR__, name))
         end
         include_test("test_public_api.jl")
         include_test("test_constructors.jl")
+        include_test("test_halo_widths.jl")
         include_test("test_haloarray_helpers.jl")
         include_test("test_boundary.jl")
         include_test("test_function_bc.jl")

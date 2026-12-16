@@ -7,6 +7,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- A `LocalHaloArray` takes a halo width per dimension, including width 0:
+  `LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0))`. A dimension of width 0 has
+  no ghost cells: the halo refresh fills nothing along it and its boundary
+  condition is not used. Cell loops, broadcast, reductions (also along `dims`),
+  gather, HDF5 output, collections, block loops, kernel windows and GPU storage
+  work with any widths. A boundary rule receives distances up to the width of
+  its own dimension. `ThreadedHaloArray` and `HaloArray` still require equal
+  widths.
 - `foreach_block(f, arrays...)`: run a kernel once per block, passing one
   `HaloBlock` per array. A block is the storage of one tile (or of the whole
   Local or MPI array) together with its ranges, so a kernel no longer fetches
@@ -24,15 +32,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   11.1 ms for the three-argument accessors.
 
 ### Changed
+- `FaceRanges(u)` no longer throws on an array without ghost cells. A face
+  loop needs halo width 1 or more along its own dimension only:
+  `interior_faces(ranges, dim)` throws for a dimension of width 0 and works
+  for the others.
 - **Breaking:** `halo_width(u)` returns a tuple with one width per dimension,
   `(2, 2)` where it returned `2`; `halo_width(u, d)` is the width of dimension
   `d`. Code that did arithmetic with the width either broadcasts
   (`Tuple(I) .- halo_width(u)`) or names the dimension
   (`i - halo_width(u, 1)`). The constructors take the halo as one number, as
   before, or as a tuple with one width per dimension:
-  `LocalHaloArray(Float64, (64, 64), (1, 1))`. The widths must still be equal;
-  this change is how they are stored and reported, the first step
-  towards a different width per dimension.
+  `LocalHaloArray(Float64, (64, 64), (1, 1))`.
 - **Breaking:** `sitevector` and `siteview` take one level of fields. A state
   whose fields are themselves collections (`u = MultiHaloArray((; c, w))` with
   `c`, `w` collections) is refused with an `ArgumentError`; take the

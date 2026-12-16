@@ -13,7 +13,9 @@ and `eachindex` address the interior cells only; the ghost padding is hidden.
 - `T`: element type (defaults to `Float64` if omitted).
 - `owned_dims::NTuple{N,Int}`: size of the interior region.
 - `halo`: ghost-cell width on each side: one number for every dimension, or a
-  tuple with one width per dimension (the widths must be equal for now).
+  tuple with one width per dimension, `(2, 1, 0)`. A dimension of width 0 has
+  no ghost cells: nothing is filled along it and its boundary condition is
+  not used.
 - `boundary_condition`: how ghosts are filled by [`synchronize_halo!`](@ref) /
   [`boundary_condition!`](@ref). A symbol (`:periodic`, `:repeating`,
   `:reflecting`, `:antireflecting`), a boundary-condition instance, or a
@@ -41,7 +43,7 @@ end
 @inline halo_backend(::Type{<:LocalHaloArray}) = LocalHaloBackend()
 
 function LocalHaloArray(data::AbstractArray{T,N}, halo::_HaloSpec, boundary_condition) where {T,N}
-    widths = _require_equal_widths(_halo_widths(halo, Val(N)))
+    widths = _require_nonnegative_widths(_halo_widths(halo, Val(N)))
     bc = normalize_boundary_condition(boundary_condition, N)
     _check_periodic_extent(size(data), widths, bc)
     return LocalHaloArray{T,N,typeof(data),widths,typeof(bc)}(data, bc)

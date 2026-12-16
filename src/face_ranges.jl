@@ -22,17 +22,29 @@ ghost writes at the two boundary faces fall on allocated halo cells).
 """
 function interior_face_range(halo, dim::Int)
     _check_face_dim(halo, dim)
-    # The two boundary faces scatter into ghost cells; with halo width 0 there
-    # are none — the range would start at storage index 0 and the @inbounds
-    # flux loop would corrupt memory. The face sweep is undefined without ghosts.
-    all(>=(1), halo_width(halo)) || throw(ArgumentError(
-        "FaceRanges/interior_face_range require halo width >= 1: the boundary " *
-        "faces scatter into the ghost cells, which a halo-0 array does not have."))
-    ranges = _spatial_interior_range(halo)
-    return ntuple(_spatial_ndims(halo)) do d
-        d == dim ? ((first(ranges[d]) - 1):last(ranges[d])) : (first(ranges[d]):last(ranges[d]))
-    end
+    _require_face_ghosts(halo_width(halo), dim)
+    return _face_range(_spatial_interior_range(halo), dim)
 end
+
+# The two boundary faces along `dim` scatter into ghost cells; with halo width
+# 0 along `dim` there are none — the range would start at storage index 0 and
+# the @inbounds flux loop would corrupt memory. A face sweep along a dimension
+# without ghosts is refused. (The transverse dimensions are interior only, so
+# their widths do not matter.)
+@inline _require_face_ghosts(halo::Tuple, dim::Int) =
+    (halo[dim] >= 1 || _throw_no_face_ghosts(dim); nothing)
+@noinline _throw_no_face_ghosts(dim) = throw(ArgumentError(
+    "a face loop along dimension $dim requires halo width >= 1 in that dimension: " *
+    "the boundary faces scatter into the ghost cells, which it does not have."))
+
+# Every face along `dim` of the owned ranges, by its lower cell.
+@inline _face_range(owned::NTuple{N,AbstractUnitRange}, dim::Int) where {N} =
+    ntuple(d -> d == dim ? ((first(owned[d]) - 1):last(owned[d])) : (first(owned[d]):last(owned[d])), Val(N))
+
+# The faces of every dimension, as stored by FaceRanges. A dimension without
+# ghosts has no face loop (`interior_faces` refuses it); its entry is empty.
+@inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int}) where {N} =
+    ntuple(dim -> CartesianIndices(halo[dim] >= 1 ? _face_range(owned, dim) : map(_ -> 1:0, owned)), Val(N))
 
 interior_face_range(halo, ::Dim{D}) where {D} = interior_face_range(halo, D)
 
@@ -41,8 +53,10 @@ interior_face_range(halo, ::Dim{D}) where {D} = interior_face_range(halo, D)
 
 Precompute the face index ranges and offsets for conservative flux-divergence
 loops. The stored indices identify the lower-index cell of each face; add
-`unit_vector(ranges, dim)` to reach the upper-index cell. Requires halo
-width ≥ 1 (throws otherwise): the two boundary faces scatter into ghost cells.
+`unit_vector(ranges, dim)` to reach the upper-index cell. The faces along a
+dimension need halo width ≥ 1 in that dimension (the two boundary faces scatter
+into ghost cells): `interior_faces(ranges, dim)` throws for a dimension of
+width 0.
 
 For `MultiHaloArray` and `ArrayOfHaloArray`, the ranges are spatial only. Apply
 them after selecting an individual field.
@@ -73,7 +87,7 @@ end
 function FaceRanges(halo)
     spatial_ndims = _spatial_ndims(halo)
     return FaceRanges(
-        ntuple(d -> CartesianIndices(interior_face_range(halo, d)), spatial_ndims),
+        _face_ranges(_spatial_interior_range(halo), halo_width(halo)),
         ntuple(d -> unit_vector(halo, d), Val(spatial_ndims)),
         halo_width(halo),
     )
@@ -89,7 +103,10 @@ faces, and the high-boundary `interior | ghost` face — one contiguous iterable
 Pair each `IL` with `IL + unit_vector(ranges, dim)`. With a `color` (`0`/`1`)
 argument, returns one race-free checkerboard color (for parallel scatter).
 """
-interior_faces(ranges::FaceRanges, dim::Int) = ranges.faces[dim]
+function interior_faces(ranges::FaceRanges, dim::Int)
+    _require_face_ghosts(ranges.halo, dim)
+    return ranges.faces[dim]
+end
 interior_faces(ranges::FaceRanges, ::Dim{D}) where {D} = interior_faces(ranges, D)
 """
     unit_vector(x[, dim])

@@ -467,12 +467,13 @@ end
         @test mapreduce(+, +, x, z) ≈ 32.0
     end
 
-    @testset "FaceRanges require halo width >= 1" begin
+    @testset "face loops require halo width >= 1 along their dimension" begin
         # The boundary faces scatter into ghost cells; with halo 0 the face range
         # would start at storage index 0 and the @inbounds flux loop corrupted
         # memory (crashed the process). Must refuse loudly instead.
         u0 = LocalHaloArray(Float64, (4,), 0; boundary_condition=:noboundary)
-        @test_throws ArgumentError FaceRanges(u0)
+        @test_throws ArgumentError interior_faces(FaceRanges(u0), 1)
+        @test_throws ArgumentError interior_faces(FaceRanges(u0), 1, 0)
         @test_throws ArgumentError HaloArrays.interior_face_range(u0, 1)
         u1 = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
         @test FaceRanges(u1) isa FaceRanges   # halo >= 1 unaffected
