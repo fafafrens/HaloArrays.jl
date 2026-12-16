@@ -1,4 +1,3 @@
-# _spatial_* geometry helpers live in abstract_haloarray.jl;
 # _loop_strided_range / _check_loop_color are shared with face_ranges.jl
 # (defined there, included first).
 

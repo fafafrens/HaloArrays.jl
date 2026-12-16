@@ -128,7 +128,6 @@ function halo_backend end
 @inline halo_backend(halo::AbstractSingleHaloArray) = halo_backend(typeof(halo))
 
 # Single halo arrays all store their backing array in a `data` field.
-# (eltype/ndims come from AbstractArray{T,N}.)
 @inline Base.parent(halo::AbstractSingleHaloArray) = halo.data
 
 # Serial backends (local + threaded) are always active and have no communicator.
@@ -205,8 +204,6 @@ this process can update directly.
 """
 @inline interior_axes(halo::AbstractHaloArray) = map(Base.OneTo, interior_size(halo))
 @inline interior_axes(halo::AbstractHaloArray, i::Int) = interior_axes(halo)[i]
-
-function storage_size end
 
 """
     interior_to_global_index(u, I) -> NTuple
@@ -294,8 +291,6 @@ _concat_leaf(::Tuple{}, k) = throw(BoundsError((), k))
     n = _leaf_count(first(fields))
     return k <= n ? _leaf_field(first(fields), k) : _concat_leaf(Base.tail(fields), k - n)
 end
-function global_to_storage_index end
-function is_root end
 
 # A non-tiled single array is a 1-tile decomposition: its sole "tile" is the
 # whole padded storage (for a distributed HaloArray, this rank's local block).
@@ -357,8 +352,6 @@ function validate_boundary_condition(topology::AbstractCartesianTopology, bounda
     N = ndims(topology)
     for d in 1:N
         left, right = boundary_condition[d]
-        (left isa AbstractBoundaryCondition && right isa AbstractBoundaryCondition) ||
-            error("boundary_condition[$d] must be a tuple of AbstractBoundaryCondition (got $(left), $(right))")
         # NoBoundaryCondition opts out of automatic BC; skip periodicity consistency check.
         (left isa NoBoundaryCondition || right isa NoBoundaryCondition) && continue
         topo_is_periodic = topology.periodic_boundary_condition[d]
@@ -374,15 +367,10 @@ function validate_boundary_condition(topology::AbstractCartesianTopology, bounda
 end
 
 # ---- AbstractSingleHaloArray defaults ---------------------------------
-# ThreadedHaloArray overrides fill!, copyto!,
-# and Base.foreach with tforeach variants.
 
 # `size` is the one primitive: `size(u, i)`, `axes`, `length` (and the
 # trailing-dimension rule `axes(u, ndims + 1) == OneTo(1)`) are Base's defaults.
 @inline Base.size(halo::AbstractSingleHaloArray) = _global_size(halo)
-
-# Scalar `*`/`/`, `norm`, `dot`, and the in-place BLAS-1 updates (the
-# vector-space / Hilbert-space interface) live in vector_space.jl.
 
 function Base.foreach(f, halo::AbstractSingleHaloArray)
     foreach(f, interior_view(halo))
@@ -470,8 +458,6 @@ end
 @inline interior_axes(halo::AbstractSingleHaloArray)         = axes(interior_view(halo))
 @inline interior_axes(halo::AbstractSingleHaloArray, i::Int) = axes(interior_view(halo), i)
 
-@inline versors(::AbstractSingleHaloArray{<:Any,N}) where {N} = versors(Val(N))
-
 @inline Base.eachindex(halo::AbstractSingleHaloArray)             = eachindex(interior_view(halo))
 @inline Base.iterate(halo::AbstractSingleHaloArray)               = iterate(interior_view(halo))
 @inline Base.iterate(halo::AbstractSingleHaloArray, state)        = iterate(interior_view(halo), state)
@@ -549,13 +535,9 @@ function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
     return dest
 end
 
-# ---- AbstractHaloCollection helpers (Group 3) -------------------------
-# _first_field: the reference field used for geometry queries
-# _fields:      all fields as an iterable (for operations like is_active)
-# Concrete methods are defined in multihaloarray.jl
-# (the type does not exist at this point in the load order).
-function _first_field end
-function _fields end
+# ---- AbstractHaloCollection helpers -----------------------------------
+# _first_field(c): the reference field used for geometry queries
+# _fields(c):      all fields as a tuple
 
 # ---- spatial geometry of the fields -----------------------------------
 # Uniform across single halo arrays and collections: `_geometry_field` picks
@@ -577,8 +559,7 @@ function _fields end
 # ---- collection shape / axes -------------------------------------------
 # Every size/axes query on a collection is the field-axes prefix (field_shape:
 # (n_field,) for a flat collection, more axes for nested ones)
-# followed by the shared spatial geometry of the fields. interior_size falls back
-# to the generic interior_size = interior_size alias above.
+# followed by the shared spatial geometry of the fields.
 @inline n_field(c::AbstractHaloCollection) = prod(field_shape(c))
 @inline interior_size(c::AbstractHaloCollection) = (field_shape(c)..., _spatial_interior_size(c)...)
 @inline _global_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_global_size(c)...)
@@ -592,10 +573,8 @@ function _fields end
 
 # ---- whole-collection data ops via the field container -------------------
 # _map_fields(g, c): apply g to every field and rebuild the same kind of
-# collection (concrete hooks live next to each type's constructor).
+# collection.
 # _check_same_fields(dest, src): layout compatibility for copyto!.
-function _map_fields end
-function _check_same_fields end
 
 Base.copy(c::AbstractHaloCollection)    = _map_fields(copy, c)
 Base.similar(c::AbstractHaloCollection) = _map_fields(similar, c)
@@ -607,8 +586,7 @@ function Base.zero(c::AbstractHaloCollection)
     return z
 end
 
-# Any pair of collections (a Float32 copy of a Float64 state included): with
-# identical types required, a mixed pair fell to Base's cell-by-cell fallback.
+# Any pair of collections (a Float32 copy of a Float64 state included).
 function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)
     _check_same_fields(dest, src)
     for (d, s) in zip(_fields(dest), _fields(src))
@@ -656,8 +634,7 @@ end
 # code that visits the fields is ordinary code built on them.
 
 # The values of a field container as a tuple (`values(::NamedTuple)` splats,
-# which allocates above 32 fields); a tuple is returned as it is.
-@inline _field_tuple(fields::Tuple) = fields
+# which allocates above 32 fields).
 @generated function _field_tuple(nt::NamedTuple)
     N = fieldcount(nt)
     return :(Base.@_inline_meta; Base.Cartesian.@ntuple $N i -> getfield(nt, i))

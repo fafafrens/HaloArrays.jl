@@ -37,8 +37,6 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 @inline _comm(halo::AbstractHaloCollection) = _comm(_first_field(halo))
 @inline _comm(halo::MaybeHaloArray) = _comm(getdata(halo))
 
-_field_name(name) = string(name)
-
 # The block a rank writes and where it lands in the global spatial axes.
 @inline _block(halo::HaloArray) = interior_view(halo)
 @inline _block(halo::AbstractSerialHaloArray) = gather_haloarray(halo)
@@ -102,7 +100,7 @@ end
 function _append!(parent::_Parent, name::String, halo::MultiHaloArray)
     group = _group(parent, name)
     for (field_name, field) in pairs(halo.arrays)
-        _append!(group, _field_name(field_name), field)
+        _append!(group, string(field_name), field)
     end
     return group
 end

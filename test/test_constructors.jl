@@ -32,7 +32,7 @@ end
     u = LocalHaloArray(Float64, (4, 6), 2; boundary_condition=:periodic)
     w = LocalHaloArray(Float64, (4, 6), (2, 2); boundary_condition=:periodic)
     @test halo_width(u) === (2, 2) && typeof(u) === typeof(w)
-    @test halo_width(u, 1) === 2 && halo_width(u, HaloArrays.Dim(2)) === 2
+    @test halo_width(u, 1) === 2 && halo_width(u, 2) === 2
     @test halo_width(typeof(u)) === (2, 2)
     @test (@inferred halo_width(u)) === (2, 2)
     @test halo_width(LocalHaloArray((Int32(3), Int32(2)), (Int8(1), Int8(1)))) === (1, 1)

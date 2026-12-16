@@ -108,8 +108,8 @@ end
 
         # every face touching the interior along dim, as one contiguous span:
         # (first_interior-1):last_interior in dim, full in every transverse dim.
-        @test HaloArrays.interior_face_range(ha, 1) == (1:5, 2:6)
-        @test HaloArrays.interior_face_range(ha, 2) == (2:5, 1:6)
+        @test interior_faces(FaceRanges(ha), 1).indices == (1:5, 2:6)
+        @test interior_faces(FaceRanges(ha), 2).indices == (2:5, 1:6)
         @test unit_vector(ha, 1) == CartesianIndex(1, 0)
 
         dim2_ranges = FaceRanges(ha)
@@ -468,7 +468,6 @@ end
         u0 = LocalHaloArray(Float64, (4,), 0; boundary_condition=:noboundary)
         @test_throws ArgumentError interior_faces(FaceRanges(u0), 1)
         @test_throws ArgumentError interior_faces(FaceRanges(u0), 1, 0)
-        @test_throws ArgumentError HaloArrays.interior_face_range(u0, 1)
         u1 = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
         @test FaceRanges(u1) isa FaceRanges   # halo >= 1 unaffected
     end

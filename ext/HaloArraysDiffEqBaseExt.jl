@@ -7,14 +7,8 @@ function DiffEqBase.recursive_length(halo::AbstractSingleHaloArray)
     return prod(size(halo))
 end
 
-# One method covers both collection flavors (the per-field sum used previously
-# for MultiHaloArray equals prod(size) since all fields share one geometry).
 function DiffEqBase.recursive_length(halo::MultiHaloArray)
     return prod(size(halo))
-end
-
-function DiffEqBase.recursive_length(halo::MaybeHaloArray)
-    return DiffEqBase.recursive_length(getdata(halo))
 end
 
 function DiffEqBase.NAN_CHECK(halo::AbstractSingleHaloArray)
@@ -23,10 +17,6 @@ end
 
 function DiffEqBase.NAN_CHECK(halo::MultiHaloArray)
     return any(DiffEqBase.NAN_CHECK, halo)
-end
-
-function DiffEqBase.NAN_CHECK(halo::MaybeHaloArray)
-    return is_active(halo) && DiffEqBase.NAN_CHECK(getdata(halo))
 end
 
 function DiffEqBase.ODE_DEFAULT_UNSTABLE_CHECK(dt, halo::AbstractHaloArray, p, t)

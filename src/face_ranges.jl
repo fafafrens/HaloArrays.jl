@@ -1,28 +1,8 @@
-# Spatial dimensionality / interior range come from the shared _spatial_*
-# helpers in abstract_haloarray.jl (single arrays and collections).
-
 @inline function _check_face_dim(halo, dim::Int)
     spatial_ndims = _spatial_ndims(halo)
     1 <= dim <= spatial_ndims ||
         throw(ArgumentError("dim must be a spatial dimension in 1:$spatial_ndims, got $dim"))
     return nothing
-end
-
-"""
-    interior_face_range(halo, dim)
-
-Return every face touching the interior in dimension `dim`, identified by its
-lower-index cell: the low-boundary `ghost | interior` face, all internal
-`interior | interior` faces, and the high-boundary `interior | ghost` face. This
-is one contiguous span — `(first_interior - 1):last_interior` along `dim`, full in
-every transverse dimension. Pair each `IL` with `IR = IL + unit_vector(halo, dim)`;
-a conservative flux loop scatters each face's flux onto both cells (the harmless
-ghost writes at the two boundary faces fall on allocated halo cells).
-"""
-function interior_face_range(halo, dim::Int)
-    _check_face_dim(halo, dim)
-    _require_face_ghosts(halo_width(halo), dim)
-    return _face_range(_spatial_interior_range(halo), dim)
 end
 
 # The two boundary faces along `dim` scatter into ghost cells; with halo width
@@ -44,8 +24,6 @@ end
 # ghosts has no face loop (`interior_faces` refuses it); its entry is empty.
 @inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int}) where {N} =
     ntuple(dim -> CartesianIndices(halo[dim] >= 1 ? _face_range(owned, dim) : map(_ -> 1:0, owned)), Val(N))
-
-interior_face_range(halo, ::Dim{D}) where {D} = interior_face_range(halo, D)
 
 """
     FaceRanges(halo)

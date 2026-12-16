@@ -61,6 +61,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   heat bath stores its replicas along a third dimension of halo width 0; the
   acoustics state is a `MultiHaloArray` with fields `p` and `u`; the tutorials
   show static cells for vector and tensor fields.
+- Internal: unused code is removed and duplicated methods are merged, with no
+  change to the exported API. Unexported helpers that are gone:
+  `HaloArrays.interior_face_range` (use `interior_faces(FaceRanges(u), dim)`),
+  `HaloArrays.unwrap`, `HaloArrays.active`, `HaloArrays.inactive` (use
+  `parent(m)` and `MaybeHaloArray(a, active)`), `HaloArrays.map_over_field`,
+  `HaloArrays.face_side`, `HaloArrays.versors(u)` (`versors(Val(N))` stays),
+  `halo_width(u, Dim(d))` (use `halo_width(u, d)`) and
+  `HaloArrays.inactive_cartesian_topology(n::Int)`.
 
 ### Fixed
 - Examples: `tutorials/threaded.jl` computed a global index from a storage

@@ -71,15 +71,9 @@ end
 LocalHaloArray(owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec; kwargs...) where {N} =
     LocalHaloArray(Float64, owned_dims, halo; kwargs...)
 
-# size, axes, length, eltype, ndims, parent, interior_axes, eachindex, iterate
-# inherited from AbstractSingleHaloArray / AbstractArray.
-
 is_root(::LocalHaloArray; root::Integer=0) = (root == 0)
-# is_active, communicator inherited from AbstractSerialHaloArray
 
 @inline halo_width(::Type{<:LocalHaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
-
-# storage_size / interior_size / interior_range come from AbstractSingleHaloArray.
 
 # ---- the single-block kinds: one storage block per process ------------
 # LocalHaloArray and HaloArray differ in their topology (none / MPI) and in
@@ -101,7 +95,6 @@ tile id: `interior_view(u, tile_id)`. See also [`interior_range`](@ref).
 
 @inline edge_view(a::_SingleBlock, s::Side, d::Dim)  = edge_view(parent(a), s, d, halo_width(a))
 @inline ghost_view(a::_SingleBlock, s::Side, d::Dim) = ghost_view(parent(a), s, d, halo_width(a))
-# versors, Base.similar dispatchers, Base.map!/map inherited from AbstractSingleHaloArray
 
 function Base.similar(halo::LocalHaloArray{T,N,A,Halo,BCondition}, ::Type{AA},
         dims::Dims{M}) where {T,N,A,Halo,BCondition,AA,M}
@@ -110,13 +103,6 @@ function Base.similar(halo::LocalHaloArray{T,N,A,Halo,BCondition}, ::Type{AA},
     data = similar(parent(halo), AA, fullsize)
     return LocalHaloArray(data, halo_width(halo), halo.boundary_condition)
 end
-
-# Non-Int dims are normalized to Dims by Base's generic similar fallbacks.
-
-# Base.copy, Base.zero, Base.fill!, Base.copyto!,
-# Base.foreach, arithmetic, norm,
-# interior_axes, eachindex, iterate, versors, Base.similar dispatchers,
-# Base.map!/map — all inherited from AbstractSingleHaloArray
 
 interior_to_global_index(::LocalHaloArray, owned_idx::NTuple{N,<:Integer}) where {N} = owned_idx
 global_to_storage_index(halo::LocalHaloArray, global_idx::NTuple{N,<:Integer}) where {N} =

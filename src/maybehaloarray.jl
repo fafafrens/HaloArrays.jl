@@ -14,11 +14,8 @@ struct MaybeHaloArray{T,N,A<:AbstractHaloArray{T,N}} <: AbstractHaloArray{T,N}
     active::Bool
 end
 
-
 MaybeHaloArray(a::A) where {T,N,A<:AbstractHaloArray{T,N}} =
     MaybeHaloArray{T,N,A}(a, is_active(a))
-
-
 
 # An inactive value holds no data, so it reports an empty shape — keeping the
 # `AbstractArray` invariant `length == prod(size)` (active: global shape; a
@@ -93,16 +90,6 @@ is_root(m::MaybeHaloArray; root::Integer=0) =
 halo_backend(m::MaybeHaloArray) = halo_backend(getdata(m))
 getdata(m::MaybeHaloArray) = m.data
 getdata(x::AbstractHaloArray) = x   # identity on bare arrays: unwrap uniformly
-active(x::AbstractHaloArray)   = MaybeHaloArray(x, true)
-inactive(x::AbstractHaloArray) = MaybeHaloArray(x, false)
-
-function unwrap(m::MaybeHaloArray)
-    if m.active
-        return m.data
-    else
-        throw(ErrorException("MaybeHaloArray: attempt to unwrap inactive value"))
-    end
-end
 
 function Base.similar(m::MaybeHaloArray, ::Type{T}) where {T}
     inner_sim = similar(m.data, T)

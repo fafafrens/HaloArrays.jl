@@ -4,8 +4,6 @@
 @inline tag_send(::Val{D}, ::Val{S}) where {D,S} = 2 * (D - 1) + S
 @inline tag_recv(::Val{D}, ::Val{S}) where {D,S} = tag_send(Val{D}(), Val{3 - S}())
 
-# The HaloArray (MPI) exchange lives in mpi_support.jl.
-
 # ---- LocalHaloArray (no-ops, BC only) ---------------------------------
 
 """

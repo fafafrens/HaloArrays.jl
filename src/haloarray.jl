@@ -239,12 +239,6 @@ halo_width(u, 1)    # 2
 ```
 """
 @inline halo_width(::Type{<:HaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
-@inline halo_width(u, ::Dim{D}) where {D} = halo_width(u)[D]
-
-# eltype/ndims come from AbstractArray{T,N}; parent from AbstractSingleHaloArray.
-# storage_size / interior_size / interior_range come from AbstractSingleHaloArray;
-# interior_view, edge_view/ghost_view, scalar indexing and show from the
-# single-block union in local_haloarray.jl.
 
 # ---- global / topology accessors (pure field access, no MPI calls) ----
 
@@ -428,8 +422,6 @@ function make_send_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where 
     ntuple(D -> ntuple(S -> similar(edge_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
 end
 
-# validate_boundary_condition is inherited from AbstractCartesianTopology (abstract_haloarray.jl)
-
 # ---- local-interior-dims helper (used by Base.similar in mpi_support.jl) ------
 
 function _global_to_owned_dims(halo::HaloArray{T,N}, dims::NTuple{M,<:Integer}) where {T,N,M}
@@ -440,20 +432,4 @@ function _global_to_owned_dims(halo::HaloArray{T,N}, dims::NTuple{M,<:Integer}) 
     ntuple(d -> Int(dims[d]) ÷ topo_dims[d], Val(N))
 end
 
-# ---- mutation ---------------------------------------------------------
 
-# Base.copy, Base.zero, Base.fill!, Base.copyto! inherited from AbstractSingleHaloArray
-
-# Base.foreach, arithmetic,
-# LinearAlgebra.norm inherited from AbstractSingleHaloArray
-
-# Base.map!/map inherited from AbstractSingleHaloArray
-
-
-# ---- fill helpers -----------------------------------------------------
-
-# fill_from_global_indices! is generic over the one-tile decomposition
-# (abstract_haloarray.jl); interior_to_global_index below supplies the rank offset.
-
-
-# show: the single-block method in local_haloarray.jl (with the topology line).

@@ -230,14 +230,6 @@ interior_view(c::MultiHaloArray) = map(interior_view, getfield(c, :arrays))
 interior_view(c::MultiHaloArray, tile_id::Integer) =
     map(a -> interior_view(a, tile_id), getfield(c, :arrays))
 
-"""
-    map_over_field(f, c::MultiHaloArray)
-
-Apply `f` to each **whole field** of `c` (not elementwise), returning a
-`NamedTuple` of the results under the field names.
-"""
-map_over_field(f, c::MultiHaloArray) = map(f, getfield(c, :arrays))
-
 # ---- the two unwrap levels --------------------------------------------------
 
 """
@@ -297,10 +289,6 @@ Base.getindex(mha::MultiHaloArray, name::Symbol) = mha.arrays[name]
     name === :arrays ? getfield(mha, :arrays) : getfield(mha, :arrays)[name]
 Base.propertynames(mha::MultiHaloArray) = keys(getfield(mha, :arrays))
 
-# eltype/ndims come from AbstractArray{T,D} through the type parameters.
-
-# size/axes/eachindex/length, n_field, interior/global/storage size, and
-# interior_axes come from AbstractHaloCollection (field_shape prefix + _spatial_*).
 """
     field_shape(c) -> Dims
 

@@ -43,4 +43,3 @@ end
 
 Base.similar(bc::Broadcasted{<:MaybeHaloArrayStyle}, ::Type{T}) where {T} =
     similar(_find_operand(MaybeHaloArray, bc), T)
-Base.similar(bc::Broadcasted{<:MaybeHaloArrayStyle}) = similar(_find_operand(MaybeHaloArray, bc))

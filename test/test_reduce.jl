@@ -145,7 +145,7 @@ end
 
     if topology.cart_coords[1] == 0
         @test is_active(maybe_reduced)
-        reduced = HaloArrays.unwrap(maybe_reduced)
+        reduced = parent(maybe_reduced)
         reduced_global_size = (topology.dims[2] * local_dims[2],)
         reduced_owned_size = (local_dims[2],)
         @test size(reduced) == reduced_global_size
@@ -177,7 +177,7 @@ end
     maybe_fields = sum(MultiHaloArray((; u, v)); dims=2)
     if topology.cart_coords[1] == 0
         @test is_active(maybe_fields)
-        fields = HaloArrays.unwrap(maybe_fields)
+        fields = parent(maybe_fields)
         @test fields isa MultiHaloArray
         reduced_global_size = (topology.dims[2] * local_dims[2],)
         reduced_owned_size = (local_dims[2],)

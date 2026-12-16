@@ -95,7 +95,7 @@ function _local_mapreduce(reducer::R, f::F, op::OP, arrays::Tuple; kws...) where
     # truncates to the shortest — a mismatched pair would return a partial
     # result instead of Base's DimensionMismatch. Guard once, up front. The
     # INTERIOR check: this path never touches the padding, so equal interiors
-    # with different halo widths are fine (they were in 0.4.x).
+    # with different halo widths are fine.
     _check_interiors(first(arrays), Base.tail(arrays), "multi-array reduction")
     return _mapreduce_tile(t -> _reduce_views(reducer, f, op,
         map(h -> interior_view(h, t), arrays); kws...), op, first(arrays))
@@ -301,9 +301,6 @@ Base.minimum(halo::AbstractHaloArray) = mapreduce(identity, min, halo)
 # `sum(f, ...)` and max/min keep the generic mapreduce path above.
 Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, communicator(u))
 
-# dot, norm, and the in-place BLAS-1 ops (rmul!/lmul!/axpy!/axpby!) — all built
-# on the mapreduce/broadcast above — live in vector_space.jl.
-
 # ---- dims= reductions, backend-preserving ---------------------------------
 #
 # Every backend returns its own kind of reduced array with the reduced
@@ -315,8 +312,8 @@ Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, commu
 # are plain arrays, always active; `is_active`/`interior_view`/`free!` behave
 # uniformly on all of them, so backend-generic code needs no branches. `f`
 # must preserve the element type (the distributed backend requires it; serial
-# backends match). The op unwrapping lives in mpi_support.jl; the HaloArray
-# (MPI) oneshot method lives there too, built on DimReductionPlan.
+# backends match). The one-shot forms are a transient DimReductionPlan
+# (`_mapreduce_dims` below); the MPI plan is in mpi_support.jl.
 
 # Geometry of the reduced array: kept dims' sizes and boundary conditions.
 # Const-foldable tuple filter (recursive, no Vector/generator): with a literal
