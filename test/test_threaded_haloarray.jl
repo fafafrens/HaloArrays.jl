@@ -509,4 +509,55 @@
         # Indivisible tile layout is rejected.
         @test_throws ArgumentError ThreadedHaloArray(lu; dims=(3, 2))
     end
+
+    @testset "map and map! run per tile" begin
+        g(I) = Float64(I[1] + 100 * I[2])
+        u = ThreadedHaloArray(Float64, (2, 3), (2, 1); dims=(2, 2), boundary_condition=:periodic)
+        fill_from_global_indices!(g, u)
+
+        # these threw a MethodError: map! asked for an interior view of the whole array
+        v = map(x -> 2x, u)
+        @test typeof(v) === typeof(u) && v !== u
+        @test all(v[i, j] == 2g((i, j)) for i in 1:4, j in 1:6)
+        w = similar(u)
+        @test map!(+, w, u, v) === w
+        @test all(w[i, j] == 3g((i, j)) for i in 1:4, j in 1:6)
+        @test map!(x -> x - 1, w, w) === w                     # in place
+        @test all(w[i, j] == 3g((i, j)) - 1 for i in 1:4, j in 1:6)
+
+        # the same as on a single block
+        lu = LocalHaloArray(u)
+        @test gather_haloarray(map(sqrt, u)) == gather_haloarray(map(sqrt, lu))
+        @test gather_haloarray(map(+, u, v)) == gather_haloarray(map(+, lu, LocalHaloArray(v)))
+
+        # halo widths may differ, the tiling may not
+        narrow = ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 2), boundary_condition=:periodic)
+        @test map!(identity, narrow, u) === narrow
+        @test gather_haloarray(narrow) == gather_haloarray(u)
+        other = ThreadedHaloArray(Float64, (4, 3), 1; dims=(1, 2), boundary_condition=:periodic)
+        @test_throws DimensionMismatch map!(identity, other, u)
+
+        # a collection of threaded fields: one tile sweep, the fields inside
+        s = MultiHaloArray(ThreadedHaloArray, Float64, (2, 3), 1; dims=(2, 2),
+            fields=(:a, :b), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> (g(I), -g(I)), s)
+        t = map(x -> x + 1, s)
+        @test t isa MultiHaloArray && propertynames(t) == (:a, :b)
+        @test all(t.a[i, j] == g((i, j)) + 1 && t.b[i, j] == 1 - g((i, j)) for i in 1:4, j in 1:6)
+        r = similar(s)
+        @test map!(*, r, s, t) === r
+        @test all(r.b[i, j] == -g((i, j)) * (1 - g((i, j))) for i in 1:4, j in 1:6)
+        nested = MultiHaloArray((; p=s, q=t))
+        @test sum(map(x -> 2x, nested)) == 2sum(nested)
+        renamed = MultiHaloArray(ThreadedHaloArray, Float64, (2, 3), 1; dims=(2, 2),
+            fields=(:a, :c), boundary_condition=:periodic)
+        @test_throws DimensionMismatch map!(+, r, s, renamed)
+        # a local collection takes the same path, without allocating
+        ls = MultiHaloArray(LocalHaloArray, Float64, (4, 6), 1; fields=(:a, :b), boundary_condition=:periodic)
+        fill!(ls, 2.0)
+        lr = similar(ls)
+        map_twice!(dest, src) = (map!(x -> x^2, dest, src); @allocated map!(x -> x^2, dest, src))
+        @test map_twice!(lr, ls) == 0
+        @test all(==(4.0), interior_view(lr.a)) && all(==(4.0), interior_view(lr.b))
+    end
 end

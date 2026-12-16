@@ -1,7 +1,7 @@
 using Test
 using MPI
 using HaloArrays
-using LinearAlgebra: norm, dot, rotate!, reflect!
+using LinearAlgebra: norm, dot, axpy!, rotate!, reflect!
 
 if !MPI.Initialized()
     MPI.Init()

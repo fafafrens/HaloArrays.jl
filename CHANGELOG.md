@@ -71,6 +71,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `HaloArrays.inactive_cartesian_topology(n::Int)`.
 
 ### Fixed
+- `map(f, u)` and `map!(f, dest, u...)` on a `ThreadedHaloArray` threw a
+  `MethodError`. `map!` is now one sweep over the tiles on the array's thread
+  backend, with the fields of a `MultiHaloArray` inside each tile; on
+  single-block arrays the result is unchanged.
 - Examples: `tutorials/threaded.jl` computed a global index from a storage
   index (off by the halo width); the SU(2) Metal example seeds its random
   counter from the global cell index, like the φ⁴ one; the face-scatter kernel

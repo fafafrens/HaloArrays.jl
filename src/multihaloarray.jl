@@ -212,7 +212,7 @@ end
 Apply `f` elementwise to every field, returning a [`MultiHaloArray`](@ref) with
 the same field names.
 """
-Base.map(f, c::MultiHaloArray) = _map_fields(field -> map(f, field), c)
+Base.map(f, c::MultiHaloArray) = map!(f, similar(c), c)
 
 """
     interior_view(c::MultiHaloArray[, tile_id])

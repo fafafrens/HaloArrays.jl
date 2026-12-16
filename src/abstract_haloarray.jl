@@ -436,7 +436,7 @@ end
 
 @inline function _check_same_interior(x, y, what::String)
     (size(x) == size(y) && tile_count(x) == tile_count(y) &&
-     map(length, interior_range(x)) == map(length, interior_range(y))) ||
+     map(length, _spatial_interior_range(x)) == map(length, _spatial_interior_range(y))) ||
         throw(DimensionMismatch(
             "$what requires matching interior geometry (global size and tile layout)"))
     return nothing
@@ -511,13 +511,25 @@ Base.reverse(::AbstractSingleHaloArray; dims=:) =
 Base.reverse!(::AbstractSingleHaloArray; dims=:) =
     throw(ArgumentError("reverse! " * _NO_AXES_REORDER_MSG))
 
-function Base.map!(f, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
-    # Base's map! zips the views and silently stops at the shortest — guard
-    # like the other multi-array kernels (interior check: halo widths may differ).
+# `map!` is one tile sweep (`_foreach_tile`), so it runs on a ThreadedHaloArray
+# and visits the fields of a collection inside each tile. Base's map! zips the
+# views and silently stops at the shortest: guard like the other multi-array
+# kernels (interior check: halo widths may differ).
+Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {F,Nsrc} =
+    _map!(f, dest, src)
+function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloCollection,Nsrc}) where {F,Nsrc}
+    foreach(s -> _check_same_fields(dest, s), src)
+    return _map!(f, dest, src)
+end
+function _map!(f::F, dest, src::Tuple) where {F}
     _check_interiors(dest, src, "map!")
-    @views map!(f, interior_view(dest), map(interior_view, src)...)
+    _foreach_tile(t -> _map_tile!(f, dest, src, t), dest)
     return dest
 end
+@inline _map_tile!(f::F, dest::AbstractSingleHaloArray, src::Tuple, t) where {F} =
+    (map!(f, interior_view(dest, t), map(s -> interior_view(s, t), src)...); nothing)
+@inline _map_tile!(f::F, dest::AbstractHaloCollection, src::Tuple, t) where {F} =
+    (_static_map((d, s...) -> _map_tile!(f, d, s, t), _fields(dest), map(_fields, src)...); nothing)
 
 function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
     dest = similar(src[1])
