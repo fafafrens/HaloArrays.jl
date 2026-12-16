@@ -26,10 +26,11 @@
 # contrast relativistic_hydro_Tmu_1d.jl, where a finite chemical potential adds
 # a conserved charge and the recovery becomes a 2-D root-find in (T, μ).
 #
-# Self-contained: depends only on HaloArrays, Printf, StaticArrays.
+# Self-contained: depends only on HaloArrays, MPI, Printf, StaticArrays.
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -88,13 +89,11 @@ end
 # ─── RHS and SSP-RK2 ──────────────────────────────────────────────────────────
 
 function rel_rhs!(du, u, eos, dx)
-    fill!(du, 0.0)
+    fill!(du, zero(eltype(du)))
     synchronize_halo!(u)              # :repeating fills the outflow ghosts
-    fr = FaceRanges(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
-        e, scale = unit_vector(fr, 1), inv(dx)
-        @inbounds for IL in interior_faces(fr, 1)
+    foreach_block(du, u) do d, s
+        e, scale = unit_vector(s, 1), inv(dx)
+        @inbounds for IL in interior_faces(s, 1)
             IR = IL + e
             F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
             siteview(d, IL) .-= F
@@ -114,20 +113,27 @@ end
 
 # ─── Diagnostics ──────────────────────────────────────────────────────────────
 
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
 function cfl_dt(u, eos, dx, cfl)
-    d = field_storages(u)
-    amax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        amax = max(amax, max_wave_speed(eos, sitevector(d, I)))
+    amax = mapreduce_block(max, u) do s
+        a = zero(eltype(u))
+        @inbounds for I in interior_cells(s)
+            a = max(a, max_wave_speed(eos, sitevector(s, I)))
+        end
+        a
     end
-    return cfl * dx / max(amax, 1.0e-14)
+    return cfl * dx / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
 end
 
-function diagnostics(u, eos, dx)
-    d = field_storages(u)
-    energy = 0.0; vmax = 0.0; tmax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
+# (energy, max |v|, max T) of one block.
+function block_diagnostics(s, eos, dx)
+    energy = vmax = tmax = zero(dx)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         T, v = prim_from_cons(eos, U)
         energy += U[2] * dx            # ∫ E dx = ∫ T^00 dx
         vmax    = max(vmax, abs(v))
@@ -136,7 +142,18 @@ function diagnostics(u, eos, dx)
     return energy, vmax, tmax
 end
 
+sum_max_max(a, b) = (a[1] + b[1], max(a[2], b[2]), max(a[3], b[3]))
+
+function diagnostics(u, eos, dx)
+    energy, vmax, tmax = mapreduce_block(s -> block_diagnostics(s, eos, dx), sum_max_max, u)
+    comm = communicator(u)
+    return across_ranks(energy, +, comm), across_ranks(vmax, max, comm), across_ranks(tmax, max, comm)
+end
+
 # ─── Driver: conformal relativistic Sod tube ──────────────────────────────────
+
+# Sod-like states given as pressure; T = (p/a)^{1/4}, v = 0.
+sod_state(eos, x) = cons_from_prim(eos, temperature(eos, x < 0.5 ? 1.0 : 0.1), 0.0)
 
 function run_mu0_sod(; a=1.0, nx=400, cfl=0.4, t_end=0.4)
     eos = ConformalGas(a)
@@ -147,17 +164,7 @@ function run_mu0_sod(; a=1.0, nx=400, cfl=0.4, t_end=0.4)
     u1 = similar(u)
     du = similar(u)
 
-    # Sod-like states given as pressure; T = (p/a)^{1/4}, v = 0.
-    function set_state!(i, p)
-        T = temperature(eos, p)
-        U = cons_from_prim(eos, T, 0.0)
-        interior_view(u.M)[i] = U[1]
-        interior_view(u.E)[i] = U[2]
-    end
-    for i in 1:nx
-        x = (i - 0.5) * dx
-        set_state!(i, x < 0.5 ? 1.0 : 0.1)
-    end
+    fill_from_global_indices!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
     synchronize_halo!(u)
 
     e0, _, _ = diagnostics(u, eos, dx)

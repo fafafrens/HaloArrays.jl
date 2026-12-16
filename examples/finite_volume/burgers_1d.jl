@@ -8,81 +8,39 @@ function rusanov_flux(ul, ur)
     return 0.5 * (burgers_flux(ul) + burgers_flux(ur)) - 0.5 * wavespeed * (ur - ul)
 end
 
-function _accumulate_burgers_flux!(du_data, u_data, ranges::FaceRanges, dx)
+# Conservative update du_i/dt = −(F_{i+½} − F_{i−½}) / dx: each face subtracts its
+# Rusanov flux from the cell below it and adds it to the cell above. The loop
+# is written for one block and runs on every block of the array.
+function burgers_rhs!(du, u, dx)
+    fill!(du, zero(eltype(du)))
+    synchronize_halo!(u)
+
     invdx = inv(dx)
-    offset = unit_vector(ranges, 1)
-
-    @inbounds for IL in interior_faces(ranges, 1)
-        IR = IL + offset
-        flux = rusanov_flux(u_data[IL], u_data[IR]) * invdx
-        du_data[IL] -= flux
-        du_data[IR] += flux
-    end
-
-    return du_data
-end
-
-function burgers_rhs!(du::LocalHaloArray, u::LocalHaloArray, dx)
-    fill!(du, 0)
-    synchronize_halo!(u)
-    _accumulate_burgers_flux!(parent(du), parent(u), FaceRanges(u), dx)
-    return du
-end
-
-function burgers_rhs!(du::ThreadedHaloArray, u::ThreadedHaloArray, dx)
-    fill!(du, 0)
-    synchronize_halo!(u)
-    ranges = FaceRanges(u)
-
-    for tile_id in 1:tile_count(u)
-        _accumulate_burgers_flux!(tile_parent(du, tile_id), tile_parent(u, tile_id), ranges, dx)
-    end
-
-    return du
-end
-
-function _euler_update!(u_next, u, du, dt)
-    data_next = parent(u_next)
-    data = parent(u)
-    ddata = parent(du)
-
-    @inbounds for I in CartesianIndices(interior_range(u))
-        data_next[I] = data[I] + dt * ddata[I]
-    end
-
-    return u_next
-end
-
-function _euler_update!(u_next::ThreadedHaloArray, u::ThreadedHaloArray, du::ThreadedHaloArray, dt)
-    range = interior_range(u)
-
-    for tile_id in 1:tile_count(u)
-        data_next = tile_parent(u_next, tile_id)
-        data = tile_parent(u, tile_id)
-        ddata = tile_parent(du, tile_id)
-
-        @inbounds for I in CartesianIndices(range)
-            data_next[I] = data[I] + dt * ddata[I]
+    foreach_block(du, u) do d, s
+        e = unit_vector(s, 1)
+        @inbounds for IL in interior_faces(s, 1)
+            IR = IL + e
+            flux = rusanov_flux(s[IL], s[IR]) * invdx
+            d[IL] -= flux
+            d[IR] += flux
         end
     end
 
+    return du
+end
+
+# Forward Euler.
+function finite_volume_step!(u_next, u, du, dt, dx)
+    burgers_rhs!(du, u, dx)
+    @. u_next = u + dt * du
     return u_next
 end
 
-function finite_volume_step!(u_next, u, du, dt, dx)
-    burgers_rhs!(du, u, dx)
-    _euler_update!(u_next, u, du, dt)
-    return u_next
-end
+burgers_initial_profile(x) = 0.5 + exp(-100 * (x - 0.35)^2)
 
 function fill_burgers_initial_condition!(u)
     nx = size(u)[1]
-
-    for I in CartesianIndices(axes(u))
-        x = (I[1] - 0.5) / nx
-        u[Tuple(I)...] = 0.5 + exp(-100 * (x - 0.35)^2)
-    end
-
+    fill_from_global_indices!(I -> burgers_initial_profile((I[1] - 0.5) / nx), u)
     synchronize_halo!(u)
     return u
 end

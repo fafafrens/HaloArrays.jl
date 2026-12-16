@@ -26,10 +26,11 @@
 # transverse velocity vanishes.
 #
 # Test: a centred over-pressure disk drives a circular blast wave. Self-contained
-# (HaloArrays, Printf, StaticArrays).
+# (HaloArrays, MPI, Printf, StaticArrays).
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -106,14 +107,12 @@ end
 # update everywhere, including the edges.
 
 function rel_rhs!(du, u, eos, dx, dy)
-    fill!(du, 0.0)
+    fill!(du, zero(eltype(du)))
     synchronize_halo!(u)                  # :repeating fills the outflow ghosts
-    fr = FaceRanges(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+    foreach_block(du, u) do d, s
         for (dim, scale) in ((1, inv(dx)), (2, inv(dy)))
-            e = unit_vector(fr, dim)
-            @inbounds for IL in interior_faces(fr, dim)
+            e = unit_vector(s, dim)
+            @inbounds for IL in interior_faces(s, dim)
                 IR = IL + e
                 F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR), dim)
                 siteview(d, IL) .-= F
@@ -134,27 +133,42 @@ end
 
 # ─── Diagnostics ──────────────────────────────────────────────────────────────
 
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
 function cfl_dt(u, eos, dx, dy, cfl)
-    d = field_storages(u)
-    amax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
-        amax = max(amax, max_wave_speed(eos, U, 1) / dx + max_wave_speed(eos, U, 2) / dy)
+    amax = mapreduce_block(max, u) do s
+        a = zero(eltype(u))
+        @inbounds for I in interior_cells(s)
+            U = sitevector(s, I)
+            a = max(a, max_wave_speed(eos, U, 1) / dx + max_wave_speed(eos, U, 2) / dy)
+        end
+        a
     end
-    return cfl / max(amax, 1.0e-14)
+    return cfl / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
 end
 
-function diagnostics(u, eos, dx, dy)
-    d = field_storages(u)
-    energy = 0.0; vmax = 0.0; tmax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
+# (energy, max |v|, max T) of one block.
+function block_diagnostics(s, eos, dx, dy)
+    energy = vmax = tmax = zero(dx)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         T, vx, vy = prim_from_cons(eos, U)
         energy += U[3] * dx * dy           # ∫ T^00 dV
         vmax    = max(vmax, sqrt(vx^2 + vy^2))
         tmax    = max(tmax, T)
     end
     return energy, vmax, tmax
+end
+
+sum_max_max(a, b) = (a[1] + b[1], max(a[2], b[2]), max(a[3], b[3]))
+
+function diagnostics(u, eos, dx, dy)
+    energy, vmax, tmax = mapreduce_block(s -> block_diagnostics(s, eos, dx, dy), sum_max_max, u)
+    comm = communicator(u)
+    return across_ranks(energy, +, comm), across_ranks(vmax, max, comm), across_ranks(tmax, max, comm)
 end
 
 # probe temperature at global cell (i, j)
@@ -167,6 +181,12 @@ end
 
 # ─── Driver: 2-D conformal relativistic blast wave ────────────────────────────
 
+# centred over-pressure disk, fluid initially at rest
+function blast_state(eos, x, y, radius, p_in, p_out)
+    p = hypot(x - 0.5, y - 0.5) < radius ? p_in : p_out
+    return cons_from_prim(eos, temperature(eos, p), 0.0, 0.0)
+end
+
 function run_mu0_blast_2d(; a=1.0, n=160, cfl=0.3, t_end=0.20,
         p_in=1.0, p_out=0.05, radius=0.15)
     eos = ConformalGas(a)
@@ -177,14 +197,8 @@ function run_mu0_blast_2d(; a=1.0, n=160, cfl=0.3, t_end=0.20,
     u1 = similar(u)
     du = similar(u)
 
-    # centred over-pressure disk, fluid initially at rest
-    for j in 1:n, i in 1:n
-        x = (i - 0.5) * dx;  y = (j - 0.5) * dy
-        p = hypot(x - 0.5, y - 0.5) < radius ? p_in : p_out
-        U = cons_from_prim(eos, temperature(eos, p), 0.0, 0.0)
-        interior_view(u.Mx)[i, j] = U[1]
-        interior_view(u.My)[i, j] = U[2]
-        interior_view(u.E)[i, j]  = U[3]
+    fill_from_global_indices!(u) do I
+        blast_state(eos, (I[1] - 0.5) * dx, (I[2] - 0.5) * dy, radius, p_in, p_out)
     end
     synchronize_halo!(u)
 

@@ -25,20 +25,19 @@ const NR   = MPI.Comm_size(COMM)
 
 const D = 1.0
 const R = 8.0
-const E1 = CartesianIndex(1)
 const GNX = 96                       # global cells; the rank count must divide it
 const DX2INV = inv((1.0 / GNX)^2)
 
 ic(x) = 0.1 + 0.8 * exp(-50 * (x - 0.5)^2)
 
-# Identical to the serial example's RHS — `tile_count` is 1 for a distributed
-# HaloArray (this rank's local block), so the same per-tile loop applies.
+# Identical to the serial example's RHS: a distributed HaloArray is one block
+# per rank, and the kernel is written for one block.
 function rhs!(du, u, p, t)
     synchronize_halo!(u)             # the MPI halo exchange (also on Duals)
-    for tile in 1:tile_count(u)
-        s = tile_parent(u, tile); d = tile_parent(du, tile)
-        @inbounds for I in CartesianIndices(interior_range(u))
-            d[I] = D * (s[I - E1] - 2s[I] + s[I + E1]) * DX2INV + R * s[I] * (1 - s[I])
+    foreach_block(du, u) do d, s
+        e = unit_vector(s, 1)
+        @inbounds for I in interior_cells(s)
+            d[I] = D * (s[I - e] - 2s[I] + s[I + e]) * DX2INV + R * s[I] * (1 - s[I])
         end
     end
     return nothing

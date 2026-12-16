@@ -31,15 +31,13 @@ function density_snapshot(u)
 end
 
 function pressure_snapshot(u; gamma=1.4)
-    nx, ny = size(u[:rho])
-    h = halo_width(u[:rho])
-    data = field_storages(u)
-    pressure = Matrix{Float64}(undef, nx, ny)
+    pressure = Matrix{Float64}(undef, size(u[:rho]))
 
-    @inbounds for I in CartesianIndices(interior_range(u[:rho]))
-        i, j = Tuple(I)
-        _, _, _, p, _ = primitive(sitevector(data, I), gamma)
-        pressure[i - h[1], j - h[2]] = p
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            _, _, _, p, _ = primitive(sitevector(s, I), gamma)
+            pressure[global_index(s, I)] = p
+        end
     end
 
     return pressure

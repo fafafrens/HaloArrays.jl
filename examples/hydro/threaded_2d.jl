@@ -1,5 +1,9 @@
 include(joinpath(@__DIR__, "common.jl"))
 
+# Default decomposition: one tile per thread, as square as the grid allows.
+# Any tile grid that divides the domain works: the thread backend spreads the
+# tiles over the available threads in contiguous chunks, so more tiles than
+# threads (or fewer) is fine.
 function default_tile_dims_2d(nx, ny, nthreads=Base.Threads.nthreads())
     nthreads > 0 || throw(ArgumentError("number of threads must be positive"))
     candidates = NTuple{2,Int}[]
@@ -30,17 +34,8 @@ function default_tile_dims_2d(nx, ny, nthreads=Base.Threads.nthreads())
     return best
 end
 
-function check_thread_tile_count(tile_dims)
-    ntile = prod(tile_dims)
-    nthread = Base.Threads.nthreads()
-    ntile == nthread ||
-        throw(ArgumentError("threaded hydro requires prod(tile_dims) == Threads.nthreads(); got prod(tile_dims)=$ntile and Threads.nthreads()=$nthread"))
-    return nothing
-end
-
 function threaded_ideal_hydro_state(nx, ny; tile_dims=nothing, halo=1, boundary_condition=:periodic)
     tile_dims = isnothing(tile_dims) ? default_tile_dims_2d(nx, ny) : tile_dims
-    check_thread_tile_count(tile_dims)
 
     nx % tile_dims[1] == 0 ||
         throw(ArgumentError("nx=$nx must be divisible by tile_dims[1]=$(tile_dims[1])"))

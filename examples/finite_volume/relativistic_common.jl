@@ -11,7 +11,7 @@
 #   S = ρhW²v           h = 1 + ε + p/ρ
 #   τ = ρhW²−p−D
 #
-# Numerics: Rusanov flux, FaceRanges FV update, SSP-RK2 time stepping.
+# Numerics: Rusanov flux, conservative face-loop FV update, SSP-RK2 time stepping.
 # The boundary-condition strategy is supplied by the caller, so this file
 # is shared by:
 #   * relativistic_hydro_1d.jl            — coupled characteristic outflow
@@ -19,6 +19,7 @@
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -81,8 +82,7 @@ function prim_from_cons(eos, U; maxit=100, tol=1.0e-12)
     E  = τ + D
     S2 = S^2
 
-    residual(p) = let X = E + p, Z = sqrt(max((E + p)^2 - S2, 1.0e-30))
-        W = X / Z
+    residual(p) = let X = E + p, Z = sqrt(max((E + p)^2 - S2, 1.0e-30)), W = X / Z
         X - D * W * specific_enthalpy(eos, D / W, p)
     end
 
@@ -125,8 +125,8 @@ end
 # The conservative update is one face loop: `interior_faces` gives every face
 # touching the interior (the two boundary faces included), `sitevector` reads
 # the (D,S,τ) state on both sides as an `SVector`, and `siteview` scatters the
-# Rusanov flux with opposite signs onto the two cells. The tile storage is
-# looked up once with `tile_parent`, so the same loop serves every backend.
+# Rusanov flux with opposite signs onto the two cells. The loop is written for
+# one block; `foreach_block` runs it on every block of the state.
 #
 # `apply_bc!` is the caller's boundary strategy.  For a per-field BC
 # (e.g. :repeating) `synchronize_halo!` already fills the ghosts, so pass a
@@ -134,14 +134,12 @@ end
 # fills them (see relativistic_hydro_1d.jl).
 
 function rel_rhs!(du, u, eos, apply_bc!, dx)
-    fill!(du, 0.0)
+    fill!(du, zero(eltype(du)))
     synchronize_halo!(u)
     apply_bc!(u)
-    fr = FaceRanges(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
-        e, scale = unit_vector(fr, 1), inv(dx)
-        @inbounds for IL in interior_faces(fr, 1)
+    foreach_block(du, u) do d, s
+        e, scale = unit_vector(s, 1), inv(dx)
+        @inbounds for IL in interior_faces(s, 1)
             IR = IL + e
             F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
             siteview(d, IL) .-= F
@@ -161,20 +159,27 @@ end
 
 # ─── Diagnostics ──────────────────────────────────────────────────────────────
 
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
 function cfl_dt(u, eos, dx, cfl)
-    d = field_storages(u)
-    amax = 0.0
-    for I in CartesianIndices(interior_range(u.D))
-        amax = max(amax, max_wave_speed(eos, sitevector(d, I)))
+    amax = mapreduce_block(max, u) do s
+        a = zero(eltype(u))
+        @inbounds for I in interior_cells(s)
+            a = max(a, max_wave_speed(eos, sitevector(s, I)))
+        end
+        a
     end
-    return cfl * dx / max(amax, 1.0e-14)
+    return cfl * dx / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
 end
 
-function diagnostics(u, eos, dx)
-    d = field_storages(u)
-    mass = 0.0; energy = 0.0; vmax = 0.0
-    for I in CartesianIndices(interior_range(u.D))
-        U = sitevector(d, I)
+# (mass, energy, max |v|) of one block.
+function block_diagnostics(s, eos, dx)
+    mass = energy = vmax = zero(dx)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         _, v, _ = prim_from_cons(eos, U)
         mass   += U[1] * dx
         energy += (U[3] + U[1]) * dx
@@ -183,11 +188,22 @@ function diagnostics(u, eos, dx)
     return mass, energy, vmax
 end
 
+sum_sum_max(a, b) = (a[1] + b[1], a[2] + b[2], max(a[3], b[3]))
+
+function diagnostics(u, eos, dx)
+    mass, energy, vmax = mapreduce_block(s -> block_diagnostics(s, eos, dx), sum_sum_max, u)
+    comm = communicator(u)
+    return across_ranks(mass, +, comm), across_ranks(energy, +, comm), across_ranks(vmax, max, comm)
+end
+
 # ─── Shared driver: relativistic Sod shock tube ───────────────────────────────
 #
 # `make_state(nx)` builds the MultiHaloArray with the chosen boundary
 # condition; `apply_bc!(u)` is the per-step boundary strategy (see above);
 # `eos` is any AbstractEOS (defaults to a γ=5/3 ideal gas).
+
+# Relativistic Sod: left (ρ=1, p=1) / right (ρ=0.125, p=0.1), v=0
+sod_state(eos, x) = x < 0.5 ? cons_from_prim(eos, 1.0, 0.0, 1.0) : cons_from_prim(eos, 0.125, 0.0, 0.1)
 
 function run_relativistic_sod(make_state, apply_bc!;
         label, eos::AbstractEOS=IdealGas(5.0 / 3.0), nx=400, cfl=0.4, t_end=0.4)
@@ -196,16 +212,7 @@ function run_relativistic_sod(make_state, apply_bc!;
     u1 = similar(u)
     du = similar(u)
 
-    # Relativistic Sod: left (ρ=1, p=1) / right (ρ=0.125, p=0.1), v=0
-    for i in 1:nx
-        x = (i - 0.5) * dx
-        ρ = x < 0.5 ? 1.0 : 0.125
-        p = x < 0.5 ? 1.0 : 0.1
-        U = cons_from_prim(eos, ρ, 0.0, p)
-        interior_view(u.D)[i]   = U[1]
-        interior_view(u.S)[i]   = U[2]
-        interior_view(u.tau)[i] = U[3]
-    end
+    fill_from_global_indices!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
     synchronize_halo!(u)
 
     mass0, energy0, _ = diagnostics(u, eos, dx)

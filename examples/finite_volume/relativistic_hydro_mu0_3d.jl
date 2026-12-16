@@ -18,6 +18,7 @@
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -77,14 +78,12 @@ end
 end
 
 function rel_rhs!(du, u, eos, dx, dy, dz)
-    fill!(du, 0.0)
+    fill!(du, zero(eltype(du)))
     synchronize_halo!(u)
-    fr = FaceRanges(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+    foreach_block(du, u) do d, s
         for (dim, scale) in ((1, inv(dx)), (2, inv(dy)), (3, inv(dz)))
-            e = unit_vector(fr, dim)
-            @inbounds for IL in interior_faces(fr, dim)
+            e = unit_vector(s, dim)
+            @inbounds for IL in interior_faces(s, dim)
                 IR = IL + e
                 F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR), dim)
                 siteview(d, IL) .-= F
@@ -103,23 +102,30 @@ function ssprk2_step!(u, u1, du, eos, dt, dx, dy, dz)
     return u
 end
 
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
 function cfl_dt(u, eos, dx, dy, dz, cfl)
-    d = field_storages(u)
-    amax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
-        amax = max(amax, max_wave_speed(eos, U, 1) / dx +
-                         max_wave_speed(eos, U, 2) / dy +
-                         max_wave_speed(eos, U, 3) / dz)
+    amax = mapreduce_block(max, u) do s
+        a = zero(eltype(u))
+        @inbounds for I in interior_cells(s)
+            U = sitevector(s, I)
+            a = max(a, max_wave_speed(eos, U, 1) / dx +
+                       max_wave_speed(eos, U, 2) / dy +
+                       max_wave_speed(eos, U, 3) / dz)
+        end
+        a
     end
-    return cfl / max(amax, 1.0e-14)
+    return cfl / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
 end
 
-function diagnostics(u, eos, dV)
-    d = field_storages(u)
-    energy = 0.0; vmax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
+# (energy, max |v|) of one block.
+function block_diagnostics(s, eos, dV)
+    energy = vmax = zero(dV)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         _, vx, vy, vz = prim_from_cons(eos, U)
         energy += U[4] * dV
         vmax    = max(vmax, sqrt(vx^2 + vy^2 + vz^2))
@@ -127,11 +133,25 @@ function diagnostics(u, eos, dV)
     return energy, vmax
 end
 
+sum_max(a, b) = (a[1] + b[1], max(a[2], b[2]))
+
+function diagnostics(u, eos, dV)
+    energy, vmax = mapreduce_block(s -> block_diagnostics(s, eos, dV), sum_max, u)
+    comm = communicator(u)
+    return across_ranks(energy, +, comm), across_ranks(vmax, max, comm)
+end
+
 function probe_T(u, eos, i, j, k)
     d = field_storages(u)
     h = halo_width(u.E)
     T, _, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex((i, j, k) .+ h)))
     return T
+end
+
+# centred over-pressure sphere, fluid initially at rest
+function blast_state(eos, x, y, z, radius, p_in, p_out)
+    p = sqrt((x - 0.5)^2 + (y - 0.5)^2 + (z - 0.5)^2) < radius ? p_in : p_out
+    return cons_from_prim(eos, temperature(eos, p), 0.0, 0.0, 0.0)
 end
 
 function run_mu0_blast_3d(; a=1.0, n=64, cfl=0.3, t_end=0.16,
@@ -144,14 +164,8 @@ function run_mu0_blast_3d(; a=1.0, n=64, cfl=0.3, t_end=0.16,
     u1 = similar(u)
     du = similar(u)
 
-    for k in 1:n, j in 1:n, i in 1:n
-        x = (i - 0.5) * dx;  y = (j - 0.5) * dy;  z = (k - 0.5) * dz
-        p = sqrt((x - 0.5)^2 + (y - 0.5)^2 + (z - 0.5)^2) < radius ? p_in : p_out
-        U = cons_from_prim(eos, temperature(eos, p), 0.0, 0.0, 0.0)
-        interior_view(u.Mx)[i, j, k] = U[1]
-        interior_view(u.My)[i, j, k] = U[2]
-        interior_view(u.Mz)[i, j, k] = U[3]
-        interior_view(u.E)[i, j, k]  = U[4]
+    fill_from_global_indices!(u) do I
+        blast_state(eos, (I[1] - 0.5) * dx, (I[2] - 0.5) * dy, (I[3] - 0.5) * dz, radius, p_in, p_out)
     end
     synchronize_halo!(u)
 
