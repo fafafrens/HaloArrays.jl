@@ -115,8 +115,8 @@ cell `k` sits at storage index `k .+ halo_width(u)`; ghost cells occupy the firs
 and last `halo_width(u, d)` positions along axis `d`. [`halo_width`](@ref)`(u)`
 is a tuple with one width per dimension.
 
-A [`LocalHaloArray`](@ref) can have a different width in each dimension, and
-width 0:
+A [`LocalHaloArray`](@ref) or a [`ThreadedHaloArray`](@ref) can have a
+different width in each dimension, and width 0:
 
 ```julia
 u = LocalHaloArray(Float64, (64, 64, 8), (2, 1, 0); boundary_condition=:periodic)
@@ -131,7 +131,9 @@ loops run over it, `size` and the global index count it, and reductions can
 remove it. A face loop along it is refused, because the two boundary faces of
 a face loop write into ghost cells: `interior_faces(ranges, 3)` throws for the
 array above, while the loops along dimensions 1 and 2 run as usual.
-[`ThreadedHaloArray`](@ref) and [`HaloArray`](@ref) still require equal widths.
+On a threaded array the tiles exchange nothing along a dimension of width 0;
+a tile must still be at least as large as the width of each dimension.
+[`HaloArray`](@ref) still requires equal widths.
 
 This is where stencils live, because here a neighbour is just an offset and the
 ghosts make every neighbour read in-bounds:
