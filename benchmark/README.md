@@ -60,8 +60,8 @@ magnitude.
 At 2048² eight tiles run 6.0× the local array. One tile costs about 11 % against
 `LocalHaloArray`. Sixteen threads spill onto the efficiency cores and gain
 nothing; at 256² the 16-row tiles make it three times slower than serial. The
-tile split is `(1, nthreads)`, so a thread count that does not divide the size
-(12 here) skips the threaded case.
+tile split is `(1, nthreads)`, so with a thread count that does not divide the
+size (12 here) the threaded case is skipped and the script prints a line saying so.
 
 `run_mpi.jl` (`exchange_mpi.jl`), 3-D exchange, halo 1, Float64, periodic,
 MPICH 5.0.2 from `MPICH_jll` (the benchmark environment's default, not the
@@ -90,17 +90,40 @@ real interconnect.
 
 # CLI micro-suite
 
-Common options: `--ndims=2`, `--halo=1`, `--samples=30`, `--warmups=5`,
-`--csv=path/to/results.csv`. MPI benchmarks use `--owned-size` for the
-per-rank local domain size and report the maximum elapsed time across ranks
-per sample. `--timer=benchmarktools` (where supported) needs BenchmarkTools,
-which the benchmark environment provides.
+Common options, always written `--name=value`: `--ndims=2`, `--halo=1`,
+`--samples=30`, `--warmups=5`, `--csv=path/to/results.csv`. MPI benchmarks use
+`--owned-size` for the per-rank local domain size and report the maximum
+elapsed time across ranks per sample. `--timer=benchmarktools` (where
+supported) needs BenchmarkTools, which the benchmark environment provides.
+
+**Launching on several ranks.** `run_mpi.jl` takes the rank count, then a
+script of this directory and its options, and starts it with the `mpiexec` of
+MPI.jl in the active project:
+
+```sh
+julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --samples=20
+julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl   # 2 threads on every rank
+```
+
+Without a script it runs `exchange_mpi.jl`. Do not call a bare `mpiexec`: the
+benchmark environment uses the MPICH of `MPICH_jll`, and an `mpiexec` of
+another MPI starts N unconnected single-rank processes.
+
+**The MPI timer.** For a collective case each sample is: barrier, start the
+clock, run the operation, stop the clock on each rank, take the maximum over
+ranks. The barrier that follows is outside the timed region.
+
+**Reference numbers.** The reference numbers quoted below are from v0.16.1,
+2026-11-24 (Apple M4 Max), unless a section says otherwise. They were taken
+when the MPI timer stopped its clock after a trailing `MPI.Barrier`, so every
+MPI number below includes one barrier per sample; runs with the current timer
+read lower. They have not been measured again.
 
 ## Halo Exchange
 
 ```sh
-mpiexec -n 4 julia --project=benchmark benchmark/halo_exchange.jl --owned-size=128,128
-mpiexec -n 4 julia --project=benchmark benchmark/halo_exchange.jl --ndims=3 --owned-size=64,64,64 --methods=blocking,split
+julia --project=benchmark benchmark/run_mpi.jl 4 halo_exchange.jl --owned-size=128,128
+julia --project=benchmark benchmark/run_mpi.jl 4 halo_exchange.jl --ndims=3 --owned-size=64,64,64 --methods=blocking,split
 ```
 
 `blocking` is `halo_exchange!` (one `Waitall`); `split` is the
@@ -114,33 +137,41 @@ microbenchmark.
 ## Reductions
 
 Benchmarks `mapreduce`, `all`, and `any` for `HaloArray`, `LocalHaloArray`,
-`ThreadedHaloArray`, and compatible `MultiHaloArray` cases.
+`ThreadedHaloArray`, and compatible `MultiHaloArray` cases. The `mpi_*` cases
+are collective; the `local_*` and `threaded_*` cases are rank-local and run on
+rank 0 alone with the plain timer. The script prints the thread count.
 
 ```sh
-mpiexec -n 4 julia --project=benchmark benchmark/reductions.jl --owned-size=128,128 --tile-dims=2,2
+julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --owned-size=128,128 --tile-dims=2,2
 ```
 
 Reference (4 ranks, 128², M4 Max, v0.16.1; median): `mpi_mapreduce` ~51 µs,
 `mpi_all`/`mpi_any` ~48–51 µs; `local` and `threaded` `mapreduce` ~34–35 µs,
-all/any ~30–35 µs. The 3-field `multi` variants are ~1.3× on the serial
-backends (≈39–48 µs) and ~1.6× on MPI (≈75–84 µs).
+all/any ~30–35 µs. The 2-field `multi` variants are ~1.3× on the serial
+backends (≈39–48 µs) and ~1.6× on MPI (≈75–84 µs). When these were taken the
+`local` and `threaded` cases also ran on every rank through the MPI timer.
 
 ## Ideal Hydro
 
 Benchmarks the 2D ideal-hydrodynamics example with a `MultiHaloArray` of
-local, threaded, and MPI fields. The output includes full-run
-allocation bytes and diagnostics for the package-owned fill, RHS, and
-wave-speed reduction kernels.
+local, threaded, and MPI fields. The case `<backend>_steps` times `--steps`
+(default 6) fixed Tsit5 steps: the state, the ODE problem and the integrator
+are built once, and before each sample the integrator is reset to the same
+initial state outside the clock. The output includes the allocation bytes of
+those steps and diagnostics for the package-owned fill, RHS, and wave-speed
+reduction kernels.
 
 Run from the `examples` environment (the hydro solver pulls in DiffEqBase /
 OrdinaryDiffEq):
 
 ```sh
-JULIA_NUM_THREADS=8 julia --project=examples benchmark/ideal_hydro.jl --cases=local,threaded --nx=128 --ny=128 --tile-dims=2,2
-mpiexec -n 4 julia --project=examples benchmark/ideal_hydro.jl --cases=mpi --nx=128 --ny=128
+julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,threaded --nx=128 --ny=128 --tile-dims=2,2
+julia --project=examples benchmark/run_mpi.jl 4 ideal_hydro.jl --cases=mpi --nx=128 --ny=128
 ```
 
-Reference (M4 Max, v0.16.1, 128²; median full run of 6 steps): local ~23 ms,
+Reference (M4 Max, v0.16.1, 128²; median of a sample that then also built the
+state, filled it, built the problem and integrator, and ran 6 steps, so the
+`_steps` cases read lower): local ~23 ms,
 threaded (8 threads, 2×2 tiles) ~11 ms (~2.1×), MPI on 4 ranks ~10 ms (~2.2×).
 Before collection `fill!` and broadcast became one tile sweep, and the example
 moved to `tile_foreach`, the threaded run was ~15–16 ms (~1.5×).
@@ -157,9 +188,9 @@ Full-step benchmarks of the relativistic examples (serial vs threaded vs MPI),
 with per-kernel splits:
 
 ```sh
-julia -t 8 --project=benchmark benchmark/bench_relhydro_mu0_2d.jl         # serial vs threaded
-mpiexec -n 8 julia --project=benchmark benchmark/bench_relhydro_mu0_2d.jl # serial vs MPI
-julia -t 8 --project=benchmark benchmark/bench_cylindrical_threaded.jl
+julia --project=benchmark -t 8 benchmark/bench_relhydro_mu0_2d.jl             # serial vs threaded
+julia --project=benchmark benchmark/run_mpi.jl 8 bench_relhydro_mu0_2d.jl     # serial vs MPI
+julia --project=benchmark -t 8 benchmark/bench_cylindrical_threaded.jl
 ```
 
 Reference (M4 Max, v0.16.1, 8 threads/ranks): 1024² 2-D μ=0 serial
@@ -169,25 +200,32 @@ compute-heavy steps scale, unlike thin sweeps.
 
 ## Gather And HDF5
 
-Benchmarks MPI gather and HDF5 write paths.
+Benchmarks MPI gather and HDF5 write paths. File removal and the creation of
+each case's starting state are outside the timed region:
+
+- `gather_haloarray`: gather to the root;
+- `gather_haloarray+h5write`: gather, then the root writes a new file;
+- `append_haloarray!_first`: collective write into a new file (creates the
+  file and the dataset, writes the first record);
+- `append_haloarray!`: collective append of one record to an existing file
+  and dataset.
 
 ```sh
-mpiexec -n 4 julia --project=benchmark benchmark/gather_hdf5.jl --owned-size=64,64 --output=/private/tmp/haloarrays_bench
+julia --project=benchmark benchmark/run_mpi.jl 4 gather_hdf5.jl --owned-size=64,64 --output=/private/tmp/haloarrays_bench
 ```
 
 Reference (4 ranks, 64², M4 Max, v0.16.1; median): `gather_haloarray` ~183 µs,
 `gather_haloarray+h5write` ~0.38 ms, `append_haloarray!` ~2.6 ms — the
-collective HDF5 append dominates by an order of magnitude.
+collective HDF5 write dominates by an order of magnitude. Both HDF5 numbers
+were taken when the timed region also removed the previous file (with a
+barrier), and the `append_haloarray!` number is a first write, what is now
+`append_haloarray!_first`; the append to an existing file has no reference yet.
 
-The `--output` option is a path prefix. The script writes files with suffixes
-for gather/save and append cases.
+The `--output` option is a path prefix (default: in `tempdir()`). The script
+writes files with suffixes for the three HDF5 cases and removes them at the end.
 
-For MPI+HDF5 runs, launch through the launcher bundled with MPI.jl so MPI.jl,
-HDF5_jll, and `mpiexec` agree on the MPI library:
-
-```sh
-julia --project=benchmark -e 'using MPI; run(`$(MPI.mpiexec()) -n 4 julia --project=benchmark benchmark/gather_hdf5.jl --owned-size=64,64 --output=/private/tmp/haloarrays_bench`)'
-```
+`run_mpi.jl` starts the ranks with the launcher bundled with MPI.jl, so MPI.jl,
+HDF5_jll, and `mpiexec` agree on the MPI library.
 
 If you use a system MPI instead, every MPI-linked library in the process must
 be the same implementation (a PMIx error means `mpiexec` and Julia's MPI
@@ -199,19 +237,6 @@ Homebrew OpenMPI on macOS with `brew install hdf5-mpi`:
 julia --project=benchmark -e 'using MPI; MPI.MPIPreferences.use_system_binary(; mpiexec="mpiexec", extra_paths=["/opt/homebrew/lib"])'
 julia --project=benchmark -e 'using HDF5; HDF5.API.set_libraries!("/opt/homebrew/lib/libhdf5.dylib", "/opt/homebrew/lib/libhdf5_hl.dylib")'
 ```
-
-## Threaded Operations
-
-Benchmarks threaded halo synchronization, boundary conditions, reductions, and a
-heat-step style stencil for `ThreadedHaloArray`.
-
-```sh
-julia --project=benchmark benchmark/threaded.jl --owned-size=128,128 --tile-dims=2,2
-```
-
-Reference (M4 Max, v0.16.1, 8 threads, 128², 2×2 tiles; median):
-`synchronize_halo` ~0.46 µs, `boundary_condition` ~0.17 µs, `mapreduce` ~21 µs
-(7–140 µs spread), `stencil_step` ~24 µs.
 
 ## Thread Backends
 
@@ -288,10 +313,10 @@ dim-1 speedup moved between 1.3× and 1.6×.
 
 `gpu_linear_cell_window.jl` times the two ways of addressing a halo array from a
 GPU stencil kernel, in 2D, 3D and 4D: Cartesian (`cell_index`, neighbours at
-`I ± eμ`) and linear-index (`linear_cell_window`, neighbours at `i ± sμ`), and
-the main-branch `mod(·, 2)` colored map against the current `& 1`. Every variant
-does the same arithmetic in the same order and the script checks that the
-results are bit-identical. Metal (`--project=examples`) or CUDA:
+`I ± eμ`) and linear-index (`linear_cell_window`, neighbours at `i ± sμ`), for
+a checkerboard-coloured in-place sweep and for a full out-of-place pass. Both
+variants do the same arithmetic in the same order and the script checks that
+the results are bit-identical. Metal (`--project=examples`) or CUDA:
 
 ```sh
 julia --project=examples benchmark/gpu_linear_cell_window.jl
@@ -303,31 +328,18 @@ julia --project=@haloarrays-cuda benchmark/gpu_linear_cell_window.jl --backend=c
 Options: `--dims=2,3,4`, `--sizes=1024,128,48` (one per dim), `--eltypes=…`,
 `--steps=20`, `--samples=10`, `--warmups=3`, `--csv=…`.
 
-Reference (Apple M4 Max, Float32, default sizes; median speedups, results
-bit-identical):
+Reference (Apple M4 Max, Float32, default sizes, v0.16.1, Julia 1.13.3,
+2026-11-24; median, results bit-identical):
 
-| case | colored: `& 1` vs `mod` | colored: linear vs `mod` | full pass: linear vs Cartesian |
-|---|---|---|---|
-| 2D 1024² | 1.6× | 2.1× | 1.6× |
-| 3D 128³ | 1.3× | 2.1× | 2.5× |
-| 4D 48⁴ | 1.2× | 2.1× | 3.5× |
+| case | full pass: linear vs Cartesian | full linear, ns/site |
+|---|---|---|
+| 2D 1024² | 1.4–2.0× | 0.050 |
+| 3D 128³ | 1.5× | 0.098 |
+| 4D 48⁴ | 1.4× | 0.211 |
 
-The full-pass gain grows with the dimension (more neighbours per site, no
-parity work to dilute it); smaller gains are expected on GPUs with native 64-bit
-integer multiply (CUDA).
-
-Rerun on the same machine with v0.16.1 (Julia 1.13.3, current Metal.jl,
-2026-11-24), the linear-index gains are smaller and no longer grow with the
-dimension; results still bit-identical:
-
-| case | colored: `& 1` vs `mod` | colored: linear vs `mod` | full pass: linear vs Cartesian | full linear, ns/site |
-|---|---|---|---|---|
-| 2D 1024² | 1.5× | 1.7× | 1.4–2.0× | 0.050 |
-| 3D 128³ | 1.2× | 1.7× | 1.5× | 0.098 |
-| 4D 48⁴ | 1.1× | 1.3× | 1.4× | 0.211 |
-
-Two runs agree to 1 % in 3D and 4D; in 2D the Cartesian full pass is noisy
-(0.071 and 0.099 ns/site), hence the range.
+The gain does not grow with the dimension. Two runs agree to 1 % in 3D and 4D;
+in 2D the Cartesian full pass is noisy (0.071 and 0.099 ns/site), hence the
+range. The coloured sweeps (linear against Cartesian) have no reference yet.
 
 ## Checkerboard: in-place vs out-of-place
 
@@ -377,41 +389,20 @@ the two runs agree to 1 %.
 
 ## Threaded Synchronization Variants
 
-Compares benchmark-only implementations of threaded halo synchronization:
-the production serial tile loop, an `OhMyThreads.@tasks` loop, and a
-`Base.Threads.@threads :static` loop. This is useful for checking whether
-parallelizing halo copies helps for a given tile size and halo width.
+Compares three ways of synchronizing a `ThreadedHaloArray`: `serial`, the
+default serial tile loop (`synchronize_halo!(u; threads=false)`); `threads`,
+`synchronize_halo!(u; threads=true)`, which runs the tiles on the array's
+thread backend (`ThreadsBackend` by default: `Threads.@spawn` per chunk of
+tiles); and `tasks`, a benchmark-only `OhMyThreads.@tasks` loop over the
+tiles. This is useful for checking whether parallelizing halo copies helps for
+a given tile size and halo width.
 
 ```sh
 JULIA_NUM_THREADS=4 julia --project=benchmark benchmark/threaded_sync_variants.jl --owned-size=2048,2048 --tile-dims=4,1 --halo=8 --boundary=repeating --timer=benchmarktools
 ```
 
-### Reference results (8 threads, Apple M-series; median, indicative only)
-
-`serial` is the production `synchronize_halo!`; `threads` is
-`synchronize_halo!(u; threads=true)` (an `OhMyThreads` `tforeach`; measured
-before `ThreadsBackend` became the default).
-
-| Config | tiles | serial | threads | winner |
-| --- | ---: | ---: | ---: | --- |
-| 2D 64², halo 1 | 4 | 0.9 µs | 24 µs | serial 25× |
-| 2D 256², halo 1 | 16 | 6.6 µs | 140 µs | serial 21× |
-| 2D 1024², halo 1 | 16 | 21 µs | 142 µs | serial 7× |
-| 2D 1024², halo 5 | 16 | 62 µs | 145 µs | serial 2.3× |
-| 2D 2048², halo 3 | 64 | 153 µs | 181 µs | serial 1.2× |
-| 3D 128³, halo 2 | 8 | 318 µs | 274 µs | threads 1.16× |
-
-The task-based `threads`/`tasks` variants carry a large fixed spawn+join
-cost (~130–180 µs here) and allocate ~4 KB per call, so the serial loop
-wins until the per-exchange work exceeds ~300 µs (3-D, wide halos, many
-tiles). The same overhead shows up in the threaded *stencil* step
-(`heat_solver_local_threaded.jl`): a 64² threaded heat step is ~120 µs
-vs ~4 µs for the local serial step. This is why `synchronize_halo!`
-(and the tutorials) default to serial.
-
-**Rerun on v0.16.1** (M4 Max, Julia 1.13.3, 8 threads, `--boundary=repeating`,
-manual timer; `tasks` is the `OhMyThreads.@tasks` loop, `threads` the
-`@threads :static` loop; median):
+Reference (M4 Max, v0.16.1, Julia 1.13.3, 8 threads, `--boundary=repeating`,
+manual timer; median):
 
 | Config | tiles | serial | tasks | threads | winner |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -422,20 +413,12 @@ manual timer; `tasks` is the `OhMyThreads.@tasks` loop, `threads` the
 | 2D 2048², halo 3 | 64 | 59 µs | 28 µs | 26 µs | threads 2.3× |
 | 3D 128³, halo 2 | 8 | 98 µs | 52 µs | 39 µs | threads 2.5× |
 
-The README command above (4 threads, 2048², `tile-dims=4,1`, halo 8): serial
-28 µs, tasks 13 µs, threads 21 µs. The serial sync is about three times faster
-than in the table above and the fixed spawn+join cost is now ~15–20 µs (1–4 KB
-per call) instead of ~130–180 µs, so the crossover moved down to roughly 20 µs
-of exchange work: threading the sync pays from 1024² with a wide halo upward.
-The serial default is still right for small tiles and thin halos.
-
-**Allocation-free threading:** [Polyester.jl](https://github.com/JuliaSIMD/Polyester.jl)
-`@batch` uses a persistent preallocated worker pool instead of spawning
-tasks. On the same 16-tile micro-workload it measured ~0.4 µs and ~80 B
-(vs ~135 µs / ~3.6 KB for `tforeach` and `@threads`), i.e. it can beat
-even the serial loop. A `@batch`-based halo sync would push the crossover
-down to much smaller tiles — at the cost of Polyester's no-nesting
-constraint (do not nest `@batch` inside another threaded region).
+The command above (4 threads, 2048², `tile-dims=4,1`, halo 8): serial
+28 µs, tasks 13 µs, threads 21 µs. The fixed spawn+join cost is ~15–20 µs (1–4 KB
+per call), so the crossover is at roughly 20 µs of exchange work: threading the
+sync pays from 1024² with a wide halo upward. The serial default is still right
+for small tiles and thin halos. `PolyesterBackend` has no such fixed cost (see
+*Thread Backends* above).
 
 ## Boundary Conditions
 
@@ -444,12 +427,12 @@ Benchmarks `boundary_condition!` and `synchronize_halo!` for `LocalHaloArray`,
 reported as the maximum across MPI ranks for MPI cases.
 
 ```sh
-julia --project=benchmark benchmark/boundary_conditions.jl --owned-size=128,128 --tile-dims=2,2 --modes=repeating,reflecting,antireflecting,periodic
-mpiexec -n 4 julia --project=benchmark benchmark/boundary_conditions.jl --owned-size=128,128 --tile-dims=2,2 --modes=repeating,periodic
+julia --project=benchmark -t 8 benchmark/boundary_conditions.jl --owned-size=128,128 --tile-dims=2,2 --modes=repeating,reflecting,antireflecting,periodic
+julia --project=benchmark benchmark/run_mpi.jl 4 boundary_conditions.jl --owned-size=128,128 --tile-dims=2,2 --modes=repeating,periodic
 ```
 
 Use `--timer=benchmarktools` for the rank-local `LocalHaloArray` and
-`ThreadedHaloArray` cases. MPI cases always use the manual barrier/max-time
+`ThreadedHaloArray` cases. MPI cases always use the manual max-over-ranks
 timer.
 
 Reference (128², 8 threads, M4 Max, v0.16.1; median, 0 B alloc for every case):
@@ -458,8 +441,8 @@ local `synchronize_halo!` ~0.13–0.17 µs in every mode, threaded (2×2 tiles)
 ~0.83 µs). With the per-cell rules the modes cost the same; none stands out.
 The threaded sync is a small constant factor slower because it walks the tile
 collection serially. On 4 ranks the MPI `synchronize_halo!` is ~36–38 µs and
-`boundary_condition!` ~20 µs, both dominated by the timer's barrier and the
-exchange rather than the fill.
+`boundary_condition!` ~20 µs, both dominated by the barrier the timer then
+included and by the exchange rather than the fill.
 
 ## MPI Diagnostics
 
@@ -468,7 +451,7 @@ This is meant to catch hidden allocations or type-instability symptoms in the
 low-level communication paths.
 
 ```sh
-mpiexec -n 4 julia --project=benchmark benchmark/mpi_diagnostics.jl --owned-size=128,128 --boundary=repeating
+julia --project=benchmark benchmark/run_mpi.jl 4 mpi_diagnostics.jl --owned-size=128,128 --boundary=repeating
 ```
 
 The periodic cases benchmark pure neighbor exchange. The physical-boundary cases
@@ -490,7 +473,7 @@ The output includes both the full `--steps` solve and single-step split timings
 for halo synchronization, stencil work, and synchronization plus stencil.
 
 ```sh
-JULIA_NUM_THREADS=2 mpiexec -n 2 julia --project=benchmark benchmark/heat_solver_mpi.jl --owned-size=256,512 --tile-dims=2,1 --steps=10
+julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl --owned-size=256,512 --tile-dims=2,1 --steps=10
 ```
 
 Reference (M4 Max, v0.16.1, 512² global, 10 steps; median): local 1.59 ms, MPI

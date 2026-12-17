@@ -58,6 +58,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collections and topologies (a `HaloArray` built on an inactive
   `CartesianTopology`). `gather_haloarray(u)` of an MPI `HaloArray` returns
   the `Array` on the root and `nothing` on the other ranks, as before.
+  The benchmarks `reduction_plan.jl` and `reduce_save.jl` go with them.
 - **Breaking:** `FieldCollection` is no longer a name: `MultiHaloArray` is the
   collection type itself, not an alias, so dispatch on `MultiHaloArray` (or on
   `AbstractHaloCollection`).
@@ -145,6 +146,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `MethodError`. `map!` is now one sweep over the tiles on the array's thread
   backend, with the fields of a `MultiHaloArray` inside each tile; on
   single-block arrays the result is unchanged.
+- Benchmarks (`benchmark/`): the MPI timer stops its clock before the trailing
+  `MPI.Barrier`, so MPI timings no longer include a barrier and are not
+  comparable with earlier ones. The HDF5 cases time an append to an existing
+  file and, separately, the first write; the
+  ideal-hydro case times the steps only (`<backend>_steps`). The rank-local
+  cases of `reductions.jl` run on rank 0 alone. `run_mpi.jl` launches any
+  benchmark script with its options
+  (`julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --samples=20`).
+  `threaded.jl`, the `--local-size` option, the `--owned-size` alias of
+  `heat_solver_local_threaded.jl` and the `mod` variant of
+  `gpu_linear_cell_window.jl` are removed.
 - Examples: `tutorials/threaded.jl` computed a global index from a storage
   index (off by the halo width); the SU(2) Metal example seeds its random
   counter from the global cell index, like the φ⁴ one; the face-scatter kernel
