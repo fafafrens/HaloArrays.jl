@@ -125,7 +125,7 @@ if rank == 0
     println("right ghost value : ", right_ghost)
 end
 
-# Async example (non-blocking exchange overlapped with a local computation)
+# Split form (non-blocking exchange overlapped with a local computation)
 start_halo_exchange!(u)
 # ... do local, ghost-free work here ...
 finish_halo_exchange!(u)
@@ -212,20 +212,21 @@ end
 #   • HaloArray instead of LocalHaloArray
 #   • synchronize_halo! also triggers MPI exchange
 #   • global diagnostics use Allreduce through mapreduce
+# The stencil is the same block loop as on one process: a rank's
+# HaloArray is one block, the cells this rank owns.
 
 section("Section 6 — Distributed heat equation (2-D)")
 
 function heat_rhs_2d!(du, u, alpha, dx)
-    data  = parent(u)
-    ddata = parent(du)
-    ex = CartesianIndex(1, 0)
-    ey = CartesianIndex(0, 1)
     inv_dx2 = inv(dx[1]^2)
     inv_dy2 = inv(dx[2]^2)
-    for I in CartesianIndices(interior_range(u))
-        lap = (data[I+ex] - 2*data[I] + data[I-ex]) * inv_dx2 +
-              (data[I+ey] - 2*data[I] + data[I-ey]) * inv_dy2
-        ddata[I] = alpha * lap
+    foreach_block(du, u) do d, s
+        ex, ey = unit_vector(s, 1), unit_vector(s, 2)
+        for I in interior_cells(s)
+            lap = (s[I+ex] - 2*s[I] + s[I-ex]) * inv_dx2 +
+                  (s[I+ey] - 2*s[I] + s[I-ey]) * inv_dy2
+            d[I] = alpha * lap
+        end
     end
     return du
 end
@@ -255,7 +256,7 @@ function run_distributed_heat_2d(; owned_dims=(16,16), alpha=1.0, nt=50, cfl=0.4
     for _ in 1:nt
         synchronize_halo!(current)
         heat_rhs_2d!(du, current, alpha, dx)
-        interior_view(nxt) .= interior_view(current) .+ dt .* interior_view(du)
+        nxt .= current .+ dt .* du          # broadcast acts on the interior
         current, nxt = nxt, current
     end
     synchronize_halo!(current)

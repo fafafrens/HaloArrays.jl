@@ -16,11 +16,11 @@
 # amortizes, so threaded CG can come out *slower* than serial.
 #
 # This example shows the standard cure — fuse operations that traverse the
-# same data, so per-tile work gets fatter and the barrier count drops 6 → 3:
+# same data, so per-block work gets fatter and the barrier count drops 6 → 3:
 #
 #   1. dot(p, Ap) is accumulated INSIDE the stencil sweep: p[I] and the fresh
 #      Ap[I] are already in registers, so the inner product is free.
-#   2. x .+= αp, r .-= αAp and dot(r,r) become ONE pass per tile; r never
+#   2. x .+= αp, r .-= αAp and dot(r,r) become ONE pass per block; r never
 #      makes an extra round trip through memory between update and reduction.
 #
 # Measured on an M2 laptop at 1024² (ms per iteration, best of 3 solves):
@@ -33,19 +33,19 @@
 # OS schedules the plain version unluckily (up to 3x observed): fewer barriers
 # also means fewer chances to wait on a straggling thread. Laptop threading
 # timings swing with thread placement — the driver below reports the best of a
-# few solves; treat single runs as smoke, real numbers belong on a cluster. The price is that the solver now knows about tiles
-# (tile_count / tile_parent / interior_range) instead of staying coordinate-
-# free — which is why the textbook version remains the reference.
+# few solves; treat single runs as smoke, real numbers belong on a cluster.
+# The price is that the solver now loops over cells itself (mapreduce_block:
+# one kernel per block, the per-block results summed) instead of staying
+# coordinate-free — which is why the textbook version remains the reference.
 #
-# The fused reductions stay MPI-correct through one hook: `_sum_ranks`
-# Allreduces the two scalar accumulations on the MPI backend and is the
-# identity elsewhere (the textbook version gets this for free from the global
-# dot/norm).
+# mapreduce_block reduces over the blocks of THIS process. The fused
+# reductions stay MPI-correct through one hook: `_sum_ranks` Allreduces the
+# two scalar accumulations on the MPI backend and is the identity elsewhere
+# (the textbook version gets this for free from the global dot/norm).
 # ============================================================
 
 using HaloArrays
 using LinearAlgebra: LinearAlgebra, dot, norm, mul!
-using OhMyThreads: tmapreduce
 using MPI
 using Printf
 
@@ -62,8 +62,8 @@ _sum_ranks(u::HaloArray, acc) = MPI.Allreduce(acc, +, communicator(u))
 # The operator: -∇² with the p·Ap inner product fused in
 # ------------------------------------------------------------
 # Antireflecting (odd) ghosts ⇒ homogeneous Dirichlet ⇒ SPD, so CG applies.
-# The tile loop covers every backend: a Local/MPI array is its own single
-# tile, a ThreadedHaloArray runs one task per tile.
+# The block loop covers every backend: a Local/MPI array is one block, a
+# ThreadedHaloArray has one block per tile, run on its thread backend.
 
 struct FusedLaplacian{U}
     tmp::U          # halo scratch: the input with refreshed ghosts
@@ -74,21 +74,18 @@ end
 function mul_dot!(Ap, A::FusedLaplacian, p)
     copyto!(A.tmp, p)
     synchronize_halo!(A.tmp)
-    u = A.tmp
-    offs = unit_vector(u)
     inv_h2 = A.inv_h2
-    acc = tmapreduce(+, 1:tile_count(u); scheduler = :static) do t
-        data = tile_parent(u, t)
-        out = tile_parent(Ap, t)
-        pAp = 0.0
-        @inbounds for I in CartesianIndices(interior_range(u, t))
-            lap = zero(eltype(data))
-            for d in 1:ndims(u)
-                lap += 2 * data[I] - data[I + offs[d]] - data[I - offs[d]]
+    acc = mapreduce_block(+, Ap, A.tmp) do out, u
+        offs = unit_vector(u)
+        pAp = zero(eltype(parent(u)))
+        @inbounds for I in interior_cells(u)
+            lap = zero(pAp)
+            for e in offs
+                lap += 2 * u[I] - u[I + e] - u[I - e]
             end
             v = lap * inv_h2
             out[I] = v
-            pAp += data[I] * v
+            pAp += u[I] * v
         end
         pAp
     end
@@ -99,20 +96,16 @@ end
 LinearAlgebra.mul!(Ap, A::FusedLaplacian, p) = (mul_dot!(Ap, A, p); Ap)
 
 # ------------------------------------------------------------
-# x .+= a.*p ; r .-= a.*Ap ; return dot(r, r)   — one pass per tile
+# x .+= a.*p ; r .-= a.*Ap ; return dot(r, r)   — one pass per block
 # ------------------------------------------------------------
 
 function fused_update!(x, r, p, Ap, a)
-    acc = tmapreduce(+, 1:tile_count(x); scheduler = :static) do t
-        xd = tile_parent(x, t)
-        rd = tile_parent(r, t)
-        pd = tile_parent(p, t)
-        ad = tile_parent(Ap, t)
-        rr = 0.0
-        @inbounds for I in CartesianIndices(interior_range(x, t))
-            xd[I] += a * pd[I]
-            rn = rd[I] - a * ad[I]
-            rd[I] = rn
+    acc = mapreduce_block(+, x, r, p, Ap) do xb, rb, pb, Apb
+        rr = zero(eltype(parent(rb)))
+        @inbounds for I in interior_cells(xb)
+            xb[I] += a * pb[I]
+            rn = rb[I] - a * Apb[I]
+            rb[I] = rn
             rr += rn * rn
         end
         rr

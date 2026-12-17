@@ -3,17 +3,6 @@ using HDF5   # for the optional save_hdf5 output (HaloArrays' HDF5 extension + h
 
 include("common.jl")
 
-function _mpi_domain_lengths(domain_length, ::Val{N}) where {N}
-    return domain_length isa Number ? ntuple(_ -> domain_length, Val(N)) : Tuple(domain_length)
-end
-
-function _mpi_global_mean(u::HaloArray)
-    comm = communicator(u)
-    local_total = sum(interior_view(u))
-    total = MPI.Allreduce(local_total, +, comm)
-    return total / prod(size(u))
-end
-
 function run_mpi_heat(::Val{N};
         owned_dims,
         alpha=1.0,
@@ -31,7 +20,7 @@ function run_mpi_heat(::Val{N};
     topology = CartesianTopology(comm, ntuple(_ -> 0, Val(N)); periodic=ntuple(_ -> true, Val(N)))
     u = HaloArray(Float64, owned_dims, 1, topology; boundary_condition=:periodic)
 
-    lengths = _mpi_domain_lengths(domain_length, Val(N))
+    lengths = _as_tuple(domain_length, Val(N))
     dx = ntuple(d -> lengths[d] / size(u)[d], Val(N))
     dt = stable_heat_dt(alpha, cfl, dx)
 
@@ -43,7 +32,7 @@ function run_mpi_heat(::Val{N};
         rank == 0 && h5write(output_name * ".h5", "dataset", A)   # plain HDF5.jl
     end
 
-    final_mean = _mpi_global_mean(u)
+    final_mean = interior_mean(u)            # global: one Allreduce inside `sum`
     if rank == 0
         println("MPI heat diffusion $(N)D completed.")
         println("  ranks = ", MPI.Comm_size(comm))

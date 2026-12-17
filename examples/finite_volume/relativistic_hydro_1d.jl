@@ -9,7 +9,7 @@
 # form — all three fields written together because the primitive recovery
 # couples them.  This is the use case for AbstractCoupledBoundaryCondition.
 #
-# The physics/numerics (EOS, Rusanov flux, FaceRanges FV update, SSP-RK2) live
+# The physics/numerics (EOS, Rusanov flux, face-loop FV update, SSP-RK2) live
 # in relativistic_common.jl.  See relativistic_hydro_repeating_1d.jl for the
 # simpler per-field :repeating outflow.
 # ============================================================

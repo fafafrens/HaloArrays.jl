@@ -26,6 +26,7 @@
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -131,14 +132,12 @@ end
 # ─── RHS (x then y sweep) and SSP-RK2 ─────────────────────────────────────────
 
 function rel_rhs!(du, u, eos, dx, dy)
-    fill!(du, 0.0)
+    fill!(du, zero(eltype(du)))
     synchronize_halo!(u)                  # :repeating fills the outflow ghosts
-    fr = FaceRanges(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
+    foreach_block(du, u) do d, s
         for (dim, scale) in ((1, inv(dx)), (2, inv(dy)))
-            e = unit_vector(fr, dim)
-            @inbounds for IL in interior_faces(fr, dim)
+            e = unit_vector(s, dim)
+            @inbounds for IL in interior_faces(s, dim)
                 IR = IL + e
                 F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR), dim)
                 siteview(d, IL) .-= F
@@ -159,27 +158,42 @@ end
 
 # ─── Diagnostics ──────────────────────────────────────────────────────────────
 
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
 function cfl_dt(u, eos, dx, dy, cfl)
-    d = field_storages(u)
-    amax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
-        amax = max(amax, max_wave_speed(eos, U, 1) / dx + max_wave_speed(eos, U, 2) / dy)
+    amax = mapreduce_block(max, u) do s
+        a = zero(eltype(u))
+        @inbounds for I in interior_cells(s)
+            U = sitevector(s, I)
+            a = max(a, max_wave_speed(eos, U, 1) / dx + max_wave_speed(eos, U, 2) / dy)
+        end
+        a
     end
-    return cfl / max(amax, 1.0e-14)
+    return cfl / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
 end
 
-function diagnostics(u, eos, dx, dy)
-    d = field_storages(u)
-    charge = 0.0; energy = 0.0; vmax = 0.0
-    for I in CartesianIndices(interior_range(u.E))
-        U = sitevector(d, I)
+# (charge, energy, max |v|) of one block.
+function block_diagnostics(s, eos, dx, dy)
+    charge = energy = vmax = zero(dx)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         _, _, vx, vy = prim_from_cons(eos, U)
         charge += U[1] * dx * dy
         energy += U[4] * dx * dy
         vmax    = max(vmax, sqrt(vx^2 + vy^2))
     end
     return charge, energy, vmax
+end
+
+sum_sum_max(a, b) = (a[1] + b[1], a[2] + b[2], max(a[3], b[3]))
+
+function diagnostics(u, eos, dx, dy)
+    charge, energy, vmax = mapreduce_block(s -> block_diagnostics(s, eos, dx, dy), sum_sum_max, u)
+    comm = communicator(u)
+    return across_ranks(charge, +, comm), across_ranks(energy, +, comm), across_ranks(vmax, max, comm)
 end
 
 function probe_n(u, eos, i, j)
@@ -191,6 +205,14 @@ end
 
 # ─── Driver: 2-D charge-carrying relativistic blast wave ──────────────────────
 
+# Fluid at rest with charge density n and pressure p:  n = p/T ⇒ T = p/n,
+# μ = T·ln(n/(A T³)).
+function rest_state(eos, n, p)
+    T = p / n
+    μ = T * log(n / (eos.A * T^3))
+    return cons_from_prim(eos, T, μ, 0.0, 0.0)
+end
+
 function run_Tmu_blast_2d(; A=1.0, n=160, cfl=0.3, t_end=0.20,
         n_in=1.0, p_in=1.0, n_out=0.125, p_out=0.1, radius=0.15)
     eos = UltraRelGas(A)
@@ -201,19 +223,9 @@ function run_Tmu_blast_2d(; A=1.0, n=160, cfl=0.3, t_end=0.20,
     u1 = similar(u)
     du = similar(u)
 
-    function set_cell!(i, j, nv, pv)
-        T = pv / nv                          # n = p/T ⇒ T = p/n
-        μ = T * log(nv / (A * T^3))
-        U = cons_from_prim(eos, T, μ, 0.0, 0.0)
-        interior_view(u.N)[i, j]  = U[1]
-        interior_view(u.Mx)[i, j] = U[2]
-        interior_view(u.My)[i, j] = U[3]
-        interior_view(u.E)[i, j]  = U[4]
-    end
-    for j in 1:n, i in 1:n
-        x = (i - 0.5) * dx;  y = (j - 0.5) * dy
-        hypot(x - 0.5, y - 0.5) < radius ? set_cell!(i, j, n_in, p_in) :
-                                           set_cell!(i, j, n_out, p_out)
+    fill_from_global_indices!(u) do I
+        x = (I[1] - 0.5) * dx;  y = (I[2] - 0.5) * dy
+        hypot(x - 0.5, y - 0.5) < radius ? rest_state(eos, n_in, p_in) : rest_state(eos, n_out, p_out)
     end
     synchronize_halo!(u)
 

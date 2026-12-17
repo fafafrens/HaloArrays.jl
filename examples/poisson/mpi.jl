@@ -9,12 +9,13 @@
 #     -∇²u = f   on (0,1)²,   u = 0 on the boundary
 #
 # on a grid decomposed across ranks, using the SAME coordinate-free solvers
-# (CG, BiCGStab, GMRES) from examples/poisson/krylov_solvers.jl. Nothing about them or
-# the operator
-# changes for the distributed case — the only reason it works is that
-# HaloArrays.jl defines dot/norm as GLOBAL reductions (MPI Allreduce), so the
-# Krylov inner products are correct across ranks. synchronize_halo!(x) inside
-# the operator does the MPI halo exchange plus the boundary condition.
+# (CG, BiCGStab, GMRES) from examples/poisson/krylov_solvers.jl. Nothing about
+# them or the operator changes for the distributed case — the only reason it
+# works is that HaloArrays.jl defines dot/norm as GLOBAL reductions (MPI
+# Allreduce), so the Krylov inner products are correct across ranks.
+# synchronize_halo!(x) inside the operator does the MPI halo exchange plus the
+# boundary condition, and the stencil is a block loop over the cells this rank
+# owns.
 #
 # The operator is written with separate hx, hy so it is correct for ANY rank
 # decomposition (the global grid need not be square). The domain is always the
@@ -37,11 +38,13 @@ const NRANKS = MPI.Comm_size(COMM)
 # -∇² with separate inv_hx², inv_hy² (anisotropic-safe across decompositions)
 function neg_laplacian!(y, x, _u, p, _t)
     synchronize_halo!(x)                       # MPI exchange + boundary condition
-    xd = parent(x); yd = parent(y)
-    ex = CartesianIndex(1, 0); ey = CartesianIndex(0, 1)
-    @inbounds for I in CartesianIndices(interior_range(x))
-        yd[I] = -((xd[I+ex] - 2xd[I] + xd[I-ex]) * p.inv_hx2 +
-                  (xd[I+ey] - 2xd[I] + xd[I-ey]) * p.inv_hy2)
+    inv_hx2, inv_hy2 = p.inv_hx2, p.inv_hy2
+    foreach_block(y, x) do yb, xb              # one block per rank
+        ex, ey = unit_vector(xb, 1), unit_vector(xb, 2)
+        @inbounds for I in interior_cells(xb)
+            yb[I] = -((xb[I+ex] - 2xb[I] + xb[I-ex]) * inv_hx2 +
+                      (xb[I+ey] - 2xb[I] + xb[I-ey]) * inv_hy2)
+        end
     end
     return y
 end
@@ -86,8 +89,7 @@ function run_distributed_poisson(; owned=(32, 32))
     for (name, solve) in solvers
         uu = similar(rhs); fill!(uu, 0.0)
         _, iters, res = solve(uu, L, rhs)
-        local_err  = maximum(abs, interior_view(uu) .- interior_view(uex))
-        global_err = MPI.Allreduce(local_err, MPI.MAX, COMM)
+        global_err = mapreduce((a, b) -> abs(a - b), max, uu, uex)   # one Allreduce inside
         RANK == 0 && @printf("    %-10s iters=%-4d  residual=%.2e  max|u-u_exact|=%.3e\n",
             name, iters, res, global_err)
     end

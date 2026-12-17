@@ -24,11 +24,10 @@
 #
 # The solvers (examples/poisson/krylov_solvers.jl) are coordinate-free: they touch
 # the unknown only through mul!, dot, norm and broadcast, and HaloArrays.jl
-# defines dot/norm as GLOBAL reductions. So swapping LocalHaloArray for an
-# MPI HaloArray gives a correct distributed solve with no change to the
-# solvers — the operator below works unchanged too, since it uses parent +
-# interior_range on the owned block. (A ThreadedHaloArray would need the
-# tile-loop form of the stencil; see tutorials/threaded.jl.)
+# defines dot/norm as GLOBAL reductions. The operator below is one block loop
+# (foreach_block), which runs on every backend. So swapping LocalHaloArray for
+# a ThreadedHaloArray or an MPI HaloArray in `setup` gives a threaded or a
+# distributed solve with no change to the solvers or to the operator.
 # ============================================================
 
 using HaloArrays
@@ -49,14 +48,19 @@ include("krylov_solvers.jl")        # cg!, bicgstab!, gmres! (hand-rolled, for �
 function neg_laplacian!(y, x, _u, p, _t)
     inv_h2 = p.inv_h2
     synchronize_halo!(x)
-    xd = parent(x); yd = parent(y)
-    ex = CartesianIndex(1, 0); ey = CartesianIndex(0, 1)
-    @inbounds for I in CartesianIndices(interior_range(x))
-        lap = (xd[I+ex] - 2xd[I] + xd[I-ex]) + (xd[I+ey] - 2xd[I] + xd[I-ey])
-        yd[I] = -lap * inv_h2
+    foreach_block(y, x) do yb, xb                 # the blocks of y and of x
+        ex, ey = unit_vector(xb, 1), unit_vector(xb, 2)
+        @inbounds for I in interior_cells(xb)
+            lap = (xb[I+ex] - 2xb[I] + xb[I-ex]) + (xb[I+ey] - 2xb[I] + xb[I-ey])
+            yb[I] = -lap * inv_h2
+        end
     end
     return y
 end
+
+# max|u - u_exact| over the whole domain: a two-array reduction, global on
+# every backend and without a temporary.
+max_error(u, uex) = mapreduce((a, b) -> abs(a - b), max, u, uex)
 
 # ------------------------------------------------------------
 # 2. Build the manufactured Poisson problem on an n×n grid
@@ -88,7 +92,7 @@ for n in (32, 64, 128)
     L, rhs, uex, h = setup(n)
     u = similar(rhs); fill!(u, 0.0)
     _, iters, res = cg!(u, L, rhs; tol=1e-10)
-    err = maximum(abs, interior_view(u) .- interior_view(uex))
+    err = max_error(u, uex)
     @printf("  n=%-4d  CG iters=%-4d  residual=%.2e  max|u-u_exact|=%.3e  (h²=%.3e)\n",
         n, iters, res, err, h^2)
 end
@@ -109,7 +113,7 @@ let n = 64
     for (name, solve) in solvers
         u = similar(rhs); fill!(u, 0.0)
         _, iters, res = solve(u, L, rhs)
-        err = maximum(abs, interior_view(u) .- interior_view(uex))
+        err = max_error(u, uex)
         @printf("  %-10s iters=%-4d  residual=%.2e  max|u-u_exact|=%.3e\n",
             name, iters, res, err)
     end
@@ -137,7 +141,7 @@ let n = 64
                         ("HaloBiCGStab", HaloBiCGStab()),
                         ("HaloGMRES(50)", HaloGMRES(restart = 50)))
         sol = solve(LinearProblem(L, rhs; u0 = zero(rhs)), alg; reltol = 1e-10)
-        err = maximum(abs, interior_view(sol.u) .- interior_view(uex))
+        err = max_error(sol.u, uex)
         @printf("  %-14s retcode=%-8s  max|u-u_exact|=%.3e\n", name, sol.retcode, err)
     end
 end

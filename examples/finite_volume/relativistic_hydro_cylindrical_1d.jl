@@ -36,10 +36,11 @@
 # r-weighted face areas A_{i±1/2}=r_{i±1/2} in the flux would conserve them to
 # machine precision, but then the geometry lives in the areas, not in a source.
 #
-# Self-contained: HaloArrays, Printf, StaticArrays.
+# Self-contained: HaloArrays, MPI, Printf, StaticArrays.
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -128,20 +129,21 @@ end
 # ─── Geometric source (coupled + positional, cell loop) ───────────────────────
 #
 # du[I] = S(U_I, r_I)  with  S = −(α/r)(Nv, Mv, M).  This SETS du — it is the
-# first contribution to the RHS, so no fill!(du, 0) is needed; the flux divergence is then added on top.  Iterates owned cells via
-# interior_cells(CellRanges(u)) — the cell analogue of the face loop.  Because
-# it reads ONLY owned cells (never ghosts), it can run while the halo exchange
-# is still in flight (see rel_rhs!).
+# first contribution to the RHS, so no fill!(du, 0) is needed; the flux
+# divergence is then added on top.  A cell loop over the cells each block owns,
+# the cell analogue of the face loop; the radius of a cell comes from its
+# global index, so it is the same whichever block holds the cell.  Because the
+# loop reads ONLY owned cells (never ghosts), it can run while the halo
+# exchange is still in flight (see rel_rhs!).
 
 function add_geometric_source!(du, u, eos, r_min, dr)
-    du_data = field_storages(du)
-    u_data  = field_storages(u)
-    h = halo_width(u.N, 1)
-    @inbounds for I in interior_cells(CellRanges(u))
-        U = sitevector(u_data, I)
-        _, _, v = prim_from_cons(eos, U)
-        r = r_min + (I[1] - h - 0.5) * dr
-        siteview(du_data, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
+    foreach_block(du, u) do d, s
+        @inbounds for I in interior_cells(s)
+            U = sitevector(s, I)
+            _, _, v = prim_from_cons(eos, U)
+            r = r_min + (global_index(s, I)[1] - 0.5) * dr
+            siteview(d, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
+        end
     end
     return du
 end
@@ -152,18 +154,17 @@ function rel_rhs!(du, u, eos, r_min, dr)
     # Overlap communication with computation: post the halo exchange, then run
     # the purely local geometric source (it reads only owned cells) while the
     # exchange is in flight, then finish the exchange and apply the physical
-    # boundary condition before the flux, which needs the ghosts. start_/finish_
-    # are no-ops for the LocalHaloArray used here. The radius below is computed
-    # from the block's own index, so this file is single-block as written.
+    # boundary condition before the flux, which needs the ghosts. The exchange
+    # is asynchronous on an MPI array only; the LocalHaloArray used here has
+    # nothing to exchange. Both loops run per block and take the radius from
+    # the global cell index, so the same RHS serves tiles and ranks.
     start_halo_exchange!(u)                          # post exchange
     add_geometric_source!(du, u, eos, r_min, dr)     # du = S(U, r)  — overlaps comm
     finish_halo_exchange!(u)                         # wait for exchange
     boundary_condition!(u)                           # axis / outflow physical edges
-    fr = FaceRanges(u)
-    tile_foreach(u) do t                             # du += -∂_r F
-        s, d = tile_parent(u, t), tile_parent(du, t)   # the tile, looked up once
-        e, scale = unit_vector(fr, 1), inv(dr)
-        @inbounds for IL in interior_faces(fr, 1)
+    foreach_block(du, u) do d, s                     # du += -∂_r F
+        e, scale = unit_vector(s, 1), inv(dr)
+        @inbounds for IL in interior_faces(s, 1)
             IR = IL + e
             F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
             siteview(d, IL) .-= F
@@ -183,14 +184,14 @@ end
 
 # ─── Diagnostics (area-weighted, the cylindrical-conserved integrals) ─────────
 
-function diagnostics(u, eos, r_min, dr)
-    d = field_storages(u)
-    h = halo_width(u.N, 1)
-    charge = 0.0; energy = 0.0; vmax = 0.0
-    @inbounds for I in interior_cells(CellRanges(u))
-        U = sitevector(d, I)
+# (∫N r dr, ∫E r dr, max |v|) of one block; the radius comes from the global
+# cell index.
+function block_diagnostics(s, eos, r_min, dr)
+    charge = energy = vmax = zero(dr)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         _, _, v = prim_from_cons(eos, U)
-        r = r_min + (I[1] - h - 0.5) * dr
+        r = r_min + (global_index(s, I)[1] - 0.5) * dr
         charge += U[1] * r * dr        # ∫ N r dr
         energy += U[3] * r * dr        # ∫ E r dr
         vmax    = max(vmax, abs(v))
@@ -198,7 +199,29 @@ function diagnostics(u, eos, r_min, dr)
     return charge, energy, vmax
 end
 
+sum_sum_max(a, b) = (a[1] + b[1], a[2] + b[2], max(a[3], b[3]))
+
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
+function diagnostics(u, eos, r_min, dr)
+    charge, energy, vmax = mapreduce_block(s -> block_diagnostics(s, eos, r_min, dr), sum_sum_max, u)
+    comm = communicator(u)
+    return across_ranks(charge, +, comm), across_ranks(energy, +, comm), across_ranks(vmax, max, comm)
+end
+
 # ─── Driver: radial relativistic blast ────────────────────────────────────────
+
+# Hot core (r < r_mid) / cool halo, at rest; states given as (n, p):
+# T = p/n, μ = T·ln(n/(A T³)).
+function blast_state(eos, r, r_mid)
+    n, p = r < r_mid ? (1.0, 1.0) : (0.125, 0.1)
+    T = p / n
+    μ = T * log(n / (eos.A * T^3))
+    return cons_from_prim(eos, T, μ, 0.0)
+end
 
 function run_cylindrical_blast(; A=1.0, nx=400, cfl=0.4, r_min=0.0, r_max=1.0,
         r_mid=0.3, t_end=0.40)
@@ -215,18 +238,7 @@ function run_cylindrical_blast(; A=1.0, nx=400, cfl=0.4, r_min=0.0, r_max=1.0,
     u1 = similar(u)
     du = similar(u)
 
-    function set_state!(i, n, p)
-        T = p / n
-        μ = T * log(n / (A * T^3))
-        U = cons_from_prim(eos, T, μ, 0.0)
-        interior_view(u.N)[i] = U[1]
-        interior_view(u.M)[i] = U[2]
-        interior_view(u.E)[i] = U[3]
-    end
-    for i in 1:nx
-        r = r_min + (i - 0.5) * dr
-        r < r_mid ? set_state!(i, 1.0, 1.0) : set_state!(i, 0.125, 0.1)   # hot core / cool halo
-    end
+    fill_from_global_indices!(I -> blast_state(eos, r_min + (I[1] - 0.5) * dr, r_mid), u)
     synchronize_halo!(u)
 
     q0, e0, _ = diagnostics(u, eos, r_min, dr)

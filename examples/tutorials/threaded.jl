@@ -6,7 +6,7 @@
 #
 # Sections:
 #   1. ThreadedHaloArray — tiled shared-memory layout
-#   2. Tile loop pattern
+#   2. Tile loop pattern (the explicit form under foreach_block)
 #   3. Synchronisation — halo exchange between tiles
 #   4. Threaded finite-volume Burgers equation (1-D)
 #   5. MultiHaloArray of threaded fields
@@ -14,7 +14,6 @@
 # ============================================================
 
 using HaloArrays
-using OhMyThreads: tforeach, tmapreduce, @tasks
 using Printf
 
 println("Julia threads available: ", Threads.nthreads())
@@ -68,10 +67,15 @@ println("storage per tile: ", storage_size(u))   # tile_size + 2*halo in each di
 # 2. TILE LOOP PATTERN
 # ============================================================
 #
-# Work on a ThreadedHaloArray by iterating over tile IDs.
+# Underneath, work on a ThreadedHaloArray iterates over tile IDs.
 # tile_parent(u, tile_id) returns the raw storage array for that
 # tile, including its ghost cells.  interior_range(u) gives the
 # ghost-free index range — it is the same for every tile.
+#
+# You rarely write this loop yourself: foreach_block (section 4) does
+# the tile lookup for you and runs the tiles on the array's thread
+# backend, and fill_from_global_indices! does the fill below in one
+# call.  It is spelled out here once to show what a tile is.
 
 println()
 println("=" ^ 60)
@@ -142,7 +146,10 @@ if tile_count(u) >= 2
     println("match: ", tile1_last_interior == tile2_left_ghost)
 end
 
-# Async halo exchange (overlap sync with independent computation)
+# The split form of synchronize_halo!, for code shared with the MPI backend
+# (where the messages travel while the ghost-free work runs).  Between tiles
+# nothing is deferred: start_halo_exchange! does the whole in-memory copy and
+# finish_halo_exchange! returns at once.
 start_halo_exchange!(u)
 # ... ghost-free local work here ...
 finish_halo_exchange!(u)
@@ -155,11 +162,18 @@ boundary_condition!(u)
 # ∂u/∂t + ∂(u²/2)/∂x = 0   on [0,1] periodic
 # using an explicit Euler + Rusanov flux scheme.
 #
-# The parallel loop uses @tasks (OhMyThreads) to dispatch each
-# tile to a thread.  Note the absence of synchronisation inside
-# the loop — each thread reads its own tile's ghost cells (filled
-# by synchronize_halo! before the loop) and writes only to its
-# own tile's interior.
+# The flux loop is a block loop: foreach_block hands the kernel one
+# block per tile and runs the tiles on the array's thread backend.
+# Note the absence of synchronisation inside the loop — each tile
+# reads its own ghost cells (filled by synchronize_halo! before the
+# loop) and writes only to its own block.
+#
+# interior_faces(s, 1) lists the lower cell IL of every face of the
+# block, the faces on its boundary included; IR = IL + e is the upper
+# cell.  The flux through a face leaves IL and enters IR.  On a face
+# between two tiles one of the two is a ghost cell: both tiles
+# compute that flux, and each keeps the half that lands in a cell it
+# owns.
 
 println()
 println("=" ^ 60)
@@ -169,38 +183,26 @@ println("=" ^ 60)
 @inline rusanov_flux(ul, ur) =
     0.5*(0.5*ul^2 + 0.5*ur^2) - 0.5*max(abs(ul), abs(ur))*(ur - ul)
 
-function burgers_rhs_tile!(du_data, u_data, ranges::FaceRanges, invdx)
-    e = unit_vector(ranges, 1)
-    for IL in interior_faces(ranges, 1)
-        IR = IL + e
-        f = rusanov_flux(u_data[IL], u_data[IR]) * invdx
-        du_data[IL] -= f
-        du_data[IR] += f
+# du = -∂f/∂x, accumulated face by face.
+function burgers_rhs!(du, u, dx)
+    fill!(du, zero(eltype(du)))
+    synchronize_halo!(u)
+    invdx = inv(dx)
+    foreach_block(du, u) do d, s
+        e = unit_vector(s, 1)
+        for IL in interior_faces(s, 1)
+            IR = IL + e
+            f = rusanov_flux(s[IL], s[IR]) * invdx
+            d[IL] -= f
+            d[IR] += f
+        end
     end
-    return du_data
+    return du
 end
 
 function burgers_step_threaded!(u_next, u, du, dt, dx)
-    fill!(du, 0)
-    synchronize_halo!(u)
-
-    fr    = FaceRanges(u)
-    range = interior_range(u)
-    invdx = inv(dx)
-
-    @tasks for tile_id in 1:tile_count(u)
-        burgers_rhs_tile!(tile_parent(du, tile_id), tile_parent(u, tile_id), fr, invdx)
-    end
-
-    @tasks for tile_id in 1:tile_count(u)
-        d_old  = tile_parent(u,      tile_id)
-        d_next = tile_parent(u_next, tile_id)
-        du_d   = tile_parent(du,     tile_id)
-        for I in CartesianIndices(range)
-            d_next[I] = d_old[I] + dt * du_d[I]
-        end
-    end
-
+    burgers_rhs!(du, u, dx)
+    u_next .= u .+ dt .* du          # broadcast: every tile's interior, on the thread backend
     return u_next
 end
 
@@ -217,9 +219,9 @@ function run_burgers_threaded(; nx_global=200, steps=300, cfl=0.4,
     dx = 1.0 / nx_global
     dt = cfl * dx / 1.5
 
-    for I in CartesianIndices(axes(u))
+    fill_from_global_indices!(u) do I
         x = (I[1] - 0.5) / nx_global
-        u[Tuple(I)...] = 0.5 + exp(-100*(x - 0.35)^2)
+        0.5 + exp(-100*(x - 0.35)^2)
     end
     synchronize_halo!(u)
     m0 = sum(u)
@@ -258,10 +260,7 @@ state = MultiHaloArray(ThreadedHaloArray, Float64, tile_size, 1;
         vel = ((Periodic(), Periodic()),),
     ))
 
-for I in CartesianIndices(axes(state.rho))
-    state.rho[Tuple(I)...] = 1.0
-    state.vel[Tuple(I)...] = Float64(I[1]) / nx
-end
+fill_from_global_indices!(I -> (1.0, Float64(I[1]) / nx), state)   # (rho, vel) at global cell I
 synchronize_halo!(state)        # exchanges rho AND vel in one call
 
 println("tile_count(state) : ", tile_count(state))

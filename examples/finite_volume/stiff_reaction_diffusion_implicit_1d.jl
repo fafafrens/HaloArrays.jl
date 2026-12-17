@@ -14,11 +14,11 @@
 #     coordinate-free `HaloCG`/`HaloGMRES`/`HaloBiCGStab` work the same way and
 #     add left preconditioning and workspace caching.
 #
-# Only the state *constructor* changes between backends — the RHS is
-# backend-agnostic (it loops over storage tiles: one for Local/MPI, many for
-# Threaded), and the solver and physics are identical. This file runs the Local
-# and Threaded backends; the distributed (MPI) version is the companion
-# `stiff_reaction_diffusion_implicit_mpi_1d.jl`.
+# Only the state *constructor* changes between backends — the RHS is written
+# for one block and runs on every block (one for Local/MPI, one per tile, in
+# parallel, for Threaded), and the solver and physics are identical. This file
+# runs the Local and Threaded backends; the distributed (MPI) version is the
+# companion `stiff_reaction_diffusion_implicit_mpi_1d.jl`.
 
 using HaloArrays
 using OrdinaryDiffEq
@@ -28,22 +28,21 @@ using Printf
 
 const D = 1.0
 const R = 8.0
-const E1 = CartesianIndex(1)
 
 ic(x) = 0.1 + 0.8 * exp(-50 * (x - 0.5)^2)          # a localized bump
 
-# Backend-agnostic RHS. Loop over the storage tiles — `tile_count` is 1 for a
-# LocalHaloArray or a distributed HaloArray (its sole tile is the whole padded
-# block / this rank's block) and many for a ThreadedHaloArray — and apply the
-# stencil to each tile's padded array. `synchronize_halo!` fills ghosts (also on
-# the ForwardDiff Duals during the Jacobian-vector products).
+# Backend-agnostic RHS. The stencil is written for one block; `foreach_block`
+# runs it on the single block of a LocalHaloArray or of a distributed HaloArray
+# (this rank's block) and on every tile of a ThreadedHaloArray, on its thread
+# backend. `synchronize_halo!` fills ghosts (also on the ForwardDiff Duals
+# during the Jacobian-vector products).
 function rhs!(du, u, p, t)
     dx2inv = p
     synchronize_halo!(u)
-    for tile in 1:tile_count(u)
-        s = tile_parent(u, tile); d = tile_parent(du, tile)
-        @inbounds for I in CartesianIndices(interior_range(u))
-            d[I] = D * (s[I - E1] - 2s[I] + s[I + E1]) * dx2inv + R * s[I] * (1 - s[I])
+    foreach_block(du, u) do d, s
+        e = unit_vector(s, 1)
+        @inbounds for I in interior_cells(s)
+            d[I] = D * (s[I - e] - 2s[I] + s[I + e]) * dx2inv + R * s[I] * (1 - s[I])
         end
     end
     return nothing

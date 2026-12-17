@@ -9,8 +9,6 @@ if !MPI.Initialized()
     MPI.Init()
 end
 
-const _HydroFlatBackend = Union{MPIHaloBackend,LocalHaloBackend}
-
 ideal_hydro_boundary_conditions(boundary_condition) = (;
     rho=boundary_condition,
     mx=boundary_condition,
@@ -51,49 +49,33 @@ function rusanov_flux(UL, UR, dim, gamma)
            0.5 * speed * (UR - UL)
 end
 
-function apply_hydro_fluxes!(du_data, u_data, ranges::FaceRanges, dim, scale, gamma)
-    offset = unit_vector(ranges, dim)
+# Conservative face sweep along `dim` on one block: each face subtracts its
+# Rusanov flux from the cell below it and adds it to the cell above, for all
+# four conserved fields at once.
+function apply_hydro_fluxes!(d, s, dim, scale, gamma)
+    e = unit_vector(s, dim)
 
-    @inbounds for IL in interior_faces(ranges, dim)
-        IR = IL + offset
-        F = scale * rusanov_flux(sitevector(u_data, IL), sitevector(u_data, IR), dim, gamma)
-        siteview(du_data, IL) .-= F
-        siteview(du_data, IR) .+= F
+    @inbounds for IL in interior_faces(s, dim)
+        IR = IL + e
+        F = scale * rusanov_flux(sitevector(s, IL), sitevector(s, IR), dim, gamma)
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
     end
 
-    return du_data
+    return d
 end
 
-function _ideal_hydro_rhs!(::_HydroFlatBackend, du, u, p)
-    ranges = FaceRanges(u)
-    u_data = field_storages(u)
-    du_data = field_storages(du)
-
-    apply_hydro_fluxes!(du_data, u_data, ranges, 1, inv(p.dx), p.gamma)
-    apply_hydro_fluxes!(du_data, u_data, ranges, 2, inv(p.dy), p.gamma)
-
-    return du
-end
-
-function _ideal_hydro_rhs!(::ThreadedHaloBackend, du, u, p)
-    ranges = FaceRanges(u)
-
-    tile_foreach(u) do tile_id
-        u_data = tile_parent(u, tile_id)
-        du_data = tile_parent(du, tile_id)
-        apply_hydro_fluxes!(du_data, u_data, ranges, 1, inv(p.dx), p.gamma)
-        apply_hydro_fluxes!(du_data, u_data, ranges, 2, inv(p.dy), p.gamma)
-    end
-
-    return du
-end
-
-_ideal_hydro_rhs!(du, u, p) = _ideal_hydro_rhs!(halo_backend(u), du, u, p)
-
+# dU/dt = −∂_x F_x − ∂_y F_y: an x sweep and a y sweep on every block.
 function ideal_hydro_rhs!(du, u, p, t)
     fill!(du, zero(eltype(du)))
     synchronize_halo!(u)
-    return _ideal_hydro_rhs!(du, u, p)
+
+    foreach_block(du, u) do d, s
+        apply_hydro_fluxes!(d, s, 1, inv(p.dx), p.gamma)
+        apply_hydro_fluxes!(d, s, 2, inv(p.dy), p.gamma)
+    end
+
+    return du
 end
 
 function initial_hydro_state(global_i, global_j, nx, ny, gamma)
@@ -110,55 +92,12 @@ function initial_hydro_state(global_i, global_j, nx, ny, gamma)
     return rho, rho * vx, rho * vy, energy
 end
 
-function fill_pressure_bump!(::_HydroFlatBackend, u; gamma=1.4)
+function fill_pressure_bump!(u; gamma=1.4)
     nx, ny = size(u[:rho])
-    h = halo_width(u[:rho])
-    data = field_storages(u)
-
-    @inbounds for I in CartesianIndices(interior_range(u[:rho]))
-        storage_i, storage_j = Tuple(I)
-        global_i, global_j = interior_to_global_index(u[:rho], (storage_i - h[1], storage_j - h[2]))
-        rho, mx, my, energy = initial_hydro_state(global_i, global_j, nx, ny, gamma)
-
-        data.rho[I] = rho
-        data.mx[I] = mx
-        data.my[I] = my
-        data.energy[I] = energy
-    end
-
+    fill_from_global_indices!(I -> initial_hydro_state(I[1], I[2], nx, ny, gamma), u)
     synchronize_halo!(u)
     return u
 end
-
-function fill_pressure_bump!(::ThreadedHaloBackend, u; gamma=1.4)
-    nx, ny = size(u[:rho])
-    h = halo_width(u[:rho])
-    tile_cells = tile_size(u[:rho])
-
-    tile_foreach(u) do tile_id
-        data = tile_parent(u, tile_id)
-        coord = tile_coordinates(u, tile_id)
-
-        @inbounds for I in CartesianIndices(interior_range(u[:rho]))
-            storage_i, storage_j = Tuple(I)
-            owned_i = storage_i - h[1]
-            owned_j = storage_j - h[2]
-            global_i = (coord[1] - 1) * tile_cells[1] + owned_i
-            global_j = (coord[2] - 1) * tile_cells[2] + owned_j
-            rho, mx, my, energy = initial_hydro_state(global_i, global_j, nx, ny, gamma)
-
-            data.rho[I] = rho
-            data.mx[I] = mx
-            data.my[I] = my
-            data.energy[I] = energy
-        end
-    end
-
-    synchronize_halo!(u)
-    return u
-end
-
-fill_pressure_bump!(u; gamma=1.4) = fill_pressure_bump!(halo_backend(u), u; gamma)
 
 function max_signal_speed(u, gamma)
     return mapreduce(

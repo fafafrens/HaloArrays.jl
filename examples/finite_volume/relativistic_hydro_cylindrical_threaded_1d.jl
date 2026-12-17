@@ -9,21 +9,24 @@
 # axis BC), but the state is a ThreadedHaloArray decomposed into tiles along the
 # radius, and the per-cell work (source + flux) runs per tile in parallel.
 #
-# What changes versus the serial/MPI version:
+# What changes versus relativistic_hydro_cylindrical_1d.jl:
 #  * Threading does NOT hide communication — the inter-tile halo exchange is a
 #    synchronous shared-memory copy (no async transfer to overlap). The win is
-#    parallelism of the per-cell loops, via tile_foreach over the tiles.
-#  * Each cell's radius needs its GLOBAL index. With the tile decomposition that
-#    is interior_to_global_index(field, tile_id, owned_idx) — the per-tile mapping,
-#    uniform with HaloArray/LocalHaloArray.
+#    parallelism of the per-cell loops: `foreach_block` runs the kernel on every
+#    tile, on the state's thread backend.
+#  * Source and flux are done in ONE pass over each tile, after the ghosts are
+#    filled, instead of two passes around a split exchange.
+#  * Each cell's radius needs its GLOBAL index: `global_index(s, I)`, the same
+#    call on a tile, on a single block and on an MPI rank.
 #  * The inter-tile face flux is not double-counted: each tile updates only its
 #    owned cells, so a shared face contributes -F to one tile's last cell and +F
 #    to the neighbour's first cell — exactly conservative.
 #
-# Self-contained: HaloArrays, Printf, StaticArrays.
+# Self-contained: HaloArrays, MPI, Printf, StaticArrays.
 # ============================================================
 
 using HaloArrays
+using MPI
 using Printf
 using StaticArrays
 
@@ -107,42 +110,32 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ─── Per-tile geometric source (SETS du on one tile's owned cells) ────────────
-#
-# `r_of(I)` maps a storage-frame owned index in this tile to its physical radius.
+# ─── Geometric source on one block (SETS du on the block's owned cells) ───────
 
-@inline function set_geometric_source_tile!(du_data, u_data, eos, cells, r_of)
-    @inbounds for I in cells
-        U = sitevector(u_data, I)
+@inline function set_geometric_source!(d, s, eos, r_min, dr)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
         _, _, v = prim_from_cons(eos, U)
-        siteview(du_data, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r_of(I))
+        r = r_min + (global_index(s, I)[1] - 0.5) * dr
+        siteview(d, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
     end
-    return du_data
+    return d
 end
 
-# ─── RHS: per-tile source + flux in parallel ──────────────────────────────────
+# ─── RHS: source + flux, one pass per tile, tiles in parallel ─────────────────
 
 function rel_rhs!(du, u, eos, r_min, dr)
     synchronize_halo!(u)                       # inter-tile copies + axis/outflow BC
-    fr    = FaceRanges(u)
-    cells = interior_cells(CellRanges(u))     # per-tile owned cells (same each tile)
-    h     = halo_width(u.N, 1)
-
-    tile_foreach(u) do t                       # on the state's thread backend
-        s, d = tile_parent(u, t), tile_parent(du, t)   # NamedTuples of this tile's arrays
-        # global index of this tile's first owned cell − 1, via the uniform API
-        offset = interior_to_global_index(u.N, t, (1,))[1] - 1
-        set_geometric_source_tile!(d, s, eos, cells,
-            I -> r_min + (offset + (I[1] - h) - 0.5) * dr)        # du = S(U, r)
-        e, scale = unit_vector(fr, 1), inv(dr)
-        @inbounds for IL in interior_faces(fr, 1)       # du += -∂_r F
+    foreach_block(du, u) do d, s
+        set_geometric_source!(d, s, eos, r_min, dr)     # du = S(U, r)
+        e, scale = unit_vector(s, 1), inv(dr)
+        @inbounds for IL in interior_faces(s, 1)        # du += -∂_r F
             IR = IL + e
             F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
             siteview(d, IL) .-= F
             siteview(d, IR) .+= F
         end
     end
-
     return du
 end
 
@@ -154,28 +147,46 @@ function ssprk2_step!(u, u1, du, eos, r_min, dr, dt)
     return u
 end
 
-# ─── Diagnostics (serial reduction over tiles; area-weighted integrals) ───────
+# ─── Diagnostics (area-weighted integrals, reduced over the tiles) ────────────
 
-function diagnostics(u, eos, r_min, dr)
-    h = halo_width(u.N, 1)
-    cells = interior_cells(CellRanges(u))
-    charge = 0.0; energy = 0.0; vmax = 0.0
-    for tile_id in 1:tile_count(u)
-        d = tile_parent(u, tile_id)
-        offset = interior_to_global_index(u.N, tile_id, (1,))[1] - 1
-        @inbounds for I in cells
-            U = sitevector(d, I)
-            _, _, v = prim_from_cons(eos, U)
-            r = r_min + (offset + (I[1] - h) - 0.5) * dr
-            charge += U[1] * r * dr
-            energy += U[3] * r * dr
-            vmax    = max(vmax, abs(v))
-        end
+# (∫N r dr, ∫E r dr, max |v|) of one block; the radius comes from the global
+# cell index.
+function block_diagnostics(s, eos, r_min, dr)
+    charge = energy = vmax = zero(dr)
+    @inbounds for I in interior_cells(s)
+        U = sitevector(s, I)
+        _, _, v = prim_from_cons(eos, U)
+        r = r_min + (global_index(s, I)[1] - 0.5) * dr
+        charge += U[1] * r * dr        # ∫ N r dr
+        energy += U[3] * r * dr        # ∫ E r dr
+        vmax    = max(vmax, abs(v))
     end
     return charge, energy, vmax
 end
 
+sum_sum_max(a, b) = (a[1] + b[1], a[2] + b[2], max(a[3], b[3]))
+
+# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
+# array are combined here.
+across_ranks(x, op, ::Nothing) = x
+across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
+
+function diagnostics(u, eos, r_min, dr)
+    charge, energy, vmax = mapreduce_block(s -> block_diagnostics(s, eos, r_min, dr), sum_sum_max, u)
+    comm = communicator(u)
+    return across_ranks(charge, +, comm), across_ranks(energy, +, comm), across_ranks(vmax, max, comm)
+end
+
 # ─── Driver ───────────────────────────────────────────────────────────────────
+
+# Hot core (r < r_mid) / cool halo, at rest; states given as (n, p):
+# T = p/n, μ = T·ln(n/(A T³)).
+function blast_state(eos, r, r_mid)
+    n, p = r < r_mid ? (1.0, 1.0) : (0.125, 0.1)
+    T = p / n
+    μ = T * log(n / (eos.A * T^3))
+    return cons_from_prim(eos, T, μ, 0.0)
+end
 
 function run_cylindrical_blast_threaded(; A=1.0, nx=400, ntiles=max(1, Threads.nthreads()),
         cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, t_end=0.40)
@@ -193,22 +204,7 @@ function run_cylindrical_blast_threaded(; A=1.0, nx=400, ntiles=max(1, Threads.n
     u1 = similar(u)
     du = similar(u)
 
-    # Initial condition: hot core (r < r_mid) / cool halo, per global radius.
-    h = halo_width(u.N, 1)
-    for tile_id in 1:tile_count(u)
-        dN = tile_parent(u.N, tile_id)
-        dM = tile_parent(u.M, tile_id)
-        dE = tile_parent(u.E, tile_id)
-        for oi in 1:tile_size(u)[1]
-            gi = interior_to_global_index(u.N, tile_id, (oi,))[1]
-            r  = r_min + (gi - 0.5) * dr
-            n, p = r < r_mid ? (1.0, 1.0) : (0.125, 0.1)
-            T = p / n
-            μ = T * log(n / (A * T^3))
-            U = cons_from_prim(eos, T, μ, 0.0)
-            dN[oi + h] = U[1]; dM[oi + h] = U[2]; dE[oi + h] = U[3]
-        end
-    end
+    fill_from_global_indices!(I -> blast_state(eos, r_min + (I[1] - 0.5) * dr, r_mid), u)
     synchronize_halo!(u)
 
     q0, e0, _ = diagnostics(u, eos, r_min, dr)
