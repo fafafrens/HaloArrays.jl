@@ -281,6 +281,20 @@ kernel runs. [`mapreduce_block`](@ref)`(f, op, arrays...)` applies `f` to
 every block and reduces the results over the whole domain: over the tiles and,
 on MPI, over the ranks, like `sum` and `mapreduce`.
 
+A [`CellGeometry`](@ref) goes into the same call and arrives as the geometry
+of the block, so the metric helpers take the storage index alone on every
+backend, and `eltype(s)` gives the type for an accumulator:
+
+```julia
+heat_content(u, g) = mapreduce_block(+, u, g) do s, gb
+    acc = zero(eltype(s))
+    @inbounds for I in interior_cells(s)
+        acc += s[I] * cell_volume(gb, I)        # also face_area(gb, Dim(1), I), cell_center(gb, I), gb.r[I]
+    end
+    acc
+end
+```
+
 The block is resolved once, before the kernel's loop. That is the point of it
 on threaded storage: a loop that looks its tile up at every access reloads it
 after every store (a 2-D relativistic flux loop ran 2.7 times slower that

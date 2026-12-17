@@ -77,6 +77,11 @@ MPI.Initialized() || MPI.Init()
         gh = adapt(Array, gd)                    # and back to the host
         @test gh isa CellGeometry{Polar} && parent(gh.r) isa Array
         @test cell_volume(gh, CartesianIndex(2, 2)) == cell_volume(g, CartesianIndex(2, 2))
+        # the geometry of a block moves to the device like a block does
+        gb = HaloArrays._block(g, CellRanges(parent(g)), 1)
+        gbd = adapt(JLArray, gb)
+        @test gbd isa CellGeometry{Polar} && parent(parent(gbd).r) isa JLArray
+        @test cell_volume(adapt(Array, gbd), CartesianIndex(2, 2)) == cell_volume(g, CartesianIndex(2, 2))
     end
 
     @testset "BLAS-1 on a device parent (Array-gated kernels fall back correctly)" begin

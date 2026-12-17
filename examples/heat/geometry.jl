@@ -1,6 +1,5 @@
 using Printf
 using StaticArrays
-using OhMyThreads: @tasks
 
 include("common.jl")
 
@@ -16,61 +15,46 @@ include("common.jl")
 # the finite-difference stencil of common.jl (checked below to round-off); on a
 # polar disk with a graded radial axis the same kernel conserves the heat
 # content Σ u V exactly, with no special treatment of the axis (its faces have
-# zero area). One kernel serves LocalHaloArray and ThreadedHaloArray: the
-# geometry helpers take the tile id as their last argument, and the geometry carries
-# its coordinate system, so the kernel never names it.
+# zero area). One kernel serves every backend: `foreach_block` hands it the
+# geometry of the block together with the blocks of the arrays, and the
+# geometry carries its coordinate system, so the kernel names neither a tile
+# nor the system.
 
 # ---- kernel -----------------------------------------------------------------
 
 # Net diffusive flux into cell I through its 2N faces, per unit volume.
 # `map_dims` hands the do-block a static `Dim`, so every helper call resolves
 # at compile time and the kernel is allocation-free.
-@inline function fv_laplacian(old, g, I::CartesianIndex{N}, tile) where {N}
+@inline function fv_laplacian(old, g, I::CartesianIndex{N}) where {N}
     flux = sum(map_dims(Val(N)) do D
         e = unit_vector(Val(N), D)
         Ip, Im = I + e, I - e
-        @inbounds (face_area(g, D, I, tile) * (old[Ip] - old[I]) / face_distance(g, D, I, tile) -
-                   face_area(g, D, Im, tile) * (old[I] - old[Im]) / face_distance(g, D, Im, tile))
+        @inbounds (face_area(g, D, I) * (old[Ip] - old[I]) / face_distance(g, D, I) -
+                   face_area(g, D, Im) * (old[I] - old[Im]) / face_distance(g, D, Im))
     end)
-    return flux / cell_volume(g, I, tile)
+    return flux / cell_volume(g, I)
 end
-
-function _fv_heat_tile!(next, old, g, alpha, dt, rng, tile)
-    @inbounds for I in CartesianIndices(rng)
-        next[I] = old[I] + alpha * dt * fv_laplacian(old, g, I, tile)
-    end
-    return next
-end
-
-# The tile id the geometry helpers need: a tile index on a threaded array,
-# `nothing` on a single block (the one "tile" of tile_parent).
-_geometry_tile(::ThreadedHaloArray, t) = t
-_geometry_tile(u, t) = nothing
 
 function fv_heat_step!(u_next, u_old, g, alpha, dt)
-    rng = interior_range(u_old)
-    @tasks for t in 1:tile_count(u_old)
-        _fv_heat_tile!(tile_parent(u_next, t), tile_parent(u_old, t), g, alpha, dt,
-            rng, _geometry_tile(u_old, t))
+    foreach_block(u_next, u_old, g) do next, old, gb
+        @inbounds for I in interior_cells(old)
+            next[I] = old[I] + alpha * dt * fv_laplacian(old, gb, I)
+        end
     end
     return u_next
 end
 
 # Σ_faces A_f / d_f of cell I.
-@inline face_weights(g, I::CartesianIndex{N}, tile) where {N} = sum(map_dims(Val(N)) do D
+@inline face_weights(g, I::CartesianIndex{N}) where {N} = sum(map_dims(Val(N)) do D
     Im = I - unit_vector(Val(N), D)
-    face_area(g, D, I, tile) / face_distance(g, D, I, tile) +
-    face_area(g, D, Im, tile) / face_distance(g, D, Im, tile)
+    face_area(g, D, I) / face_distance(g, D, I) +
+    face_area(g, D, Im) / face_distance(g, D, Im)
 end)
 
 # Explicit Euler is stable while α dt Σ_faces A_f / (d_f V_I) ≤ 1 in every cell.
 function fv_stable_dt(u, g, alpha; cfl=0.8)
-    worst = 0.0
-    for t in 1:tile_count(u)
-        tile = _geometry_tile(u, t)
-        for I in CartesianIndices(interior_range(u))
-            worst = max(worst, face_weights(g, I, tile) / cell_volume(g, I, tile))
-        end
+    worst = mapreduce_block(max, u, g) do s, gb
+        maximum(I -> face_weights(gb, I) / cell_volume(gb, I), interior_cells(s))
     end
     return cfl / (alpha * worst)
 end
@@ -95,12 +79,10 @@ _embed(::Cartesian, c) = c
 _embed(::Polar, c) = SVector(c[1] * cos(c[2]), c[1] * sin(c[2]))
 
 function fill_gaussian!(u, g, x0; width, baseline=1.0, amplitude=1.0)
-    for t in 1:tile_count(u)
-        tile = _geometry_tile(u, t)
-        data = tile_parent(u, t)
-        for I in CartesianIndices(interior_range(u))
-            x = _embed(coordinate_system(g), cell_center(g, I, tile))
-            data[I] = baseline + amplitude * exp(-sum(abs2, x - x0) / width^2)
+    foreach_block(u, g) do s, gb
+        for I in interior_cells(s)
+            x = _embed(coordinate_system(gb), cell_center(gb, I))
+            s[I] = baseline + amplitude * exp(-sum(abs2, x - x0) / width^2)
         end
     end
     synchronize_halo!(u)
@@ -108,16 +90,8 @@ function fill_gaussian!(u, g, x0; width, baseline=1.0, amplitude=1.0)
 end
 
 # Σ u V over the interior: the conserved quantity of the scheme.
-function heat_content(u, g)
-    total = 0.0
-    for t in 1:tile_count(u)
-        tile = _geometry_tile(u, t)
-        data = tile_parent(u, t)
-        for I in CartesianIndices(interior_range(u))
-            total += data[I] * cell_volume(g, I, tile)
-        end
-    end
-    return total
+heat_content(u, g) = mapreduce_block(+, u, g) do s, gb
+    sum(I -> s[I] * cell_volume(gb, I), interior_cells(s))
 end
 
 # ---- (1) uniform Cartesian grid: finite volume == finite difference ---------
@@ -148,12 +122,13 @@ const DISK_BC   = ((Reflecting(), Reflecting()), (Periodic(), Periodic()))   # n
 # centred face gradient is only first-order accurate (the face is not midway
 # between the two centres), which adds a local O(Δh) residual of its own.
 function harmonic_residual(u, g)
-    data = parent(u)
-    for I in CartesianIndices(data)
-        c = cell_center(g, I)
-        data[I] = c[1]^2 * cos(2c[2])
+    return mapreduce_block(max, u, g) do s, gb
+        for I in CartesianIndices(parent(s))             # ghosts too: the exact function
+            c = cell_center(gb, I)
+            s[I] = c[1]^2 * cos(2c[2])
+        end
+        maximum(I -> abs(fv_laplacian(s, gb, I)), interior_cells(s))
     end
-    return maximum(abs(fv_laplacian(data, g, I, nothing)) for I in CartesianIndices(interior_range(u)))
 end
 
 function disk_run(u; nt=200, alpha=0.05)

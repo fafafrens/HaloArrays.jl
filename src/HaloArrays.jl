@@ -21,7 +21,6 @@ include("cell_kernel_windows.jl")
 include("interior_broadcast.jl")
 include("interior_broadcast_marray.jl")
 include("boundary.jl")
-include("block.jl")
 include("halo_exchange.jl")
 include("gather.jl")
 include("reduction.jl")
@@ -30,6 +29,7 @@ include("krylov.jl")       # HaloArrays.Krylov: cg!/minres!/bicgstab!/gmres!/fgm
 include("linearsolve.jl")
 include("mpi_support.jl")
 include("grid.jl")
+include("block.jl")          # after grid.jl: a block loop also takes a CellGeometry
 include("adapt.jl")
 include("hdf5_api.jl")   # HDF5 I/O stubs; methods in ext/HaloArraysHDF5Ext.jl (weakdep)
 
