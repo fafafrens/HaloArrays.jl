@@ -1,8 +1,7 @@
 # GPU stencil launches on a halo array, any dimension: Cartesian addressing
 # (`cell_index`, neighbours at `I ± eμ`) vs linear-index addressing
-# (`linear_cell_window`, neighbours at `i ± sμ`), plus the main-branch `mod(·, 2)`
-# colored map against the current `& 1`. Every variant does the same arithmetic in
-# the same order, so the results are checked to be bit-identical.
+# (`linear_cell_window`, neighbours at `i ± sμ`). Both variants do the same
+# arithmetic in the same order, so the results are checked to be bit-identical.
 #
 #   julia --project=examples benchmark/gpu_linear_cell_window.jl                  # Metal
 #   julia --project=@haloarrays-cuda benchmark/gpu_linear_cell_window.jl --backend=cuda --eltypes=Float32,Float64
@@ -28,14 +27,6 @@ else
     error("--backend must be metal or cuda, got $BACKEND")
 end
 
-# the colored map of the main branch (before the `& 1` change), for the comparison
-@inline function cell_index_mod(region::CellCheckerboard{N,C}, J::NTuple{N,<:Integer}) where {N,C}
-    first_tuple = Tuple(region.first)
-    base = ntuple(d -> first_tuple[d] + (d == C ? 2 * (Int(J[d]) - 1) : Int(J[d]) - 1), Val(N))
-    delta = mod(region.color - region.parity - sum(base), 2)
-    return ntuple(d -> base[d] + (d == C ? delta : 0), Val(N))
-end
-
 # damped nearest-neighbour average; identical expression in every kernel
 @inline function stencil(ϕ, ϕ₊, ϕ₋, ω)
     d = length(ϕ₊)
@@ -43,17 +34,6 @@ end
 end
 
 # ---- one checkerboard color, in place --------------------------------------
-
-@kernel function colored_cartesian_mod!(u, region, e, ω)
-    J = @index(Global, NTuple)
-    Is = cell_index_mod(region, J)
-    if is_cell_index_inbounds(region, Is)
-        @inbounds begin
-            I = CartesianIndex(Is)
-            u[I] = stencil(u[I], map(eμ -> u[I + eμ], e), map(eμ -> u[I - eμ], e), ω)
-        end
-    end
-end
 
 @kernel function colored_cartesian!(u, region, e, ω)
     J = @index(Global, NTuple)
@@ -121,20 +101,15 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
     ω = T(0.5)
     seed = T.(rand(ntuple(_ -> L + 2, N)...))
     make() = LocalHaloArray(device_array(copy(seed)), 1, :periodic)
-    u_mod, u_cart, u_lin = make(), make(), make()
-    backend = KA.get_backend(parent(u_mod))
-    e = unit_vector(u_mod)
-    ranges = CellRanges(u_mod)
+    u_cart, u_lin = make(), make()
+    backend = KA.get_backend(parent(u_cart))
+    e = unit_vector(u_cart)
+    ranges = CellRanges(u_cart)
     regions = (interior_cell_window(ranges, 0), interior_cell_window(ranges, 1))
     windows = (linear_cell_window(u_lin, 0), linear_cell_window(u_lin, 1))
-    k_mod!, k_cart!, k_lin! = colored_cartesian_mod!(backend), colored_cartesian!(backend), colored_linear!(backend)
+    k_cart!, k_lin! = colored_cartesian!(backend), colored_linear!(backend)
 
     # one timing unit: color 0 + color 1, each after its halo refresh
-    t_mod = time_sweeps(backend; steps, samples, warmups) do
-        for c in 1:2
-            synchronize_halo!(u_mod); k_mod!(parent(u_mod), regions[c], e, ω; ndrange=regions[c].size)
-        end
-    end
     t_cart = time_sweeps(backend; steps, samples, warmups) do
         for c in 1:2
             synchronize_halo!(u_cart); k_cart!(parent(u_cart), regions[c], e, ω; ndrange=regions[c].size)
@@ -145,7 +120,7 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
             synchronize_halo!(u_lin); k_lin!(parent(u_lin), windows[c], ω; ndrange=windows[c].size)
         end
     end
-    same_colored = Array(parent(u_mod)) == Array(parent(u_cart)) == Array(parent(u_lin))
+    same_colored = Array(parent(u_cart)) == Array(parent(u_lin))
 
     # out of place: the same source field, one destination per variant
     u = make(); synchronize_halo!(u)
@@ -164,20 +139,18 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
     sites = L^N
     per_site(times) = round(1e9 * median_value(times) / sites, digits=3)
     println("d=$N  L=$L  $T  ($(sites) sites)")
-    print_summary("colored cartesian mod", t_mod);   println("   ", per_site(t_mod), " ns/site")
-    print_summary("colored cartesian &1", t_cart);   println("   ", per_site(t_cart), " ns/site")
+    print_summary("colored cartesian", t_cart);      println("   ", per_site(t_cart), " ns/site")
     print_summary("colored linear", t_lin);          println("   ", per_site(t_lin), " ns/site")
     print_summary("full cartesian", t_fcart);        println("   ", per_site(t_fcart), " ns/site")
     print_summary("full linear", t_flin);            println("   ", per_site(t_flin), " ns/site")
-    println("  colored: &1 vs mod ", round(median_value(t_mod) / median_value(t_cart), digits=3),
-            "x,  linear vs mod ", round(median_value(t_mod) / median_value(t_lin), digits=3),
-            "x   |   full: linear vs cartesian ", round(median_value(t_fcart) / median_value(t_flin), digits=3), "x")
+    println("  linear vs cartesian: colored ", round(median_value(t_cart) / median_value(t_lin), digits=3),
+            "x,  full ", round(median_value(t_fcart) / median_value(t_flin), digits=3), "x")
     println("  bit-identical results: colored ", same_colored, ", full ", same_full)
     println()
 
     metadata = Dict{String,Any}("backend" => BACKEND, "device" => device_name(), "dims" => N,
                                 "size" => L, "eltype" => string(T), "steps_per_sample" => steps)
-    for (name, times) in (("colored_cartesian_mod", t_mod), ("colored_cartesian", t_cart), ("colored_linear", t_lin),
+    for (name, times) in (("colored_cartesian", t_cart), ("colored_linear", t_lin),
                           ("full_cartesian", t_fcart), ("full_linear", t_flin))
         push!(rows, benchmark_record("gpu_linear_cell_window", name, times; metadata))
     end
