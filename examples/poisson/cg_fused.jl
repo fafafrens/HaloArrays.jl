@@ -38,10 +38,8 @@
 # one kernel per block, the per-block results summed) instead of staying
 # coordinate-free — which is why the textbook version remains the reference.
 #
-# mapreduce_block reduces over the blocks of THIS process. The fused
-# reductions stay MPI-correct through one hook: `_sum_ranks` Allreduces the
-# two scalar accumulations on the MPI backend and is the identity elsewhere
-# (the textbook version gets this for free from the global dot/norm).
+# mapreduce_block is global like `dot` and `norm`: the per-block results are
+# summed over the tiles and, on the MPI backend, over the ranks.
 # ============================================================
 
 using HaloArrays
@@ -50,13 +48,6 @@ using MPI
 using Printf
 
 include("krylov_solvers.jl")        # the textbook cg! we compare against
-
-# ------------------------------------------------------------
-# Backend-generic scalar reduction across ranks
-# ------------------------------------------------------------
-
-_sum_ranks(_u, acc) = acc
-_sum_ranks(u::HaloArray, acc) = MPI.Allreduce(acc, +, communicator(u))
 
 # ------------------------------------------------------------
 # The operator: -∇² with the p·Ap inner product fused in
@@ -89,7 +80,7 @@ function mul_dot!(Ap, A::FusedLaplacian, p)
         end
         pAp
     end
-    return _sum_ranks(p, acc)
+    return acc
 end
 
 # The plain mul! (for the textbook cg! baseline) reuses the fused sweep.
@@ -110,7 +101,7 @@ function fused_update!(x, r, p, Ap, a)
         end
         rr
     end
-    return _sum_ranks(x, acc)
+    return acc
 end
 
 # ------------------------------------------------------------

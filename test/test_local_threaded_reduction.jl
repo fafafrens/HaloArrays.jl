@@ -115,8 +115,8 @@ using LinearAlgebra: dot, norm
     end
     # what replaces it: reduce the gathered array
     @test sum(gather_haloarray(threaded_u)) == sum(threaded_u) == 21
-    # ... or accumulate the profile per block (what scales on MPI, with an
-    # `MPI.Allreduce` of the small array over `communicator(u)`)
+    # ... or accumulate the profile per block (what scales on MPI: the reduction
+    # is global, see test_reduce.jl)
     @testset "profile through mapreduce_block: $(nameof(typeof(w)))" for w in (
             LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic),
             ThreadedHaloArray(Float64, (3, 2), 1; dims=(2, 2), boundary_condition=:periodic))

@@ -277,8 +277,9 @@ end
 The arrays of one call are indexed with the same storage index, so they must
 lay out their cells alike: the same block size and halo width, and on threaded
 arrays the same tiling and thread backend. Anything else is refused before the
-kernel runs. [`mapreduce_block`](@ref)`(f, op, arrays...)` reduces a value per
-block over the blocks of this process.
+kernel runs. [`mapreduce_block`](@ref)`(f, op, arrays...)` applies `f` to
+every block and reduces the results over the whole domain: over the tiles and,
+on MPI, over the ranks, like `sum` and `mapreduce`.
 
 The block is resolved once, before the kernel's loop. That is the point of it
 on threaded storage: a loop that looks its tile up at every access reloads it

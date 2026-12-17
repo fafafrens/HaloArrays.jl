@@ -103,11 +103,6 @@ function _fv_run_mpi_1d(fill_initial!, solve_problem!; nx, halo=1, boundary_cond
     return u, sol, info, initial_mass, _fv_mass(u, info.dx)
 end
 
-# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
-# array are combined here.
-_fv_across_ranks(x, op, ::Nothing) = x
-_fv_across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
-
 # max |u_i − exact_value(i, nx, args...)| over the whole grid, `i` the global cell index.
 function _fv_max_exact_error_1d(u, exact_value::F, args...) where {F}
     nx = size(u)[1]
@@ -120,7 +115,7 @@ function _fv_max_exact_error_1d(u, exact_value::F, args...) where {F}
         err
     end
 
-    return _fv_across_ranks(block_error, max, communicator(u))
+    return block_error
 end
 
 function _fv_root_print_summary(label, u, sol, info, initial_mass, final_mass; exact_error=nothing)
