@@ -406,52 +406,6 @@ function _check_multihaloarray_broadcast()
     return nothing
 end
 
-function _check_arrayofhaloarray_broadcast()
-    comm = MPI.COMM_WORLD
-    rank = MPI.Comm_rank(comm)
-
-    topology = CartesianTopology(comm, (0,); periodic=(true,))
-    arrays = [HaloArray(Float64, (4,), 1, topology; boundary_condition=((Periodic(), Periodic()),))
-              for _ in 1:2, _ in 1:2]
-
-    for I in CartesianIndices(arrays)
-        interior = interior_view(arrays[I])
-        for i in eachindex(interior)
-            interior[i] = 100 * I[1] + 10 * I[2] + rank + i
-        end
-    end
-
-    fields = ArrayOfHaloArray(arrays)
-    shifted = fields .+ 3
-    @test shifted isa ArrayOfHaloArray
-
-    for I in CartesianIndices(arrays)
-        expected = [100 * I[1] + 10 * I[2] + rank + i + 3 for i in 1:4]
-        @test collect(interior_view(shifted[I])) == expected
-    end
-
-    dest = similar(fields)
-    dest .= 2 .* fields .- shifted
-
-    for I in CartesianIndices(arrays)
-        expected = [100 * I[1] + 10 * I[2] + rank + i - 3 for i in 1:4]
-        @test collect(interior_view(dest[I])) == expected
-    end
-
-    MPI.Barrier(comm)
-    halo_exchange!(dest)
-    MPI.Barrier(comm)
-
-    left_rank = topology.neighbors[1][1]
-    right_rank = topology.neighbors[1][2]
-    for I in CartesianIndices(arrays)
-        @test parent(dest[I])[1] == 100 * I[1] + 10 * I[2] + left_rank + 4 - 3
-        @test parent(dest[I])[end] == 100 * I[1] + 10 * I[2] + right_rank + 1 - 3
-    end
-
-    return nothing
-end
-
 function _check_nested_multihaloarray_broadcast()
     comm = MPI.COMM_WORLD
     rank = MPI.Comm_rank(comm)
@@ -473,15 +427,16 @@ function _check_nested_multihaloarray_broadcast()
     end
 
     # a leaf beside a collection gets one axis over its 3 leaves
-    mixed = MultiHaloArray((; rho, q=ArrayOfHaloArray(q_arrays)))
+    q() = MultiHaloArray((; q1=q_arrays[1], q2=q_arrays[2]))
+    mixed = MultiHaloArray((; rho, q=q()))
     @test size(mixed) == (3, size(rho, 1))
     rs = mixed .+ 1
     @test collect(interior_view(rs.arrays.q[2])) == [200 + rank + i + 1 for i in 1:4]
-    fields = MultiHaloArray((; p=ArrayOfHaloArray([rho, copy(rho)]), q=ArrayOfHaloArray(q_arrays)))
+    fields = MultiHaloArray((; p=MultiHaloArray((; p1=rho, p2=copy(rho))), q=q()))
     @test size(fields) == (2, 2, size(rho, 1))
     shifted = fields .+ 4
     @test shifted isa MultiHaloArray
-    @test shifted.arrays.q isa ArrayOfHaloArray
+    @test shifted.arrays.q isa MultiHaloArray && propertynames(shifted.q) == (:q1, :q2)
     @test collect(interior_view(shifted.arrays.p[1])) == [rank + i + 4 for i in 1:4]
     @test collect(interior_view(shifted.arrays.q[1])) == [100 + rank + i + 4 for i in 1:4]
     @test collect(interior_view(shifted.arrays.q[2])) == [200 + rank + i + 4 for i in 1:4]
@@ -498,14 +453,14 @@ function _check_nested_multihaloarray_broadcast()
 
     @test parent(dest.arrays.p[1])[1] == 2 * (left_rank + 4) + 4
     @test parent(dest.arrays.p[1])[end] == 2 * (right_rank + 1) + 4
-    for c in eachindex(dest.arrays.q.arrays)
+    for c in 1:2
         @test parent(dest.arrays.q[c])[1] == 2 * (100 * c + left_rank + 4) + 4
         @test parent(dest.arrays.q[c])[end] == 2 * (100 * c + right_rank + 1) + 4
     end
-    # the gathered nested collection has the outer axis first
+    # the gathered nested collection is nested like the collection
     g = gather_haloarray(fields)
     if is_root(fields)
-        @test size(g.p) == (2, size(rho, 1)) && size(g.q) == (2, size(rho, 1))
+        @test size(g.p.p2) == (size(rho, 1),) && size(g.q.q1) == (size(rho, 1),)
     end
 
     return nothing
@@ -571,7 +526,6 @@ end
 @testset "MPI broadcast over halo arrays" begin
     _check_haloarray_broadcast()
     _check_multihaloarray_broadcast()
-    _check_arrayofhaloarray_broadcast()
     _check_nested_multihaloarray_broadcast()
 end
 

@@ -1,6 +1,5 @@
 # Spatial dimensionality / interior range come from the shared _spatial_*
-# helpers in abstract_haloarray.jl (single arrays, collections, and raw arrays
-# of fields).
+# helpers in abstract_haloarray.jl (single arrays and collections).
 
 @inline function _check_face_dim(halo, dim::Int)
     spatial_ndims = _spatial_ndims(halo)
@@ -58,7 +57,7 @@ dimension need halo width ≥ 1 in that dimension (the two boundary faces scatte
 into ghost cells): `interior_faces(ranges, dim)` throws for a dimension of
 width 0.
 
-For `MultiHaloArray` and `ArrayOfHaloArray`, the ranges are spatial only. Apply
+For a `MultiHaloArray` the ranges are spatial only. Apply
 them after selecting an individual field.
 
 [`interior_faces(ranges, dim)`](@ref interior_faces) gives every face touching the
@@ -134,8 +133,7 @@ end
 
 # Shared by face- and cell-range/region loops (defined here as face_ranges.jl is
 # included first). _spatial_ndims / _spatial_interior_range dispatch the spatial
-# dimensionality and interior range over single arrays, collections, and raw
-# field arrays.
+# dimensionality and interior range over single arrays and collections.
 @inline function _check_loop_color(color::Integer)
     (color == 0 || color == 1) ||
         throw(ArgumentError("color must be 0 or 1, got $color"))

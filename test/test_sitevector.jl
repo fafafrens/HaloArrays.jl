@@ -109,15 +109,6 @@ end
         siteview(t, It, 1) .= [1.0, 2.0, 3.0]
         @test (@inferred sitevector(t, It, 1)) === SVector(1.0, 2.0, 3.0)
         @test_throws ArgumentError sitevector(t, It)
-
-        # Array-backed field containers have a runtime field count: a clear error.
-        arr = ArrayOfHaloArray(LocalHaloArray, Float64, (4,), (6, 5), 1; boundary_condition=:periodic)
-        @test siteview(arr, I) isa AbstractArray                 # siteview itself is fine
-        err = try sitevector(arr, I); nothing catch e; e end
-        @test err isa ArgumentError && occursin("runtime number of fields", err.msg)
-        nested_arr = MultiHaloArray((; q = ArrayOfHaloArray([copy(c.E), copy(c.Mx)]), p = arr))
-        @test_throws ArgumentError siteview(nested_arr, I)       # nested: refused
-        @test siteview(nested_arr.p, I) isa AbstractArray
     end
 
     @testset "allocation" begin
@@ -222,12 +213,8 @@ end
         v .= copy(view(v, 3:-1:1))
         @test v == [4.0, -1.0, 5.0]
 
-        # Halo arrays keep their own methods; an array of storages is refused.
+        # Halo arrays keep their own methods.
         @test_throws ArgumentError sitevector(t, It)
-        arr = ArrayOfHaloArray(LocalHaloArray, Float64, (4,), (6, 5), 1; boundary_condition=:periodic)
-        @test_throws ArgumentError siteview(tile_parent(arr, 1), I)
-        @test_throws ArgumentError sitevector(tile_parent(arr, 1), I)
-        @test_throws ArgumentError sitevector((; p = tile_parent(arr, 1)), I)
 
         # A read-and-write tile loop: same result as the three-argument forms, no allocation.
         for backend in (SerialBackend(), ThreadsBackend())
@@ -333,16 +320,6 @@ end
         @test sitevector(mixed, I) === SVector(1.5, 2.5, 3.5, 4.5)
         qm .-= SVector(1.0, 1.0, 1.0, 1.0)
         @test sitevector(mixed, I) === SVector(0.5, 1.5, 2.5, 3.5)
-
-        # An Array-backed collection has a run-time field count: Base's loop, same results.
-        arr = ArrayOfHaloArray(LocalHaloArray, Float64, (4,), (6, 5), 1; boundary_condition=:periodic)
-        qa = siteview(arr, I)
-        qa .= SVector(1.0, 2.0, 3.0, 4.0); qa .+= SVector(1.0, 1.0, 1.0, 1.0)
-        @test qa == [2.0, 3.0, 4.0, 5.0]
-        mat = ArrayOfHaloArray(LocalHaloArray, Float64, (2, 2), (6, 5), 1; boundary_condition=:periodic)
-        qmat = siteview(mat, I)
-        qmat .= [1.0 3.0; 2.0 4.0]; qmat .*= 2
-        @test qmat == [2.0 6.0; 4.0 8.0]
     end
 
     @testset "more than 32 fields: no cliff" begin

@@ -6,6 +6,47 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** `ArrayOfHaloArray`, the collection that held its fields in an
+  `AbstractArray` and addressed them by index, is removed. Write instead:
+  - components used together at a cell (a vector, a matrix, the unknowns of one
+    stencil): one halo array with static cells,
+    `LocalHaloArray(SVector{4,Float32}, (nx, ny), 1; boundary_condition=:periodic)`;
+  - separate fields, or the state of an OrdinaryDiffEq integrator, of a Krylov
+    solver other than `cg!` or of a LinearSolve problem: a `MultiHaloArray`. `state[k]` returns field
+    `k` like `state.name`, and `fields=ntuple(k -> Symbol(:f, k), n)` names any
+    number of fields;
+  - independent copies of one field (replicas): one more dimension of halo
+    width 0, `LocalHaloArray(Float64, (nx, ny, R), (1, 1, 0); boundary_condition=:periodic)`.
+
+  The manual has the comparison under *Choosing a layout for several
+  components*. What existed only for the array-backed collection goes with it:
+  - a field container with more than one axis (`U[a, b]`, a matrix-shaped
+    `siteview`): `siteview` of a collection is always a vector, in field order;
+    a matrix per cell is an `SMatrix` cell;
+  - `gather_haloarray` returning one array with the field axes first, and
+    `append_haloarray!` writing a collection as one HDF5 dataset with field
+    axes: a `MultiHaloArray` gathers to a `NamedTuple` of arrays and is written
+    as a group with one dataset per field, as before; an array with static
+    cells gathers to, and is written as, one array of static cells;
+  - reducing along one of several field axes (`sum(U; dims=2)` giving a smaller
+    collection): `sum(state; dims=1)` on a `MultiHaloArray` folds all its
+    fields into one array, as before;
+  - `similar(c, T, dims)` with another number of fields;
+  - a field count that is not part of the collection's type, per-field boundary
+    conditions passed as an array (`boundary_conditions=[...]`; a `MultiHaloArray` takes them as a
+    `NamedTuple`), and `halo_width`, `tile_count`, `tile_size`,
+    `tile_coordinates`, `neighbor_tile_id`, `CellRanges` and `FaceRanges` of a
+    plain `Array` of halo arrays (pass one of the arrays, or the collection).
+- **Breaking:** `FieldCollection` is no longer a name: `MultiHaloArray` is the
+  collection type itself, not an alias, so dispatch on `MultiHaloArray` (or on
+  `AbstractHaloCollection`).
+- **Breaking:** `field_storages!` is removed. `field_storages(u)` returns the
+  storages under the field names without allocating, and
+  `tile_parent(u, t)` is what a loop uses.
+- **Breaking:** `SiteView` has no dimension parameter: a site view is always a
+  vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
+
 ### Changed
 - Examples are written with block loops: one `foreach_block` /
   `mapreduce_block` kernel per stencil, flux loop and diagnostic, the same on

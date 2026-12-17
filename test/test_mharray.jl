@@ -161,11 +161,6 @@ end
     @test field_storages(local_fields).rho === parent(local_fields.arrays.rho)
     @test keys(field_storages(local_fields)) == keys(local_fields.arrays)
 
-    # field_storages! also fills a named container, in declaration order.
-    named_cache = collect(field_storages(local_fields))
-    @test field_storages!(named_cache, local_fields) === named_cache
-    @test Tuple(named_cache) == Tuple(field_storages(local_fields))
-
     threaded_fields = MultiHaloArray(ThreadedHaloArray, Int, (3,), 1;
         dims=(2,),
         boundary_conditions=(; rho=:repeating, mom=:repeating))
@@ -232,18 +227,16 @@ end
             q_interior[i, j] = 100 * c + 10 * i + j
         end
     end
-    q = ArrayOfHaloArray(q_arrays)
+    q = MultiHaloArray((; q1=q_arrays[1], q2=q_arrays[2]))
 
     # A leaf next to a collection, or collections of different field shapes:
-    # a named collection gets one axis over its leaves; an
-    # indexed collection (a grid of fields) must stay rectangular.
+    # the collection gets one axis over its leaves.
     @test size(MultiHaloArray((; rho=u, q))) == (3, 3, 2)
-    @test size(MultiHaloArray((; a=q, b=ArrayOfHaloArray([copy(u), copy(u), copy(u)])))) == (5, 3, 2)
-    @test_throws DimensionMismatch ArrayOfHaloArray([q, ArrayOfHaloArray([copy(u), copy(u), copy(u)])])
+    @test size(MultiHaloArray((; a=q, b=MultiHaloArray((; x=copy(u), y=copy(u), z=copy(u)))))) == (5, 3, 2)
 
     # Nested collections of equal field shape: one array whose field axes are
-    # the outer container's followed by the inner ones.
-    p = ArrayOfHaloArray([copy(u), 2 .* u])
+    # the outer collection's followed by the inner ones.
+    p = MultiHaloArray((; p1=copy(u), p2=2 .* u))
     nested_fields = MultiHaloArray((; q, p))
     @test nested_fields isa MultiHaloArray
     @test eltype(nested_fields) == Float64
@@ -278,7 +271,7 @@ end
 
     nested_shifted = nested_fields .+ 2
     @test nested_shifted isa MultiHaloArray
-    @test nested_shifted.arrays.q isa ArrayOfHaloArray
+    @test nested_shifted.arrays.q isa MultiHaloArray && propertynames(nested_shifted.q) == (:q1, :q2)
     @test size(nested_shifted) == size(nested_fields)
     @test collect(interior_view(nested_shifted.arrays.q[1])) == [i + 10j + 2 for i in 1:3, j in 1:2]
 
@@ -299,30 +292,17 @@ end
     @test all(x -> x > 0, nested_fields)
     @test any(x -> x == 23, nested_fields)
     g = gather_haloarray(nested_fields)
-    @test keys(g) == (:q, :p) && size(g.q) == (2, 3, 2)
-    # an ArrayOfHaloArray of ArrayOfHaloArrays gathers to one array, outer axis first
-    aa = ArrayOfHaloArray([q, p])
-    @test ndims(aa) == 4 && HaloArrays._spatial_ndims(aa) == 2 && field_shape(aa) == (2, 2)
-    ga = gather_haloarray(aa)
-    @test size(ga) == (2, 2, 3, 2)
-    @test ga[1, 2, 3, 1] == q[2][3, 1] && ga[2, 1, 1, 2] == p[1][1, 2]
-    @test_throws ArgumentError siteview(aa, CartesianIndex(2, 2))    # one level: siteview(aa[1], I)
-    @test size(siteview(aa[1], CartesianIndex(2, 2))) == (2,)
-    @test size(HaloArrays.getdata(sum(aa; dims=3))) == (2, 2, 2)      # spatial axis, not the inner field axis
+    @test keys(g) == (:q, :p) && keys(g.q) == (:q1, :q2) && size(g.q.q2) == (3, 2)
+    @test g.q.q2[3, 1] == q[2][3, 1] && g.p.p1[1, 2] == p[1][1, 2]
+    @test HaloArrays._spatial_ndims(nested_fields) == 2
     # similar with explicit dims: container axes first, then the field's own dims
     @test size(similar(nested_fields, Float32, (2, 2, 3, 2))) == (2, 2, 3, 2)
     @test size(similar(nested_fields, (2, 2, 6, 4))) == (2, 2, 6, 4)
-    @test_throws DimensionMismatch similar(nested_fields, (3, 2, 3, 2))   # named outer cannot grow
-    @test size(similar(aa, Float64, (3, 2, 3, 2))) == (3, 2, 3, 2)      # array outer can
-    @test size(similar(aa, (2, 3, 3, 2))) == (2, 3, 3, 2)               # and so can the inner array containers
-    # raw storages: nested containers down to the leaves; the flat refill takes
-    # one leaf per entry in column-major field order
+    @test_throws DimensionMismatch similar(nested_fields, (3, 2, 3, 2))   # the outer field set cannot grow
+    @test_throws DimensionMismatch similar(nested_fields, (2, 3, 3, 2))   # nor the inner ones
+    # raw storages: nested containers down to the leaves
     fs = field_storages(nested_fields)
     @test keys(fs) == (:q, :p) && fs.q[2] === parent(q[2]) && fs.p[1] === parent(p[1])
-    cache = Vector{Matrix{Float64}}(undef, 4)
-    @test field_storages!(cache, nested_fields) === cache
-    @test cache[1] === parent(q[1]) && cache[2] === parent(p[1]) && cache[4] === parent(p[2])
-    @test_throws DimensionMismatch field_storages!(Vector{Matrix{Float64}}(undef, 2), nested_fields)
     # alias checks reach the field arrays: self-aliased site operations are detected
     sq = siteview(nested_fields.q, CartesianIndex(2, 2))
     @test Base.mightalias(sq, parent(q[1])) && !Base.mightalias(sq, zeros(2))
@@ -351,45 +331,11 @@ end
     bad = HaloArray(Float64, (4, 2), 1, topology; boundary_condition=:repeating)
     @test_throws DimensionMismatch MultiHaloArray((; u, bad))
 
-    bad_q = ArrayOfHaloArray([HaloArray(Float64, (4, 2), 1, topology; boundary_condition=:repeating)])
+    bad_q = MultiHaloArray((; a=HaloArray(Float64, (4, 2), 1, topology; boundary_condition=:repeating)))
     @test_throws DimensionMismatch MultiHaloArray((; u, q=bad_q))
 
     @test all(x -> x > 0, fields)
     @test any(x -> x == 22, fields)
-end
-
-@testset "MultiHaloArray with zero-dimensional field containers" begin
-    u = LocalHaloArray(Float64, (4,), 1)
-    fill_from_global_indices!(I -> Float64(I[1]), u)
-    z = ArrayOfHaloArray(fill(u))
-    c = MultiHaloArray((; z))
-
-    # A nested container with no field axes still stacks. Short indexing must
-    # preserve that container, while full indexing reaches its leaf; site
-    # access takes the container itself.
-    @test field_shape(c) == (1,) && size(c) == (1, 4)
-    @test c[1] === z
-    @test c[1, 3] == u[3] == 3.0
-    c[1, 3] = 7.0
-    @test u[3] == 7.0
-    @test_throws ArgumentError siteview(c, CartesianIndex(4))
-    q = siteview(c.z, CartesianIndex(4))
-    @test collect(q) == fill(7.0)
-    q[1] = 9.0
-    @test u[3] == 9.0
-
-    mixed = MultiHaloArray((; u, z))
-    @test field_shape(mixed) == (2,)
-    @test mixed[1] === u && mixed[2] === z
-    @test mixed[2, 3] == 9.0
-
-    copied = copy(c)
-    @test copied[1] === copied.z
-    @test copied[1] isa ArrayOfHaloArray
-    @test copied[1, 3] == 9.0
-    resized = similar(c, Float32, (1, 6))
-    @test size(resized) == (1, 6) && eltype(resized) == Float32
-    @test resized[1] === resized.z
 end
 
 @testset "MultiHaloArray of fields with different field shapes (one leaf axis)" begin
@@ -400,12 +346,12 @@ end
     for backend in (:local, :threaded)
         if backend === :local
             v   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-            w   = ArrayOfHaloArray(LocalHaloArray, Float64, (6,), (6, 4), 1; boundary_condition=:periodic)
+            w   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
             rho = LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic)
             tile = nothing
         else
             v   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-            w   = ArrayOfHaloArray(ThreadedHaloArray, Float64, (6,), (6, 2), 1; dims=(1, 2), boundary_condition=:periodic)
+            w   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
             rho = ThreadedHaloArray(Float64, (6, 2), 1; dims=(1, 2), boundary_condition=:periodic)
             tile = 2
         end
@@ -455,13 +401,8 @@ end
 
         synchronize_halo!(r)
         g = gather_haloarray(r)
-        @test keys(g) == (:rho, :v, :w) && size(g.w) == (6, 6, 4)
+        @test keys(g) == (:rho, :v, :w) && length(g.w) == 6 && size(g.w.w6) == (6, 4)
         @test size(parent(cell_geometry(r, UniformAxis(0, 1), UniformAxis(0, 1)))) == (4, 6, 4)
-        if backend === :local
-            cache = Vector{Matrix{Float64}}(undef, 11)
-            field_storages!(cache, r)
-            @test cache[1] === parent(rho) && cache[2] === parent(v.a) && cache[6] === parent(w[1])
-        end
     end
 end
 

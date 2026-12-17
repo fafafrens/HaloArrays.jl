@@ -146,7 +146,7 @@ using StaticArrays
         @test sitevector(m, CartesianIndex(3, 2)) == SVector(1.0, 20.0)
         m2 = similar(m); m2 .= m .+ 1
         @test sum(m2) ≈ sum(m) + 60 && halo_width(m2) === (2, 0)
-        a = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (6, 5), (0, 1); boundary_condition=:periodic)
+        a = MultiHaloArray(LocalHaloArray, Float64, (6, 5), (0, 1); fields=(:a, :b), boundary_condition=:periodic)
         @test halo_width(a) === (0, 1) && synchronize_halo!(a) === a
         # fields of different widths do not form a collection
         x = LocalHaloArray(Float64, (6, 5), (2, 0)); y = LocalHaloArray(Float64, (6, 5), (0, 2))

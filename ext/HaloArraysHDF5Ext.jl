@@ -6,9 +6,8 @@ module HaloArraysHDF5Ext
 # HDF5 (and its MPI-built JLLs, which clash with a system CUDA-aware MPI).
 #
 # One operation: append the interior of a halo array as the next step of a
-# time-series dataset (time on the leading axis). A single array or an
-# ArrayOfHaloArray is one dataset (field axes first for the latter); a
-# MultiHaloArray is a group with one such dataset per field. Distributed arrays
+# time-series dataset (time on the leading axis). A single array is one
+# dataset; a MultiHaloArray is a group with one such dataset per field. Distributed arrays
 # write their own block collectively; serial arrays write the assembled interior.
 
 using HaloArrays
@@ -17,8 +16,8 @@ using MPI
 
 import HaloArrays:
     AbstractHaloArray, AbstractSingleHaloArray, AbstractSerialHaloArray,
-    AbstractHaloCollection, HaloArray, MultiHaloArray, ArrayOfHaloArray,
-    MaybeHaloArray, field_shape, _container_shape, interior_size, interior_view,
+    AbstractHaloCollection, HaloArray, MultiHaloArray,
+    MaybeHaloArray, interior_size, interior_view,
     communicator, _first_field, gather_haloarray, is_active, getdata,
     append_haloarray!, CellGeometry
 
@@ -26,19 +25,12 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 
 # ---- geometry helpers ---------------------------------------------------------
 
-# An ArrayOfHaloArray is one dataset with the field axes first; a nested one
-# recurses (the inner field axes follow the outer container's). A
-# MultiHaloArray inside it has named fields and cannot be one dataset.
+# One dataset per single array: the global interior, chunked by the block a
+# rank (or the serial process) writes.
 @inline _dataset_dims(halo::AbstractSingleHaloArray) = size(halo)
-@inline _dataset_dims(halo::ArrayOfHaloArray) =
-    (_container_shape(halo)..., _dataset_dims(first(parent(halo)))...)
-_dataset_dims(::MultiHaloArray) = throw(ArgumentError(
-    "a MultiHaloArray nested in an ArrayOfHaloArray cannot be written as one dataset; nest the other way round"))
 
 @inline _chunk_dims(halo::HaloArray) = interior_size(halo)
 @inline _chunk_dims(halo::AbstractSerialHaloArray) = _dataset_dims(halo)
-@inline _chunk_dims(halo::ArrayOfHaloArray) =
-    (_container_shape(halo)..., _chunk_dims(first(parent(halo)))...)
 
 @inline _comm(halo::HaloArray) = communicator(halo)
 @inline _comm(::AbstractSerialHaloArray) = nothing
@@ -99,20 +91,7 @@ function _write_step!(dset, halo::AbstractSingleHaloArray, step::Int)
     return nothing
 end
 
-# Each leaf writes its own block under its field-index prefix; a nested
-# ArrayOfHaloArray extends the prefix with its container index.
-_write_field!(dset, step::Int, prefix::Tuple, field::AbstractSingleHaloArray) =
-    (dset[step, prefix..., _block_slices(field)...] = _block(field); nothing)
-function _write_field!(dset, step::Int, prefix::Tuple, c::ArrayOfHaloArray)
-    fields = parent(c)
-    for I in CartesianIndices(fields)
-        _write_field!(dset, step, (prefix..., Tuple(I)...), fields[I])
-    end
-    return nothing
-end
-_write_step!(dset, halo::ArrayOfHaloArray, step::Int) = _write_field!(dset, step, (), halo)
-
-function _append!(parent::_Parent, name::String, halo::Union{AbstractSingleHaloArray,ArrayOfHaloArray})
+function _append!(parent::_Parent, name::String, halo::AbstractSingleHaloArray)
     dset = _dataset(parent, name, halo)
     step = size(dset, 1) + 1
     HDF5.set_extent_dims(dset, (step, size(dset)[2:end]...))

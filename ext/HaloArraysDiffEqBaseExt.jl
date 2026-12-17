@@ -9,7 +9,7 @@ end
 
 # One method covers both collection flavors (the per-field sum used previously
 # for MultiHaloArray equals prod(size) since all fields share one geometry).
-function DiffEqBase.recursive_length(halo::HaloArrays.FieldCollection)
+function DiffEqBase.recursive_length(halo::MultiHaloArray)
     return prod(size(halo))
 end
 
@@ -21,7 +21,7 @@ function DiffEqBase.NAN_CHECK(halo::AbstractSingleHaloArray)
     return any(DiffEqBase.NAN_CHECK, halo)
 end
 
-function DiffEqBase.NAN_CHECK(halo::HaloArrays.FieldCollection)
+function DiffEqBase.NAN_CHECK(halo::MultiHaloArray)
     return any(DiffEqBase.NAN_CHECK, halo)
 end
 

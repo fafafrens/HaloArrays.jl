@@ -64,22 +64,18 @@ _rank_owned(topology, r, owned_dims) = (coords = Tuple(MPI.Cart_coords(topology.
         _rm_on_root(path, comm)
     end
 
-    @testset "ArrayOfHaloArray and MultiHaloArray appends" begin
+    @testset "MultiHaloArray appends" begin
         u = mk(); v = mk()
         fill!(u, rank + 1); fill!(v, 100 + rank)
         path = _h5("collections", comm)
         _rm_on_root(path, comm)
         h5open(path, "w", comm, MPI.Info()) do fid
-            dset = append_haloarray!(fid, "state", ArrayOfHaloArray([u, v]))
-            @test size(dset) == (1, 2, size(u)...)
             g = append_haloarray!(fid, "named", MultiHaloArray((; rho=u, mom=v)))
             @test g isa HDF5.Group
         end
         MPI.Barrier(comm)
         h5open(path, "r", comm, MPI.Info()) do fid
-            dset = fid["state"]
-            @test all(dset[1, 1, _owned(u)...] .== rank + 1)
-            @test all(dset[1, 2, _owned(u)...] .== 100 + rank)
+            @test all(fid["named/rho"][1, _owned(u)...] .== rank + 1)
             @test size(fid["named/rho"]) == (1, size(u)...)
             @test all(fid["named/mom"][1, _owned(u)...] .== 100 + rank)
         end
@@ -91,25 +87,23 @@ _rank_owned(topology, r, owned_dims) = (coords = Tuple(MPI.Cart_coords(topology.
         fill!(u, rank + 10); fill!(v, rank + 110)
         path = _h5("gather", comm)
         _rm_on_root(path, comm)
-        A = gather_haloarray(ArrayOfHaloArray([u, v]))
         nt = gather_haloarray(MultiHaloArray((; rho=u, mom=v)))
         if is_root(u)
-            h5write(path, "state", A)
             h5write(path, "rho", nt.rho)
+            h5write(path, "mom", nt.mom)
         end
         MPI.Barrier(comm)
         if rank == 0
-            data = h5read(path, "state")
-            @test size(data) == (2, size(u)...)
             rho = h5read(path, "rho")
+            mom = h5read(path, "mom")
+            @test size(rho) == size(mom) == size(u)
             for r in 0:(nranks - 1)
                 o = _rank_owned(topology, r, owned_dims)
-                @test all(data[1, o...] .== r + 10)
-                @test all(data[2, o...] .== r + 110)
                 @test all(rho[o...] .== r + 10)
+                @test all(mom[o...] .== r + 110)
             end
         else
-            @test A === nothing && nt.rho === nothing
+            @test nt.rho === nothing && nt.mom === nothing
         end
         _rm_on_root(path, comm)
     end

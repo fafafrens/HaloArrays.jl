@@ -68,12 +68,6 @@ MPI.Initialized() || MPI.Init()
         @test parent(mhd.rho) isa JLArray
         @test Array(interior_view(mhd.rho)) ≈ collect(interior_view(mha.rho))
 
-        aoh = ArrayOfHaloArray([mk() for _ in 1:2, _ in 1:2])
-        aod = adapt(JLArray, aoh)
-        @test aod isa ArrayOfHaloArray
-        @test field_shape(aod) == (2, 2)
-        @test parent(aod[1, 1]) isa JLArray
-
         # a cell geometry keeps its coordinate system and lands on the device
         g  = cell_geometry(mk(), UniformAxis(0, 1), UniformAxis(0, 2π); system=Polar())
         gd = adapt(JLArray, g)

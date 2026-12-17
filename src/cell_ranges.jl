@@ -7,7 +7,7 @@
 
 Precompute Cartesian index ranges for interior-cell loops.
 
-For `MultiHaloArray` and `ArrayOfHaloArray`, the ranges are spatial only. Apply
+For a `MultiHaloArray` the ranges are spatial only. Apply
 them after selecting an individual field.
 
 - `interior_cells(ranges)`: all interior cells.

@@ -41,7 +41,7 @@ end
 # recursion strips the wrapper and returns a bare device array — losing the halo
 # metadata (BCs, topology, field names). Adapt each field/inner array through
 # the methods above and rebuild the same wrapper.
-Adapt.adapt_structure(to, c::FieldCollection) =
+Adapt.adapt_structure(to, c::MultiHaloArray) =
     _rebuild_collection(_static_map(a -> Adapt.adapt(to, a), getfield(c, :arrays)))
 # Preserve the stored flag rather than recomputing it — adaptation must not
 # change whether a rank's value is active.

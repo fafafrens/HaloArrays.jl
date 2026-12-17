@@ -55,8 +55,6 @@ end
     @test Array(parent(g)) == parent(gref)
     gs = MultiHaloArray(LocalHaloArray, Float32, (5, 6), 1; fields=(:a, :b), boundary_condition=:periodic, storage=jlzeros)
     @test parent(gs.b) isa JLArray{Float32,2}
-    gv = ArrayOfHaloArray(LocalHaloArray, Float32, (2,), (5, 6), 1; boundary_condition=:periodic, storage=jlzeros)
-    @test parent(gv[2]) isa JLArray{Float32,2}
 
     # mixed conditions: one fused launch over all rule faces
     x = rand(8, 9)

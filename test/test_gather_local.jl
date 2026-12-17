@@ -24,19 +24,11 @@ MPI.Initialized() || MPI.Init()
     HaloArrays.fill_from_global_indices!(I -> 100.0 * I[1] + 10.0 * I[2] + I[3], t3)
     @test gather_haloarray(t3) == [100.0 * i + 10.0 * j + k for i in 1:4, j in 1:3, k in 1:4]
 
-    # Collections: field axes first, then the spatial axes.
-    aoh = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (4, 3), 1; boundary_condition=:periodic)
-    for k in 1:2
-        HaloArrays.fill_from_global_indices!(I -> k * (10.0 * I[1] + I[2]), parent(aoh)[k])
-    end
-    G = gather_haloarray(aoh)
-    @test size(G) == (2, 4, 3)
-    @test G[1, :, :] == expected
-    @test G[2, :, :] == 2 .* expected
-
-    @test gather_haloarray(aoh; root=1) == G          # root is ignored on serial collections too
-    m = MultiHaloArray((rho=u, p=parent(aoh)[2]))
-    @test gather_haloarray(m; root=1).p == 2 .* expected
+    # Collections: one assembled array per field, under the field names.
+    p = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
+    HaloArrays.fill_from_global_indices!(I -> 2 * (10.0 * I[1] + I[2]), p)
+    m = MultiHaloArray((rho=u, p=p))
+    @test gather_haloarray(m; root=1).p == 2 .* expected   # root is ignored on serial collections too
     nt = gather_haloarray(m)
     @test keys(nt) == (:rho, :p)
     @test nt.rho == expected

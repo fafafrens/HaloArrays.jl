@@ -18,9 +18,7 @@ src/haloarray.jl             HaloArray        (MPI, on a CartesianTopology)
 src/mpi_support.jl           MPI exchange state, per-face pack/post/unpack/finish
 src/cartesian_topology.jl    CartesianTopology / ThreadedCartesianTopology
 src/thread_backend.jl        ThreadsBackend / SerialBackend / Polyester / OhMyThreads
-src/field_collection.jl      FieldCollection: shared machinery of the collections
-src/multihaloarray.jl        MultiHaloArray   (named fields)
-src/ArrayOfHaloArray.jl      ArrayOfHaloArray (index-addressed fields)
+src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection type
 src/field_access.jl          siteview / sitevector / field_storages
 src/maybehaloarray.jl        MaybeHaloArray (root-only results), is_active
 src/boundary.jl              boundary conditions as per-cell rules bc(u, k)
@@ -131,9 +129,16 @@ u = HaloArray(Float64, (128, 128), 1, topo; boundary_condition=:periodic)
 s = MultiHaloArray(LocalHaloArray, Float64, (32, 32), 1;
                    fields=(:E, :Mx, :My, :D), boundary_condition=:periodic)
 s = MultiHaloArray((; rho, mom))                      # from existing arrays
-U = ArrayOfHaloArray(LocalHaloArray, Float64, (2, 2), (16, 16, 16), 1;
-                     boundary_condition=:periodic)   # 2×2 fields per cell
+s[2] === s.mom                                        # a field by position
+# components used together at a cell: one array with static cells
+U = LocalHaloArray(SVector{4,Float32}, (16, 16, 16), 1; boundary_condition=:periodic)
+# independent copies (replicas): one more dimension of halo width 0
+R = LocalHaloArray(Float64, (64, 64, 8), (1, 1, 0); boundary_condition=:periodic)
 ```
+
+Static cells cannot be an OrdinaryDiffEq state, and every Krylov solver but
+`cg!`, like LinearSolve operators, needs a scalar element type: use a
+`MultiHaloArray` there.
 
 Every constructor takes `storage=` (`zeros` by default, e.g. `CUDA.zeros`);
 `Adapt.adapt(CuArray, u)` moves an existing array with its boundary conditions.

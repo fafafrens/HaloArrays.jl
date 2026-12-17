@@ -58,21 +58,12 @@ using OhMyThreads  # OhMyThreadsBackend lives in the HaloArraysOhMyThreadsExt ex
     @test all(x -> x > 0, local_fields)
     @test any(x -> x == 40, local_fields)
 
-    local_array_fields = ArrayOfHaloArray([local_u, local_v])
-    @test mapreduce(identity, +, local_array_fields) == 110
-    @test sum(local_array_fields) == 110
-    @test maximum(local_array_fields) == 40
-    @test minimum(local_array_fields) == 1
-    @test all(x -> x > 0, local_array_fields)
-    @test any(x -> x == 40, local_array_fields)
     # Single-collection reductions fold over the fields directly (no intermediate
-    # results container), so allocation is independent of the field count for BOTH
-    # the array-backed ArrayOfHaloArray and the tuple-backed MultiHaloArray — the
-    # old `map(eachfield)` materialized an O(#fields) Vector for the array case.
-    aoha_alloc(n) = (fs = [LocalHaloArray(Float64, (8,), 1; boundary_condition=:periodic) for _ in 1:n];
-                     for a in fs; fill!(a, 1.0); end;
-                     c = ArrayOfHaloArray(fs); sum(c); @allocated sum(c))
-    @test aoha_alloc(2) == aoha_alloc(16)
+    # results container), so allocation is independent of the field count.
+    sum_alloc(n) = (c = MultiHaloArray(LocalHaloArray, Float64, (8,), 1;
+                                       fields=ntuple(k -> Symbol(:f, k), n), boundary_condition=:periodic);
+                    fill!(c, 1.0); sum(c); @allocated sum(c))
+    @test sum_alloc(2) == sum_alloc(16)
 
     threaded_u = ThreadedHaloArray(Int, (3,), 1; dims=(2,), boundary_condition=:repeating)
     threaded_v = similar(threaded_u)
@@ -111,14 +102,6 @@ using OhMyThreads  # OhMyThreadsBackend lives in the HaloArraysOhMyThreadsExt ex
     @test mapfoldr(identity, +, threaded_fields) == 231
     @test all(x -> x > 0, threaded_fields)
     @test any(x -> x == 60, threaded_fields)
-
-    threaded_array_fields = ArrayOfHaloArray([threaded_u, threaded_v])
-    @test mapreduce(identity, +, threaded_array_fields) == 231
-    @test sum(threaded_array_fields) == 231
-    @test maximum(threaded_array_fields) == 60
-    @test minimum(threaded_array_fields) == 1
-    @test all(x -> x > 0, threaded_array_fields)
-    @test any(x -> x == 60, threaded_array_fields)
 
     # Reducing along every dimension via dims= is rejected on all backends
     # (use the scalar reduction); the sum itself is the no-dims form.

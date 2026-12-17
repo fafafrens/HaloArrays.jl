@@ -64,7 +64,7 @@ _fill_global!(u, g) = (for I in CartesianIndices(axes(u)); u[Tuple(I)...] = g(Tu
         end
     end
 
-    @testset "collections (Local- and Threaded-backed, both kinds)" begin
+    @testset "collections (Local- and Threaded-backed)" begin
         lu = LocalHaloArray(Float64, (GX, GY), 1; boundary_condition=:periodic)
         fill_from_global_indices!(g, lu)
         tu = ThreadedHaloArray(Float64, (GX ÷ 2, GY), 1; dims=(2, 1), boundary_condition=:periodic)
@@ -90,22 +90,14 @@ _fill_global!(u, g) = (for I in CartesianIndices(axes(u)); u[Tuple(I)...] = g(Tu
         @test rmix isa LocalHaloArray
         @test vec(collect(interior_view(rmix))) ≈ 2 .* ref_d2
 
-        aoh = ArrayOfHaloArray([tu, copy(tu)])   # field_shape (2,)
-        ra = sum(aoh; dims=3)                                  # spatial → same-kind collection
-        @test ra isa ArrayOfHaloArray && field_shape(ra) == (2,)
+        mt = MultiHaloArray((; a=tu, b=copy(tu)))             # threaded fields
+        ra = sum(mt; dims=3)                                   # spatial → collection under the same names
+        @test ra isa MultiHaloArray && field_shape(ra) == (2,) && propertynames(ra) == (:a, :b)
         for fld in HaloArrays._fields(ra)
             @test fld isa ThreadedHaloArray && vec(collect(fld)) ≈ ref_d2
         end
-        raf = sum(aoh; dims=1)                                 # field axis → bare ThreadedHaloArray
+        raf = sum(mt; dims=1)                                  # field axis → bare ThreadedHaloArray
         @test raf isa ThreadedHaloArray && vec(collect(raf)) ≈ 2 .* vec([g((i, j)) for i in 1:GX, j in 1:GY])
-
-        # Multi-axis ArrayOfHaloArray: partial vs full field reduction.
-        grid = [(u = LocalHaloArray(Float64, (GX, GY), 1; boundary_condition=:periodic);
-                 fill!(interior_view(u), Float64(10p + q)); u) for p in 1:2, q in 1:3]
-        aog = ArrayOfHaloArray(grid)                           # field_shape (2,3)
-        @test field_shape(sum(aog; dims=2)) == (2,)           # partial field → smaller collection
-        @test sum(aog; dims=(1, 2)) isa LocalHaloArray        # all field → single field
-        @test interior_view(sum(aog; dims=(1, 2)))[1, 1] ≈ sum(10p + q for p in 1:2, q in 1:3)
 
         # Explicit collection form agrees with the kwarg form.
         rme = mapreduce(identity, +, m; dims=3)
