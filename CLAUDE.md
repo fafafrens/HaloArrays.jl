@@ -70,7 +70,8 @@ julia --project=. -e 'using Test, MPI, HaloArrays; MPI.Init(); include("test/tes
 # benchmarks (setup once, then run)
 julia --project=benchmark -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()'
 julia --project=benchmark -t 8 benchmark/stencil.jl
-julia --project=benchmark benchmark/run_mpi.jl 4          # HALO_BENCH_QUICK=1 for a smoke run
+julia --project=benchmark benchmark/run_mpi.jl 4          # exchange_mpi.jl; HALO_BENCH_QUICK=1 for a smoke run
+julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --samples=20
 
 # docs
 julia --project=docs -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()'
@@ -106,8 +107,10 @@ bite when running them:
 - `benchmarktools_times!` in `benchmark/common.jl` must pass a finite `seconds`:
   BenchmarkTools 1.8 converts `seconds / sample_time` to an `Int`, so `Inf`
   throws `InexactError`.
-- `stencil.jl` tiles as `(1, nthreads)` and silently skips the threaded case when
-  the thread count does not divide the size.
+- `stencil.jl` tiles as `(1, nthreads)` and skips the threaded case, with a
+  printed line, when the thread count does not divide the size.
+- `run_mpi.jl <ranks> <script> --option=value` launches any benchmark script;
+  options need the `=` form.
 - Results are single runs unless you repeat them; small GPU sizes vary by tens
   of percent from run to run.
 

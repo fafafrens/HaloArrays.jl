@@ -7,7 +7,7 @@ include("common.jl")
 #   plan    — DimReductionPlan built once, then one MPI.Reduce per reduce!
 #             into a preallocated output
 #
-#   mpiexec -n 4 julia --project=benchmark benchmark/reduction_plan.jl \
+#   julia --project=benchmark benchmark/run_mpi.jl 4 reduction_plan.jl \
 #       [--ndims=2] [--owned-size=256,256] [--halo=1] [--samples=30] [--warmups=5]
 
 function benchmark_case!(rows, name, f, samples, warmups, metadata; comm, rank)

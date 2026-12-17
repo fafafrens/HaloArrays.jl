@@ -1,8 +1,18 @@
 include("common.jl")
 
-function benchmark_case!(rows, name, f, samples, warmups, metadata; comm, rank)
+using Base.Threads: nthreads
+
+# `mapreduce`, `all`, `any` on one array and on a 2-field MultiHaloArray.
+# The `mpi_*` cases are collective: every rank runs them and a sample is the
+# maximum over ranks. The `local_*` and `threaded_*` cases are rank-local: they
+# run on rank 0 alone, with the plain timer.
+#
+#   julia --project=benchmark -t 4 benchmark/reductions.jl --owned-size=128,128 --tile-dims=2,2
+#   julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --owned-size=128,128 --tile-dims=2,2
+
+function benchmark_case!(rows, name, f, samples, warmups, metadata; comm=nothing, rank=0)
     sink = Ref{Any}()
-    times = benchmark_times!(samples, warmups; comm=comm) do
+    times = benchmark_times!(samples, warmups; comm) do
         sink[] = f()
     end
 
@@ -56,6 +66,7 @@ function main()
         println("  owned size:  ", interior_size)
         println("  halo width:  ", halo_width)
         println("  tile dims:   ", tile_dims)
+        println("  Julia threads: ", nthreads())
         println("  samples:     ", samples)
         println("  warmups:     ", warmups)
         println()
@@ -68,16 +79,19 @@ function main()
         "interior_size" => joined_tuple(interior_size),
         "halo_width" => halo_width,
         "tile_dims" => joined_tuple(tile_dims),
+        "threads" => nthreads(),
     )
     rows = Dict{String,Any}[]
 
-    cases = [
+    mpi_cases = [
         ("mpi_mapreduce", () -> mapreduce(abs2, +, mpi_u)),
         ("mpi_all", () -> all(isfinite, mpi_u)),
         ("mpi_any", () -> any(x -> x < 0, mpi_u)),
         ("mpi_multi_mapreduce", () -> mapreduce(abs2, +, mpi_fields)),
         ("mpi_multi_all", () -> all(isfinite, mpi_fields)),
         ("mpi_multi_any", () -> any(x -> x < 0, mpi_fields)),
+    ]
+    rank_local_cases = [
         ("local_mapreduce", () -> mapreduce(abs2, +, local_u)),
         ("local_all", () -> all(isfinite, local_u)),
         ("local_any", () -> any(x -> x < 0, local_u)),
@@ -92,9 +106,16 @@ function main()
         ("threaded_multi_any", () -> any(x -> x < 0, threaded_fields)),
     ]
 
-    for (name, f) in cases
-        benchmark_case!(rows, name, f, samples, warmups, metadata; comm=comm, rank=rank)
+    for (name, f) in mpi_cases
+        benchmark_case!(rows, name, f, samples, warmups, metadata; comm, rank)
     end
+
+    if rank == 0
+        for (name, f) in rank_local_cases
+            benchmark_case!(rows, name, f, samples, warmups, metadata)
+        end
+    end
+    MPI.Barrier(comm)
 
     if rank == 0
         maybe_write_csv(options, rows)
