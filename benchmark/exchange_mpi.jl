@@ -2,6 +2,7 @@
 # it the split start/finish API can hide behind computation.
 #
 # Runs under mpiexec — use the launcher:  julia --project=benchmark benchmark/run_mpi.jl 4
+# (exchange_mpi.jl is the launcher's default script)
 # HALO_BENCH_QUICK=1 shrinks the problem for a fast smoke run.
 #
 # For each cube size n³ it reports (max over ranks, median of samples):
