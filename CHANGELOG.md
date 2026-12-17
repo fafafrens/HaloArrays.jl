@@ -19,6 +19,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The geometry of a block gives the loop regions of its block:
   `interior_cells(g[, color])`, `interior_faces(g, d[, color])`,
   `unit_vector(g, d)`, `global_index(g, I)`.
+- `face_pairs(b, dim[, color])`: the faces along `dim` as pairs of cells,
+  `for (IL, IR) in face_pairs(s, dim)`, in place of `interior_faces` followed
+  by `IR = IL + unit_vector(s, dim)`. It takes a block, the geometry of a block
+  or a `FaceRanges`. In a face loop over a multi-field state it costs nothing;
+  on a single scalar array it measured 6 to 10% slower than the hand-written
+  pair. `face_pair(window, J)` gives the same pair in a kernel launched once
+  per face, from a `FaceWindow` or `FaceCheckerboard`.
 - `face_area`, `face_distance`, `face_center` and `face_normal` take the
   direction as a number as well as a `Dim`, like `unit_vector` and
   `interior_faces` (`face_area(g, 1, I)`).

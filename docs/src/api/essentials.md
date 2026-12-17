@@ -45,8 +45,9 @@ common API isn't buried among the advanced kernel and threading internals.
 - [`foreach_block`](@ref) — run a kernel once per block, with one
   [`HaloBlock`](@ref) per array: the storage and the ranges of that block, the
   same on every backend, no tile number
-- [`FaceRanges`](@ref) + [`interior_faces`](@ref) — the faces of the
-  conservative face-flux update, one loop per direction
+- [`face_pairs`](@ref) — the faces along one direction as pairs of cells, for
+  the conservative face-flux update; [`interior_faces`](@ref) and
+  [`FaceRanges`](@ref) underneath
 - [`CellRanges`](@ref) — owned-cell iteration for source terms and updates
 - [`siteview`](@ref) — a lazy, writable vector of all fields at a local storage
   index; use `copyto!` and broadcasting to read, overwrite, or accumulate

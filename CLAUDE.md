@@ -211,7 +211,7 @@ end
 
 The same without tiles, storage or ranges in user code: `foreach_block(du, u) do d, s`
 hands the kernel one `HaloBlock` per array (`interior_cells(s)`,
-`interior_faces(s, dim)`, `unit_vector(s, dim)`, `s[I]`, `sitevector(s, I)`,
+`face_pairs(s, dim)`, `interior_faces(s, dim)`, `unit_vector(s, dim)`, `s[I]`, `sitevector(s, I)`,
 `siteview(d, I)`, `s.field`, `global_index(s, I)`, `interior_cell_window(s)`).
 
 Finite volume: `FaceRanges` + `interior_faces`, reading and scattering all

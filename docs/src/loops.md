@@ -242,7 +242,8 @@ A block answers every question of the sections above:
 | on a block `b` | gives |
 |:---------------|:------|
 | `interior_cells(b)`, `interior_cells(b, color)` | the cells it owns, all or one colour |
-| `interior_faces(b, d)`, `interior_faces(b, d, color)`, `unit_vector(b, d)` | its faces, and the step across one |
+| `face_pairs(b, d)`, `face_pairs(b, d, color)` | its faces, as the pair of cells on either side |
+| `interior_faces(b, d)`, `interior_faces(b, d, color)`, `unit_vector(b, d)` | the faces by their lower cell, and the step across one |
 | `b[I]` | one cell of a single field |
 | `sitevector(b, I)`, `siteview(b, I)` | all fields at one cell |
 | `b.rho`, `eachfield(b)` | the block of one field of a collection |
@@ -254,15 +255,18 @@ The conservative flux update of a multi-field state:
 
 ```julia
 foreach_block(dstate, state) do d, s
-    e = unit_vector(s, dim)
-    @inbounds for IL in interior_faces(s, dim)
-        IR = IL + e
-        F  = scale * hll_flux(sitevector(s, IL), sitevector(s, IR))
+    @inbounds for (IL, IR) in face_pairs(s, dim)          # the two cells of each face
+        F = scale * hll_flux(sitevector(s, IL), sitevector(s, IR))
         siteview(d, IL) .-= F
         siteview(d, IR) .+= F
     end
 end
 ```
+
+[`face_pairs`](@ref)`(s, dim[, color])` yields the cell below and the cell
+above each face; it is `interior_faces(s, dim)` with `IR = IL + unit_vector(s,
+dim)` done for you. A kernel launched once per face gets the same pair from
+[`face_pair`](@ref)`(window, J)`.
 
 and a GPU launch, where the blocks go into the kernel as they are and the
 window comes from the block:
@@ -340,7 +344,7 @@ here too. `compressed_dim` is a free choice; the default is the first axis.
 
 [`FaceWindow`](@ref), from [`interior_face_window`](@ref)`(fr, d)`, maps `J` to
 the lower cell and stores the `offset` to the upper one, `IR = IL +
-region.offset`. [`FaceCheckerboard`](@ref), from `interior_face_window(fr, d,
+region.offset`; [`face_pair`](@ref)`(region, J)` returns both. [`FaceCheckerboard`](@ref), from `interior_face_window(fr, d,
 color)`, is one face colour with a `stride` of two along `d`; face launches are
 exact, the in-bounds check only guards against launch overshoot.
 
