@@ -17,8 +17,8 @@ using MPI
 import HaloArrays:
     AbstractHaloArray, AbstractSingleHaloArray, AbstractSerialHaloArray,
     HaloArray, MultiHaloArray,
-    MaybeHaloArray, interior_size, interior_view,
-    communicator, gather_haloarray, is_active, getdata,
+    interior_size, interior_view,
+    communicator, gather_haloarray,
     append_haloarray!, CellGeometry
 
 const _Parent = Union{HDF5.File,HDF5.Group}
@@ -99,11 +99,6 @@ end
 append_haloarray!(parent::_Parent, name::AbstractString, halo::AbstractHaloArray) =
     _append!(parent, String(name), halo)
 
-function append_haloarray!(parent::_Parent, name::AbstractString, halo::MaybeHaloArray)
-    is_active(halo) || return nothing
-    return append_haloarray!(parent, name, getdata(halo))
-end
-
 # A cell geometry is written as its MultiHaloArray of coordinates and widths.
 append_haloarray!(parent::_Parent, name::AbstractString, g::CellGeometry) =
     append_haloarray!(parent, name, Base.parent(g))
@@ -120,11 +115,6 @@ function append_haloarray!(filename::AbstractString, name::AbstractString, halo:
         close(fid)
     end
     return nothing
-end
-
-function append_haloarray!(filename::AbstractString, name::AbstractString, halo::MaybeHaloArray)
-    is_active(halo) || return nothing
-    return append_haloarray!(filename, name, getdata(halo))
 end
 
 end # module HaloArraysHDF5Ext

@@ -20,14 +20,13 @@ src/cartesian_topology.jl    CartesianTopology / ThreadedCartesianTopology
 src/thread_backend.jl        ThreadsBackend / SerialBackend / PolyesterBackend
 src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection type
 src/field_access.jl          siteview / sitevector / field_storages
-src/maybehaloarray.jl        MaybeHaloArray (root-only results), is_active
 src/boundary.jl              boundary conditions as per-cell rules bc(u, k)
 src/halo_exchange.jl         synchronize_halo!, halo_exchange!, split start/finish
 src/cell_ranges.jl, face_ranges.jl                    CellRanges, FaceRanges
 src/block.jl                 HaloBlock, foreach_block, mapreduce_block: one kernel per block
 src/cell_kernel_windows.jl, face_kernel_windows.jl    windows/checkerboards for kernels
 src/interior_broadcast*.jl   broadcast over the interior
-src/reduction.jl             reductions, DimReductionPlan, reduce!
+src/reduction.jl             global reductions (no `dims=`)
 src/vector_space.jl          BLAS-1 (`_interior_map!`), dot/norm, dots!
 src/krylov.jl                HaloArrays.Krylov: cg!/minres!/bicgstab!/gmres!/fgmres!
 src/linearsolve.jl           HaloCG/HaloGMRES/... algorithm types (methods in ext)
@@ -227,9 +226,8 @@ Broadcast (`u .= u .+ dt .* du`), `fill!`, `copyto!`, `axpy!`, `axpby!`, `rmul!`
 are global: one `Allreduce` on MPI, a tile reduce when threaded.
 
 ```julia
-plan = DimReductionPlan(u, 2)                # once
-profile = reduce!(plan, identity, +, u)      # MaybeHaloArray; is_active(profile) on the root
-A = gather_haloarray(u)                      # global interior as an Array (root only on MPI)
+A = gather_haloarray(u)                      # global interior as an Array (root only on MPI, `nothing` elsewhere)
+is_root(u) && sum(A; dims=2)                 # a profile: reductions take no `dims=`
 append_haloarray!(file_or_name, "u", u)      # HDF5 time series (needs HDF5 loaded)
 ```
 

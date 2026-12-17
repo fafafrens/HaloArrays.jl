@@ -133,35 +133,25 @@ global data with `fill_from_global_indices!` first.
 ## Treat collective calls as collective
 
 On MPI, `synchronize_halo!`, every reduction, `dot`, `norm`,
-[`gather_haloarray`](@ref), [`DimReductionPlan`](@ref) and
+[`gather_haloarray`](@ref) and
 [`append_haloarray!`](@ref) are collective: every rank must call them, in the
 same order. Never guard them with a rank test. Test the **result** instead:
 
 ```julia
 A = gather_haloarray(u)               # every rank calls it
 is_root(u) && h5write("snap.h5", "rho", A)
-
-r = sum(u; dims=2)                    # every rank calls it
-P = gather_haloarray(r)               # the assembled profile, or nothing on a rank that does not hold it
-P === nothing || save(P)
-free!(r)
 ```
 
 [`is_root`](@ref) and [`is_active`](@ref) are `true` on the serial backends,
 and `gather_haloarray` returns the array on every serial kind (stitching the
-tiles of a `ThreadedHaloArray`), so the pattern needs no backend branch. Do not
-reach into a reduced result with `interior_view(r)`: on a threaded result the
-interior is per tile, `interior_view(r, t)`. Diagnostics that read `u[I]` on
-one rank are fine; they do not communicate.
+tiles of a `ThreadedHaloArray`), so the pattern needs no backend branch.
+Diagnostics that read `u[I]` on one rank are fine; they do not communicate.
 
 ## Allocate once
 
 Build arrays with `similar`, `zero` or `copy` of an existing one so the halo
 width, boundary conditions, topology and storage carry over. Preallocate the
-work arrays of a time loop outside it. A reduction with `dims=` that runs
-every step belongs in a [`DimReductionPlan`](@ref) built once and driven with
-[`reduce!`](@ref); call [`free!`](@ref) on plans and on the `MaybeHaloArray`
-results of one-shot reductions to keep communicator use bounded.
+work arrays of a time loop outside it.
 
 Every mutating driver returns its array on every backend, so
 `u = synchronize_halo!(u)` and `du = laplacian!(du, u, c)` chain safely.
@@ -224,7 +214,7 @@ backend once per field.
 | `u[:, 1]`, `vec(u)`, `u[3]` | `interior_view(u)[:, 1]`, `vec(interior_view(u))`, or `gather_haloarray(u)` |
 | writing `parent(u)` ghost cells by hand | `synchronize_halo!(u)`, or a boundary rule, or `apply_coupled_bc!` |
 | `if rank == 0; s = sum(u); end` | `s = sum(u)` on every rank, then `is_root(u) && …` |
-| `sum(u; dims=2)` inside the time loop | a `DimReductionPlan` built once, `reduce!` in the loop |
+| `sum(u; dims=2)` | `sum(gather_haloarray(u); dims=2)` on the root, or a profile accumulated in `mapreduce_block` |
 | `u isa HaloArray ? mpi_path : serial_path` | a method per `halo_backend(u)` |
 | `Array(u)` on a distributed array | `gather_haloarray(u)` |
 | `cu(parent(u))` and rewrapping | `storage=CUDA.zeros` at construction, or `adapt(CuArray, u)` |

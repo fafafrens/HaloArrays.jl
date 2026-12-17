@@ -10,16 +10,15 @@ using HaloArrays
     t = ThreadedHaloArray(Float64, (3, 4), 1; dims=(2, 1), boundary_condition=:periodic); fill!(t, 1.5)
     tv = similar(t); fill!(tv, 2.0)
     m = MultiHaloArray((; a=u, b=v))
-    mb = MaybeHaloArray(u); mbv = MaybeHaloArray(v)
-    for (x, y) in ((u, v), (t, tv), (m, m), (mb, mbv))
+    for (x, y) in ((u, v), (t, tv), (m, m))
         f32 = Float32.(x)
         @test eltype(f32) === Float32 && typeof(f32).name === typeof(x).name
-        @test all(==(1.5f0), gather_haloarray(HaloArrays.getdata(f32)) |> g -> g isa NamedTuple ? g.a : g)
+        @test all(==(1.5f0), gather_haloarray(f32) |> g -> g isa NamedTuple ? g.a : g)
         lt = x .< y
         @test eltype(lt) === Bool
         cx = x .+ 1im
         @test eltype(cx) === ComplexF64
-        @test first(gather_haloarray(HaloArrays.getdata(cx)) |> g -> g isa NamedTuple ? g.a : g) == 1.5 + 1im
+        @test first(gather_haloarray(cx) |> g -> g isa NamedTuple ? g.a : g) == 1.5 + 1im
     end
     @test all(gather_haloarray(u .< v))
     @test !any(gather_haloarray(m .< m).a)

@@ -17,7 +17,7 @@ end
     # defined, so a collection (D = spatial + 1) mixed with a single array died
     # in a MethodError.
     for S in (HaloArrays.HaloArrayStyle, HaloArrays.ThreadedHaloArrayStyle,
-              HaloArrays.MultiHaloArrayStyle, HaloArrays.MaybeHaloArrayStyle)
+              HaloArrays.MultiHaloArrayStyle)
         @test S{2}(Val(3)) === S{3}()
         @test S(Val(2)) === S{2}()
     end
@@ -279,13 +279,7 @@ end
     nested_dest .= 2 .* nested_fields .+ nested_shifted
     @test collect(interior_view(nested_dest.arrays.p[2])) == [3 * (i + 10j) + 2 for i in 1:3, j in 1:2]
 
-    # dims reductions: a spatial axis keeps both field axes; a field axis of a
-    # nested collection is refused
-    r = HaloArrays.getdata(sum(nested_fields; dims=3))     # MPI fields: Maybe-wrapped like a flat collection
-    @test r isa MultiHaloArray && size(r) == (2, 2, 2)
-    @test r[1, 2, 1] == sum(q[2][i, 1] for i in 1:3)
-    @test_throws ArgumentError sum(nested_fields; dims=1)
-    @test_throws ArgumentError sum(nested_fields; dims=2)
+    @test_throws ArgumentError sum(nested_fields; dims=3)   # reductions along dimensions are gone
 
     synchronize_halo!(nested_fields)
     @test parent(nested_fields.arrays.q[1])[1, 2] == first(interior_view(nested_fields.arrays.q[1]))
@@ -394,10 +388,7 @@ end
         @test size(similar(r, Float32, (11, 3, 2))) == (11, 3, 2)
         @test_throws DimensionMismatch similar(r, (10, 6, 4))
 
-        x = HaloArrays.getdata(sum(r; dims=2))  # first spatial axis: reduced fields, still one leaf axis
-        @test size(x) == (11, 4) && propertynames(x) == (:rho, :v, :w)
-        y = sum(r; dims=1)                       # the leaf axis: one array
-        @test size(y) == (6, 4) && y[1, 1] == 22.0
+        @test_throws ArgumentError sum(r; dims=1)
 
         synchronize_halo!(r)
         g = gather_haloarray(r)

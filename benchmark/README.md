@@ -151,35 +151,6 @@ all/any ~30–35 µs. The 2-field `multi` variants are ~1.3× on the serial
 backends (≈39–48 µs) and ~1.6× on MPI (≈75–84 µs). When these were taken the
 `local` and `threaded` cases also ran on every rank through the MPI timer.
 
-## Reduction Plan
-
-`reduction_plan.jl` compares the two ways of reducing along a dimension of an
-MPI `HaloArray`: `mapreduce(f, op, u; dims)` for each call, which builds a
-transient `DimReductionPlan` (and its sub-communicators) every time, and a
-`DimReductionPlan` built once followed by `reduce!` into a preallocated
-output. It reports, per dimension, the one-time cost of building the plan, the
-two per-call times and their ratio.
-
-```sh
-julia --project=benchmark benchmark/run_mpi.jl 4 reduction_plan.jl --owned-size=256,256
-```
-
-## Reduce And Save
-
-`reduce_save.jl` times saving a profile (the sum of an MPI `HaloArray` along
-`--dim`) end to end, three ways: `gather_reduce_save` gathers the whole array
-to the root, reduces and writes there; `reduce_gather_save` reduces across the
-ranks, gathers the small result and writes on the root; `reduce_save` reduces
-across the ranks and writes the distributed result collectively with
-`append_haloarray!`, without a gather. Every sample of every variant starts
-without its output file, so all three time the reduction plus the creation of
-a file with one profile in it. The files are in `tempdir()` and are removed at
-the end.
-
-```sh
-julia --project=benchmark benchmark/run_mpi.jl 4 reduce_save.jl --owned-size=256,256 --dim=2
-```
-
 ## Ideal Hydro
 
 Benchmarks the 2D ideal-hydrodynamics example with a `MultiHaloArray` of

@@ -461,8 +461,8 @@ end
 """
     vec(halo::AbstractHaloArray) -> halo
 
-Return the halo array itself — a single halo array of any dimensionality, a
-field collection (`MultiHaloArray`) or a `MaybeHaloArray`.
+Return the halo array itself — a single halo array of any dimensionality or a
+field collection (`MultiHaloArray`).
 Base already returns `halo` for a 1-D array; a collection is never 1-D to Base,
 since its `size` is `(fields..., spatial...)`.
 
