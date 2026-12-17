@@ -282,14 +282,18 @@ using StaticArrays
                            face_center(gb, d, I) == face_center(gb, Dim(d), I) && face_normal(gb, d, I) == face_normal(gb, Dim(d), I), 1:2)
         end
         @test face_area(g, 1, CartesianIndex(3, 3)) == face_area(g, Dim(1), CartesianIndex(3, 3))
-        perimeter(g) = mapreduce_block(+, g) do gb
-            acc = zero(eltype(gb))
-            @inbounds for I in interior_cells(gb)
-                acc += face_area(gb, 1, I) / face_distance(gb, 2, I)
+        function perimeter!(out, g)
+            out[] = mapreduce_block(+, g) do gb
+                acc = zero(eltype(gb))
+                @inbounds for I in interior_cells(gb)
+                    acc += face_area(gb, 1, I) / face_distance(gb, 2, I)
+                end
+                acc
             end
-            acc
+            return nothing
         end
-        @test (perimeter(g); @allocated perimeter(g)) == 0
+        perimeter_alloc(g) = (out = Ref(0.0); perimeter!(out, g); @allocated perimeter!(out, g))
+        @test perimeter_alloc(g) == 0
 
         # the geometry must lie on the layout of the arrays
         u = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
