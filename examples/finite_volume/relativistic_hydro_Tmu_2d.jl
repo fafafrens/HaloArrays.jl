@@ -158,11 +158,6 @@ end
 
 # ─── Diagnostics ──────────────────────────────────────────────────────────────
 
-# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
-# array are combined here.
-across_ranks(x, op, ::Nothing) = x
-across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
-
 function cfl_dt(u, eos, dx, dy, cfl)
     amax = mapreduce_block(max, u) do s
         a = zero(eltype(u))
@@ -172,7 +167,7 @@ function cfl_dt(u, eos, dx, dy, cfl)
         end
         a
     end
-    return cfl / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
+    return cfl / max(amax, 1.0e-14)
 end
 
 # (charge, energy, max |v|) of one block.
@@ -191,9 +186,7 @@ end
 sum_sum_max(a, b) = (a[1] + b[1], a[2] + b[2], max(a[3], b[3]))
 
 function diagnostics(u, eos, dx, dy)
-    charge, energy, vmax = mapreduce_block(s -> block_diagnostics(s, eos, dx, dy), sum_sum_max, u)
-    comm = communicator(u)
-    return across_ranks(charge, +, comm), across_ranks(energy, +, comm), across_ranks(vmax, max, comm)
+    return mapreduce_block(s -> block_diagnostics(s, eos, dx, dy), sum_sum_max, u)
 end
 
 function probe_n(u, eos, i, j)

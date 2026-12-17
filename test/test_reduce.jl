@@ -132,6 +132,51 @@ end
     end
 end
 
+@testset "MPI: mapreduce_block is global" begin
+    comm = MPI.COMM_WORLD
+    topology = CartesianTopology(comm, (0, 0); periodic=(true, true))
+    u = HaloArray(Float64, (4, 6), 1, topology; boundary_condition=:periodic)
+    fill_from_global_indices!(I -> 10.0 * I[1] + I[2], u)
+    A = gather_haloarray(u)                                    # collective
+    total, peak, profile, nx = MPI.bcast(
+        A === nothing ? nothing : (sum(A), maximum(A), vec(sum(A; dims=2)), size(A, 1)), comm)
+
+    sum_and_max(b) = (s = 0.0; m = -Inf; for I in interior_cells(b); s += b[I]; m = max(m, b[I]); end; (s, m))
+    combine(a, b) = (a[1] + b[1], max(a[2], b[2]))
+
+    # every rank gets the value of the whole domain
+    @test mapreduce_block(b -> sum_and_max(b)[1], +, u) ≈ total
+    @test mapreduce_block(b -> sum_and_max(b)[2], max, u) == peak
+    # a tuple with its own combining function, named or anonymous
+    @test collect(mapreduce_block(sum_and_max, combine, u)) ≈ [total, peak]
+    @test collect(mapreduce_block(sum_and_max, (a, b) -> (a[1] + b[1], max(a[2], b[2])), u)) ≈ [total, peak]
+    @test mapreduce_block(b -> (; s=sum_and_max(b)[1]), (a, b) -> (; s=a.s + b.s), u).s ≈ total
+    # a static vector and an array of partial results, with `+`
+    @test mapreduce_block(b -> SVector(sum_and_max(b)[1], 1.0), +, u) ≈ SVector(total, MPI.Comm_size(comm))
+    by_row = mapreduce_block(+, u) do b
+        p = zeros(nx)
+        for I in interior_cells(b)
+            p[global_index(b, I)[1]] += b[I]
+        end
+        p
+    end
+    @test by_row ≈ profile
+    # all the fields of a cell, on a collection
+    fields = MultiHaloArray((; a=u, b=copy(u)))
+    @test mapreduce_block(s -> sum(sum(sitevector(s, I)) for I in interior_cells(s)), +, fields) ≈ 2total
+    # two arrays in one kernel
+    @test mapreduce_block((a, b) -> sum(a[I] * b[I] for I in interior_cells(a)), +, u, u) ≈ dot(u, u)
+
+    # the cell-wise reduction takes the same route for a function MPI has no operator for
+    @test collect(mapreduce(x -> (x, x), combine, u)) ≈ [total, peak]
+    # both routes across ranks agree, whichever this architecture uses
+    x = (1.0 + MPI.Comm_rank(comm), 2.0)
+    n = MPI.Comm_size(comm)
+    @test collect(HaloArrays._allreduce(Val(false), x, combine, comm; iscommutative=true)) ≈ [n * (n + 1) / 2, 2.0]
+    @test HaloArrays._allreduce(Val(false), x[1], +, comm; iscommutative=true) ≈
+          HaloArrays._allreduce(Val(true), x[1], +, comm; iscommutative=true)
+end
+
 @testset "colored cells follow global parity across rank seams" begin
     comm = MPI.COMM_WORLD
     # Odd local extent (3): a storage-local color anchor would mislabel the

@@ -173,10 +173,18 @@ end
 """
     mapreduce_block(f, op, arrays...)
 
-Reduce `f(blocks...)` over the blocks of `arrays` with `op`, on the arrays'
-thread backend; the block-level counterpart of [`foreach_block`](@ref). The
-result covers this process only: on an MPI array, combine it across ranks
-yourself or use the global reductions (`sum`, `mapreduce`, `dot`).
+Apply `f` to the blocks of `arrays` and reduce the results with `op` over the
+whole domain; the block-level counterpart of [`foreach_block`](@ref). Like
+`sum` and `mapreduce` it is global: the per-block results are combined over the
+tiles on the arrays' thread backend and, on an MPI array, over the ranks, so
+every rank must call it and every rank gets the same value.
+
+Use it for what a cell-wise `mapreduce(f, op, u)` cannot express: a reduction
+that reads neighbours or several fields of a cell, depends on the position, or
+writes while it accumulates.
+
+`f` returns a number, a tuple or other plain-data value, or an array (reduced
+elementwise with `+`). On MPI, `op` should be associative and commutative.
 
 ```julia
 total = mapreduce_block(+, u) do b
@@ -191,5 +199,6 @@ end
 function mapreduce_block(f::F, op::OP, u::HaloArrayField, others::Vararg{HaloArrayField,N}) where {F,OP,N}
     _check_block_layout(u, others, 2)
     arrays = (u, others...)
-    return _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(u, t), t)...), op, u)
+    r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(u, t), t)...), op, u)
+    return _global(r, op, communicator(u))
 end

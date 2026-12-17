@@ -265,8 +265,22 @@ struct _MPICell{T}
 end
 Base.:+(a::_MPICell, b::_MPICell) = _MPICell(a.x + b.x)
 
+# The operators MPI.jl maps to an MPI operator on every architecture. Any other
+# function has to be registered at run time as a user-defined operator, which
+# MPI.jl cannot do on ARM and PowerPC (JuliaParallel/MPI.jl#404).
+const _MPIOperator = Union{typeof(+),typeof(*),typeof(min),typeof(max),typeof(&),typeof(|),typeof(xor)}
+const _USER_MPI_OPERATORS = !(Sys.ARCH in (:aarch64, :ppc64le, :powerpc64le) ||
+                              startswith(lowercase(String(Sys.ARCH)), "arm"))
+@inline _has_mpi_operator(::_MPIOperator) = Val(true)
+@inline _has_mpi_operator(op) = Val(_USER_MPI_OPERATORS)
+
 @inline _allreduce(x, op, comm; iscommutative) =
+    _allreduce(_has_mpi_operator(op), x, op, comm; iscommutative)
+@inline _allreduce(::Val{true}, x, op, comm; iscommutative) =
     MPI.Allreduce(x, MPI.Op(op, typeof(x); iscommutative), comm)
+# No operator to hand to MPI: every rank receives the partial results of all
+# ranks and folds them in rank order, so all ranks compute the same value.
+@inline _allreduce(::Val{false}, x, op, comm; iscommutative) = foldl(op, MPI.Allgather(x, comm))
 # A contiguous vector of partial results (e.g. the `j` coefficients of `dots!`):
 # reduced in place, elementwise, with MPI's built-in `+` — no custom op, no
 # allocation. `StridedVector` (not `AbstractVector`) so a static vector keeps

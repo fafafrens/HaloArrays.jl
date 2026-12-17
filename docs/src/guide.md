@@ -406,8 +406,9 @@ For a profile, gather and reduce the `Array`
 (`A = gather_haloarray(u); is_root(u) && sum(A; dims=2)`), which is collective
 on MPI and holds the whole domain on the root. When the domain is too large
 for that, accumulate the profile into a small array per block inside
-[`mapreduce_block`](@ref), indexed by [`global_index`](@ref), combine the
-blocks with `+`, and `MPI.Allreduce` the result over `communicator(u)`.
+[`mapreduce_block`](@ref), indexed by [`global_index`](@ref), and combine the
+blocks with `+`: the reduction is global, so every rank gets the profile of
+the whole domain.
 
 ### Gather and output
 

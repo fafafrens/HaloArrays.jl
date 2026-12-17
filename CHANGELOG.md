@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
+  applies `f` to every block and reduces the results over the tiles and, on an
+  MPI `HaloArray`, over the ranks. It used to stop at the process. On MPI every
+  rank must call it and every rank gets the same value; remove the
+  `MPI.Allreduce` you applied to its result (with `+` the old code would now
+  count every rank twice over). Results on `LocalHaloArray` and
+  `ThreadedHaloArray` are unchanged. The examples lose their `across_ranks`
+  helpers.
+
+### Fixed
+- A reduction with a combining function of your own (`mapreduce(f, op, u)`
+  with an `op` other than `+`, `*`, `min`, `max`, `&`, `|`, `xor`, for example
+  one that combines tuples) threw on an MPI `HaloArray` on ARM and PowerPC
+  machines, where MPI.jl cannot register a user-defined operator. There the
+  partial results of all ranks are now gathered and folded in rank order;
+  x86 keeps the single `Allreduce`.
+
 ## [0.19.0] — 2026-12-17
 
 ### Removed

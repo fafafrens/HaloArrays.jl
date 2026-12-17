@@ -113,11 +113,6 @@ end
 
 # ─── Diagnostics ──────────────────────────────────────────────────────────────
 
-# `mapreduce_block` reduces over the blocks of this process; the ranks of an MPI
-# array are combined here.
-across_ranks(x, op, ::Nothing) = x
-across_ranks(x, op, comm) = MPI.Allreduce(x, op, comm)
-
 function cfl_dt(u, eos, dx, cfl)
     amax = mapreduce_block(max, u) do s
         a = zero(eltype(u))
@@ -126,7 +121,7 @@ function cfl_dt(u, eos, dx, cfl)
         end
         a
     end
-    return cfl * dx / max(across_ranks(amax, max, communicator(u)), 1.0e-14)
+    return cfl * dx / max(amax, 1.0e-14)
 end
 
 # (energy, max |v|, max T) of one block.
@@ -145,9 +140,7 @@ end
 sum_max_max(a, b) = (a[1] + b[1], max(a[2], b[2]), max(a[3], b[3]))
 
 function diagnostics(u, eos, dx)
-    energy, vmax, tmax = mapreduce_block(s -> block_diagnostics(s, eos, dx), sum_max_max, u)
-    comm = communicator(u)
-    return across_ranks(energy, +, comm), across_ranks(vmax, max, comm), across_ranks(tmax, max, comm)
+    return mapreduce_block(s -> block_diagnostics(s, eos, dx), sum_max_max, u)
 end
 
 # ─── Driver: conformal relativistic Sod tube ──────────────────────────────────
