@@ -289,7 +289,7 @@ backend, and `eltype(s)` gives the type for an accumulator:
 heat_content(u, g) = mapreduce_block(+, u, g) do s, gb
     acc = zero(eltype(s))
     @inbounds for I in interior_cells(s)
-        acc += s[I] * cell_volume(gb, I)        # also face_area(gb, Dim(1), I), cell_center(gb, I), gb.r[I]
+        acc += s[I] * cell_volume(gb, I)        # also face_area(gb, 1, I), cell_center(gb, I), gb.r[I]
     end
     acc
 end
