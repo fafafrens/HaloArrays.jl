@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D Special Relativistic Hydrodynamics — cylindrical radial, geometric source
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_cylindrical_1d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_cylindrical_1d.jl
 #
 # Axisymmetric radial flow of the charge-carrying ultrarelativistic gas
 # (conserved (N, M, E), 2-D primitive recovery, as in relativistic_hydro_Tmu_1d).
@@ -153,7 +153,8 @@ function rel_rhs!(du, u, eos, r_min, dr)
     # the purely local geometric source (it reads only owned cells) while the
     # exchange is in flight, then finish the exchange and apply the physical
     # boundary condition before the flux, which needs the ghosts. start_/finish_
-    # are no-ops for the serial LocalHaloArray but make this MPI-ready.
+    # are no-ops for the LocalHaloArray used here. The radius below is computed
+    # from the block's own index, so this file is single-block as written.
     start_halo_exchange!(u)                          # post exchange
     add_geometric_source!(du, u, eos, r_min, dr)     # du = S(U, r)  — overlaps comm
     finish_halo_exchange!(u)                         # wait for exchange

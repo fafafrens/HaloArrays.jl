@@ -215,24 +215,25 @@ KA.synchronize(backend)        # once, after both colors
 #       race-free checkerboard used by parallel scatter.
 #
 # Inside the kernel use cell_index(region, J) to get IL (lower cell).
-# The upper cell is IL + region.offset; scatter each face's flux onto both.
+# The upper cell is IL shifted by region.offset; scatter each face's flux onto both.
+# Two faces of the same color share no cell, so one launch per color is
+# race-free; an uncolored FaceWindow is for kernels that write one cell only.
 
 println()
 println("=" ^ 60)
 println("Section 5 — FaceWindow")
 println("=" ^ 60)
 
-@kernel function flux_accumulate_kernel!(du, u, region::FaceWindow{2}, inv_dx)
+@kernel function flux_accumulate_kernel!(du, u, region::FaceCheckerboard{2}, inv_dx)
     J  = @index(Global, NTuple)
     IL = cell_index(region, J)
     if is_cell_index_inbounds(region, IL)
-        IR = IL + region.offset
+        IR = IL .+ Tuple(region.offset)    # J is a tuple here, so IL is one too
         @inbounds begin
             ul = u[IL[1], IL[2]]
             ur = u[IR[1], IR[2]]
             flux = 0.5f0 * (ul + ur) * inv_dx   # simple central flux
-            # face contributes to both adjacent cells
-            # (boundary face kernels only update the interior side — see below)
+            # the face contributes to both adjacent cells
             du[IL[1], IL[2]] -= flux
             du[IR[1], IR[2]] += flux
         end
@@ -246,6 +247,18 @@ face_region = interior_face_window(fr, dim)
 println("dim=1  face launch size      : ", face_region.size)
 println("dim=1  checkerboard color 0  : ", interior_face_window(fr, dim, 0).size)
 println("dim=1  checkerboard color 1  : ", interior_face_window(fr, dim, 1).size)
+
+# Launch the scatter once per color, after a halo refresh (the faces on the
+# block boundary read a ghost cell).
+synchronize_halo!(u_gpu)
+fill!(du_gpu, 0.0f0)
+flux_k! = flux_accumulate_kernel!(backend, (16, 16))
+for color in 0:1
+    region_f = interior_face_window(fr, dim, color)
+    flux_k!(parent(du_gpu), parent(u_gpu), region_f, Float32(nx); ndrange=region_f.size)
+end
+KA.synchronize(backend)
+println("dim=1  flux divergence, max |du| : ", maximum(abs, Array(interior_view(du_gpu))))
 
 # ============================================================
 # 6. HEAT EQUATION ON THE GPU (2-D)

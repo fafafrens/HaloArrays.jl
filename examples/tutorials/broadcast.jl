@@ -2,7 +2,7 @@
 # HaloArrays.jl — Broadcast tutorial
 #
 # Run with:
-#   julia --project=. -t 4 examples/tutorials/broadcast.jl
+#   julia --project=examples -t 4 examples/tutorials/broadcast.jl
 #
 # Sections:
 #   1. What broadcast does (and what it does NOT touch)
@@ -27,7 +27,7 @@ println("=" ^ 60)
 #
 # The fundamental rule:
 #
-#   broadcast on a HaloArray operates ONLY on interior cells
+#   broadcast on a HaloArray operates ONLY on interior
 #   cells.  Ghost cells are NEVER written by broadcast.
 #
 # This is intentional: ghost cells have a well-defined owner
@@ -213,8 +213,8 @@ println("typeof(result) : ", typeof(result))
 #
 # ThreadedHaloArray uses a separate broadcast style
 # (ThreadedHaloArrayStyle).  The broadcast is dispatched tile by
-# tile, each tile's interior_view being updated concurrently via
-# OhMyThreads.tforeach.
+# tile, each tile's interior being updated concurrently on the array's
+# thread backend (`ThreadsBackend` by default).
 #
 # From the user's perspective the behaviour is identical to
 # LocalHaloArray — only the execution is parallel.
@@ -240,8 +240,8 @@ println("tu .+= tv → max : ", maximum(tu))   # should be 3.0
 result_t = tu .* tv .+ 1.0    # parallel out-of-place
 println("tu*tv+1 → max   : ", maximum(result_t))   # should be 7.0
 
-# A MultiHaloArray of ThreadedHaloArray fields broadcasts the same way — per-field,
-# per-tile in parallel:
+# A MultiHaloArray of ThreadedHaloArray fields broadcasts the same way: one
+# parallel sweep over the tiles, every field of a tile in the same task:
 tstate = MultiHaloArray(ThreadedHaloArray, Float64, tile_size, 1;
     dims=tile_dims,
     boundary_conditions=(

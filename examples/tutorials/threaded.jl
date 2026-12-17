@@ -2,7 +2,7 @@
 # HaloArrays.jl — ThreadedHaloArray tutorial
 #
 # Run with:
-#   julia --project=. -t 4 examples/tutorials/threaded.jl
+#   julia --project=examples -t 4 examples/tutorials/threaded.jl
 #
 # Sections:
 #   1. ThreadedHaloArray — tiled shared-memory layout
@@ -85,8 +85,9 @@ for tile_id in 1:tile_count(u)
     data = tile_parent(u, tile_id)
     coords = tile_coordinates(u, tile_id)
     for I in CartesianIndices(range)
-        # Compute a tile-local index relative to global start of this tile
-        global_i = (coords[1] - 1) * tile_size[1] + I[1]
+        # `I` is a storage index: subtract the halo width for the interior
+        # index, then add the cells of the tiles before this one.
+        global_i = (coords[1] - 1) * tile_size[1] + I[1] - halo_width(u, 1)
         data[I] = Float64(global_i)
     end
 end
@@ -96,7 +97,7 @@ for t in 1:tile_count(u)
     println("  tile $t => ", tile_coordinates(u, t))
 end
 
-# tile_parent and tile_count also work on collections (new fallback):
+# tile_parent and tile_count also work on collections:
 vel = ArrayOfHaloArray(ThreadedHaloArray, Float64, (2,), tile_size, 1;
     dims=tile_dims, boundary_condition=:periodic)
 println("tile_count on ArrayOfHaloArray: ", tile_count(vel))
@@ -118,8 +119,8 @@ println("tile_count on ArrayOfHaloArray: ", tile_count(vel))
 # synchronize_halo! itself is SERIAL (a plain loop over tiles).  A
 # parallel variant exists — (u -> synchronize_halo!(u; threads=true)) — but for the
 # usual case (halo width 1, tiles ≈ threads) the per-tile exchange is
-# tiny and the task-spawn overhead dominates: benchmarks show the
-# serial version winning by 7–25×, and allocating nothing.  Reach for
+# tiny and the task spawn costs more than the exchange itself, while
+# the serial version allocates nothing.  Reach for
 # (u -> synchronize_halo!(u; threads=true)) only when the exchange is genuinely large
 # (3-D domains, wide halos, many tiles).  See
 # benchmark/threaded_sync_variants.jl.

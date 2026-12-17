@@ -1,7 +1,7 @@
 # ============================================================
 # 2-D Special Relativistic Hydrodynamics — (T, μ) primitives, conserved charge
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_Tmu_2d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_2d.jl
 #
 # The 2-D extension of relativistic_hydro_Tmu_1d.jl: a finite-chemical-potential
 # fluid carrying a conserved CHARGE, with primitive thermodynamic variables

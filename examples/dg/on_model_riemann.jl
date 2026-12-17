@@ -99,7 +99,7 @@ function run_riemann(; K=400, N=3, t_end=3.0, cfl=0.5, report_at=(0.5, 1.0, 2.0,
     # sampling the jump at a shared face node would misplace h/12 of mass
     K % 80 == 0 || throw(ArgumentError("K must be a multiple of 80 so the jumps fall on element edges"))
     fill_from_global_indices!(u) do I
-        c = cell_center(g, CartesianIndex(I[1] + 1))[1]   # storage index = global + halo
+        c = cell_center(g, CartesianIndex(I[1] + halo_width(u, 1)))[1]   # storage index = global + halo
         SVector{P}(fill(u_initial(c), P))
     end
     work = (similar(u), similar(u), similar(u))

@@ -1,7 +1,7 @@
 # ============================================================
 # 3-D Special Relativistic Hydrodynamics — (T, μ) primitives, conserved charge
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_Tmu_3d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_3d.jl
 #
 # The 3-D extension of relativistic_hydro_Tmu_2d.jl: a charge-carrying fluid with
 # the ultrarelativistic classical EOS  p(T,μ) = A T⁴ e^{μ/T},  n = p/T,  e = 3p,
