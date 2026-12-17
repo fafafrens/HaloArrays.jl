@@ -1,17 +1,20 @@
 include("common.jl")
 using HDF5   # HDF5 is a weak dependency: loading it activates the I/O extension
 
-function remove_output!(base, comm)
-    if MPI.Comm_rank(comm) == 0
-        rm(base * ".h5"; force=true)
-    end
-    MPI.Barrier(comm)
-    return nothing
-end
+# Cases (file removal and creation of the starting state are outside the clock):
+#   gather_haloarray           gather to the root
+#   gather_haloarray+h5write   gather, then the root writes a new file
+#   append_haloarray!_first    collective write into a new file: creates the
+#                              file and the dataset, writes record 1
+#   append_haloarray!          collective append of one record to an existing
+#                              file and dataset
+#
+#   julia --project=benchmark benchmark/run_mpi.jl 4 gather_hdf5.jl \
+#       [--ndims=2] [--owned-size=64,64] [--samples=10] [--warmups=2] [--output=prefix]
 
-function benchmark_case!(rows, name, f, samples, warmups, metadata; comm, rank)
+function benchmark_case!(rows, name, f, samples, warmups, metadata; comm, rank, setup=no_setup)
     sink = Ref{Any}()
-    times = benchmark_times!(samples, warmups; comm=comm) do
+    times = benchmark_times!(samples, warmups; comm, setup) do
         sink[] = f()
     end
 
@@ -39,11 +42,11 @@ function main()
     halo = HaloArray(Float64, interior_size, halo_width, topology; boundary_condition=:periodic)
     fill_benchmark_data!(halo)
 
-    gather_base = output * "_gather_save"
-    append_base = output * "_append"
-
-    remove_output!(gather_base, comm)
-    remove_output!(append_base, comm)
+    gather_file = output * "_gather_save.h5"
+    first_file  = output * "_append_first.h5"
+    append_file = output * "_append.h5"
+    files = (gather_file, first_file, append_file)
+    foreach(file -> remove_file!(file, comm), files)
 
     if rank == 0
         println("Gather/HDF5 benchmark")
@@ -72,15 +75,20 @@ function main()
     end, samples, warmups, metadata; comm=comm, rank=rank)
 
     benchmark_case!(rows, "gather_haloarray+h5write", () -> begin
-        remove_output!(gather_base, comm)
         A = gather_haloarray(halo; root=0)
-        rank == 0 && h5write(gather_base * ".h5", "dataset", A)
-    end, samples, warmups, metadata; comm=comm, rank=rank)
+        rank == 0 && h5write(gather_file, "dataset", A)
+    end, samples, warmups, metadata; comm, rank, setup=() -> remove_file!(gather_file, comm))
 
+    benchmark_case!(rows, "append_haloarray!_first", () -> begin
+        append_haloarray!(first_file, "field", halo)
+    end, samples, warmups, metadata; comm, rank, setup=() -> remove_file!(first_file, comm))
+
+    append_haloarray!(append_file, "field", halo)        # the file and dataset exist
     benchmark_case!(rows, "append_haloarray!", () -> begin
-        remove_output!(append_base, comm)
-        append_haloarray!(append_base * ".h5", "field", halo)
-    end, samples, warmups, metadata; comm=comm, rank=rank)
+        append_haloarray!(append_file, "field", halo)
+    end, samples, warmups, metadata; comm, rank)
+
+    foreach(file -> remove_file!(file, comm), files)
 
     if rank == 0
         maybe_write_csv(options, rows)
