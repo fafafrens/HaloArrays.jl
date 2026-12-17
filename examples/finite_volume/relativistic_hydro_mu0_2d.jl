@@ -1,7 +1,7 @@
 # ============================================================
 # 2-D Special Relativistic Hydrodynamics — μ = 0 (charge-free, conformal)
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_mu0_2d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_mu0_2d.jl
 #
 # The 2-D extension of relativistic_hydro_mu0_1d.jl: the charge-free,
 # high-temperature limit (μ_B ≈ 0) with the conformal EOS

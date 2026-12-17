@@ -16,14 +16,9 @@ schrodinger/    complex time evolution with a cached matrix-free solve
 
 ## Setup
 
-The package test project is enough for the local and MPI heat examples:
-
-```bash
-julia --project=. -e 'using Pkg; Pkg.instantiate()'
-```
-
-DiffEq, GPU, and plotting examples use optional packages. From the repository
-root, create the examples environment once:
+Every example runs in the `examples` environment, which has the optional
+packages they load (OrdinaryDiffEq, LinearSolve, StaticArrays, OhMyThreads,
+HDF5, KernelAbstractions, Metal, ...). From the repository root, create it once:
 
 ```bash
 julia --project=examples -e 'using Pkg; Pkg.develop(path=pwd()); Pkg.instantiate()'
@@ -36,10 +31,10 @@ The generated `examples/Manifest.toml` is intentionally ignored by git.
 Step-by-step, heavily commented walkthroughs. Each is self-contained.
 
 ```bash
-julia --project=. examples/tutorials/local.jl
-julia --project=. -t 4 examples/tutorials/threaded.jl
-julia --project=. -t 4 examples/tutorials/broadcast.jl
-mpiexec -n 4 julia --project=. examples/tutorials/mpi.jl
+julia --project=examples examples/tutorials/local.jl
+julia --project=examples -t 4 examples/tutorials/threaded.jl
+julia --project=examples -t 4 examples/tutorials/broadcast.jl
+mpiexec -n 4 julia --project=examples examples/tutorials/mpi.jl
 julia --project=examples -t 4 examples/tutorials/gpu.jl       # needs Metal.jl (macOS)
 julia --project=examples examples/tutorials/diffeq.jl
 ```
@@ -58,7 +53,7 @@ the Riemann initial condition and checks the numerical shock position against
 the analytic Rankine-Hugoniot solution, equation (29) of the paper:
 
 ```bash
-julia --project=. examples/dg/on_model_riemann.jl
+julia --project=examples examples/dg/on_model_riemann.jl
 ```
 
 ## Heat diffusion (`heat/`)
@@ -67,8 +62,8 @@ These use the shared finite-difference kernels in `heat/common.jl`. The single
 local and MPI entry points each run the 1-D, 2-D, and 3-D cases:
 
 ```bash
-julia --project=. examples/heat/local.jl
-mpiexec -n 4 julia --project=. examples/heat/mpi.jl
+julia --project=examples examples/heat/local.jl
+mpiexec -n 4 julia --project=examples examples/heat/mpi.jl
 ```
 
 `heat/geometry.jl` writes the heat equation as a conservative finite-volume
@@ -78,7 +73,7 @@ graded radial axis (where it conserves the heat content exactly), on a
 `LocalHaloArray` and a `ThreadedHaloArray`:
 
 ```bash
-julia --project=. -t 2 examples/heat/geometry.jl
+julia --project=examples -t 2 examples/heat/geometry.jl
 ```
 
 `heat/local_vs_threaded.jl` solves the same 2-D problem on a `LocalHaloArray` and
@@ -121,8 +116,8 @@ linear advection with an upwind flux. The DiffEq variants share the semi-discret
 RHS in `finite_volume/common.jl`:
 
 ```bash
-julia --project=. examples/finite_volume/burgers_1d.jl
-mpiexec -n 4 julia --project=. examples/finite_volume/burgers_mpi_1d.jl
+julia --project=examples examples/finite_volume/burgers_1d.jl
+mpiexec -n 4 julia --project=examples examples/finite_volume/burgers_mpi_1d.jl
 julia --project=examples examples/finite_volume/burgers_diffeq_1d.jl
 julia --project=examples examples/finite_volume/advection_diffeq_1d.jl
 ```
@@ -149,7 +144,7 @@ outflow that mixes both fields at the edge (via `AbstractCoupledBoundaryConditio
 reflection.
 
 ```bash
-julia --project=. examples/finite_volume/acoustics_characteristic_1d.jl
+julia --project=examples examples/finite_volume/acoustics_characteristic_1d.jl
 ```
 
 ### Special relativistic hydrodynamics
@@ -162,18 +157,21 @@ closed-form for μ=0, a 1-D Newton on pressure for the mass-based scheme, and a
 
 ```bash
 # 1-D
-julia --project=. examples/finite_volume/relativistic_hydro_1d.jl            # mass-based (D,S,τ), coupled outflow
-julia --project=. examples/finite_volume/relativistic_hydro_mu0_1d.jl        # conformal, charge-free (closed form)
-julia --project=. examples/finite_volume/relativistic_hydro_Tmu_1d.jl        # conserved charge, (T,μ) primitives
-julia --project=. examples/finite_volume/relativistic_hydro_cylindrical_1d.jl
+julia --project=examples examples/finite_volume/relativistic_hydro_1d.jl            # mass-based (D,S,τ), coupled outflow
+julia --project=examples examples/finite_volume/relativistic_hydro_mu0_1d.jl        # conformal, charge-free (closed form)
+julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_1d.jl        # conserved charge, (T,μ) primitives
+julia --project=examples examples/finite_volume/relativistic_hydro_cylindrical_1d.jl
+julia --project=examples -t 4 examples/finite_volume/relativistic_hydro_cylindrical_threaded_1d.jl   # the same on tiles
+julia --project=examples examples/finite_volume/relativistic_hydro_repeating_1d.jl     # repeating (outflow) walls
+julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_diffeq_1d.jl    # (T,μ) scheme stepped by OrdinaryDiffEq
 
 # 2-D circular blast wave (directional fluxes + Mignone–Bodo wave speeds)
-julia --project=. examples/finite_volume/relativistic_hydro_mu0_2d.jl        # conformal, μ=0  (Mx,My,E)
-julia --project=. examples/finite_volume/relativistic_hydro_Tmu_2d.jl        # with charge     (N,Mx,My,E)
+julia --project=examples examples/finite_volume/relativistic_hydro_mu0_2d.jl        # conformal, μ=0  (Mx,My,E)
+julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_2d.jl        # with charge     (N,Mx,My,E)
 
 # 3-D spherical blast wave
-julia --project=. examples/finite_volume/relativistic_hydro_mu0_3d.jl        # conformal, μ=0  (Mx,My,Mz,E)
-julia --project=. examples/finite_volume/relativistic_hydro_Tmu_3d.jl        # with charge     (N,Mx,My,Mz,E)
+julia --project=examples examples/finite_volume/relativistic_hydro_mu0_3d.jl        # conformal, μ=0  (Mx,My,Mz,E)
+julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_3d.jl        # with charge     (N,Mx,My,Mz,E)
 ```
 
 The multi-D runs evolve a centred over-pressure disk/sphere into a circular/
@@ -205,8 +203,8 @@ halos. The local/threaded version also shows named (`MultiHaloArray`) and indexe
 (`ArrayOfHaloArray`) field collections:
 
 ```bash
-julia --project=. examples/lattice/scalar_local_threaded_2d.jl
-mpiexec -n 4 julia --project=. examples/lattice/scalar_mpi_2d.jl
+julia --project=examples examples/lattice/scalar_local_threaded_2d.jl
+mpiexec -n 4 julia --project=examples examples/lattice/scalar_mpi_2d.jl
 ```
 
 Metal Monte Carlo using `LocalHaloArray` storage on the GPU with colored cell
@@ -225,17 +223,18 @@ and `ThreadedHaloArray`. Gauge links are an `ArrayOfHaloArray` of field shape
 by the number of threads:
 
 ```bash
-julia --project=. examples/lattice/su2_wilson_local_threaded_2d.jl
-JULIA_NUM_THREADS=4 julia --project=. examples/lattice/su2_wilson_local_threaded_2d.jl
+julia --project=examples examples/lattice/su2_wilson_local_threaded_2d.jl
+JULIA_NUM_THREADS=4 julia --project=examples examples/lattice/su2_wilson_local_threaded_2d.jl
 ```
 
 ## Matrix-free Poisson (`poisson/`)
 
 Wraps the `-∇²` stencil as a `SciMLOperators.FunctionOperator` and solves a
 Dirichlet Poisson problem against a manufactured solution, verifying O(h²)
-convergence — three ways (CG, BiCGStab, GMRES) using the coordinate-free Krylov
-solvers in `poisson/krylov_solvers.jl`, which run directly on a halo array
-(`mul!`, `dot`, `norm`, broadcast). Because `dot`/`norm` are global reductions,
+convergence — with the CG, BiCGStab and GMRES of `poisson/krylov_solvers.jl`,
+which run directly on a halo array (`mul!`, `dot`, `norm`, broadcast), and with
+the package's own `HaloCG`, `HaloMINRES`, `HaloBiCGStab` and `HaloGMRES` through
+LinearSolve. Because `dot`/`norm` are global reductions,
 the identical solvers and operator give a correct *distributed* solve under MPI:
 
 ```bash
@@ -253,6 +252,9 @@ would get wrong).
 of CG / BiCGStab / GMRES (reimplemented from the standard algorithms, not copied
 from Krylov.jl). It works on any vector type with `similar`, `copy`,
 broadcasting, `dot`, `norm`, and `mul!` — plain arrays or any HaloArray backend.
+It is there to be read: for real work use the solvers the package ships
+(`HaloArrays.Krylov`, or `HaloCG`/`HaloGMRES`/... with LinearSolve), which add
+preconditioning and reusable workspaces.
 
 `poisson/cg_fused.jl` is the performance counterpoint: the same CG with its six
 per-iteration array sweeps fused into three (the `p·Ap` inner product computed
@@ -263,7 +265,7 @@ when thread placement punishes the unfused version); the script self-checks
 that both solvers agree.
 
 ```bash
-julia --project=. -t 4 examples/poisson/cg_fused.jl
+julia --project=examples -t 4 examples/poisson/cg_fused.jl
 ```
 
 ## Time-dependent Schrödinger equation (`schrodinger/`)
@@ -283,4 +285,8 @@ julia --project=examples -t 4 examples/schrodinger/crank_nicolson_2d.jl
 
 - If the machine has fewer cores than MPI ranks, add `--oversubscribe` to
   `mpiexec`.
+- `mpiexec` must be the launcher of the MPI library that MPI.jl uses in the
+  `examples` environment. Unless that environment is configured for a system
+  MPI, it is the one MPI.jl ships:
+  `julia --project=examples -e 'using MPI; run(\`$(MPI.mpiexec()) -n 4 $(Base.julia_cmd()) --project=examples examples/heat/mpi.jl\`)'`.
 - The examples avoid plotting packages by default so they run headless.

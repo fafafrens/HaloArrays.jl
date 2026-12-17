@@ -2,7 +2,7 @@
 # HaloArrays.jl — fused-kernel CG: fewer barriers, fewer sweeps
 #
 # Run with:
-#   julia --project=. -t 4 examples/poisson/cg_fused.jl
+#   julia --project=examples -t 4 examples/poisson/cg_fused.jl
 #
 # The textbook CG in poisson/krylov_solvers.jl touches the unknown only
 # through mul!, dot and broadcast. That is the right way to *write* a solver —

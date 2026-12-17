@@ -31,7 +31,8 @@
 #   # GPU cluster: see RUNNING_ON_LEONARDO.md for a full, tested recipe (system MPI +
 #   # system HDF5 + CUDA local toolkit + `srun --mpi=pmix_v3`).
 #
-# STATUS: the CPU path runs in CI. The CUDA path is VERIFIED on CINECA Leonardo
+# STATUS: the CPU path is not run by CI (no CI job launches the MPI example
+# scripts); run it by hand with the command above. The CUDA path is VERIFIED on CINECA Leonardo
 # (4× A100, one rank per GPU, GPU-to-GPU CUDA-aware-MPI exchange): the global L2
 # norm is bit-identical to the CPU result (1 GPU → 127.691943, 4 GPUs → 255.845833),
 # so the device path computes the same answer as the reference.

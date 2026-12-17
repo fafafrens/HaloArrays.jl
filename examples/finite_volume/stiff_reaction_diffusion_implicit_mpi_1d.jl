@@ -26,7 +26,7 @@ const NR   = MPI.Comm_size(COMM)
 const D = 1.0
 const R = 8.0
 const E1 = CartesianIndex(1)
-const GNX = 96                       # global cells; must divide the rank count
+const GNX = 96                       # global cells; the rank count must divide it
 const DX2INV = inv((1.0 / GNX)^2)
 
 ic(x) = 0.1 + 0.8 * exp(-50 * (x - 0.5)^2)
@@ -47,7 +47,7 @@ end
 const ALG = FBDF(linsolve = HaloKrylovKit(:gmres), concrete_jac = false)
 
 function run_mpi()
-    NR == 1 || @assert GNX % NR == 0 "global grid ($GNX) must divide the rank count ($NR)"
+    NR == 1 || @assert GNX % NR == 0 "the rank count ($NR) must divide the global grid ($GNX)"
     topo = CartesianTopology(COMM, (0,); periodic = (true,))
     u0 = HaloArray(Float64, (GNX ÷ NR,), 1, topo; boundary_condition = ((Periodic(), Periodic()),))
     fill_from_global_indices!(I -> ic((I[1] - 0.5) / GNX), u0)

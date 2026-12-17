@@ -19,6 +19,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `threaded.jl`, the `--local-size` option, the `--owned-size` alias of
   `heat_solver_local_threaded.jl` and the `mod` variant of
   `gpu_linear_cell_window.jl` are removed.
+- Examples: `tutorials/threaded.jl` computed a global index from a storage
+  index (off by the halo width); the SU(2) Metal example seeds its random
+  counter from the global cell index, like the φ⁴ one; the face-scatter kernel
+  of `tutorials/gpu.jl` is now launched, once per colour; several comments said
+  the opposite of the code (order of the split exchange, what CI runs).
+  `examples/Project.toml` gains `StaticArrays`, and every documented command
+  uses `--project=examples`: the root project cannot load OhMyThreads, HDF5 or
+  OrdinaryDiffEq. `heat/local.jl` has a `main`, so the smoke test runs it.
 
 ## [0.18.0] — 2026-12-16
 

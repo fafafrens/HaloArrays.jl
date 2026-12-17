@@ -11,6 +11,7 @@ HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 OrdinaryDiffEq = "1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"
 PhiloxRNG = "508b8dab-2d72-462c-b792-eb7ae329b456"
 SciMLOperators = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [compat]
 DiffEqBase = "6, 7"
@@ -24,4 +25,5 @@ HDF5 = "0.16, 0.17"
 OrdinaryDiffEq = "6, 7"
 PhiloxRNG = "1"
 SciMLOperators = "1"
+StaticArrays = "1"
 julia = "1.10"

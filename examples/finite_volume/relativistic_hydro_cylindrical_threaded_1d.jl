@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D SR Hydrodynamics — cylindrical radial, geometric source, THREADED
 #
-#   julia -t auto --project=. \
+#   julia -t auto --project=examples \
 #       examples/finite_volume/relativistic_hydro_cylindrical_threaded_1d.jl
 #
 # Threaded counterpart of relativistic_hydro_cylindrical_1d.jl. Same physics

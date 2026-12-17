@@ -83,11 +83,6 @@ end
     end
 end
 
-@inline function local_site_id_2d(local_i::UInt32, local_j::UInt32, nx::UInt32)
-    return UInt64(local_i - 0x00000001) +
-        UInt64(nx) * UInt64(local_j - 0x00000001)
-end
-
 @inline function su2_counter_2d(
         region::CellCheckerboard{2},
         I::NTuple{2, <:Integer},
@@ -95,15 +90,16 @@ end
         color::UInt32,
         dir::UInt32,
     )
-    first_tuple = Tuple(region.first)
+    # Global position of the site (1-based, in the whole lattice): its random
+    # numbers then do not depend on the halo width, nor on how the lattice is
+    # split into tiles or MPI ranks.
+    g = global_cell_index(region, I)
 
-    local_i = UInt32(Int(I[1]) - first_tuple[1] + 1)
-    local_j = UInt32(Int(I[2]) - first_tuple[2] + 1)
-    nx = UInt32(region.full_size[1])
+    # Lattice extent along x. This example runs on one block, where it is the
+    # block's own extent; on several blocks pass `size(U, 1)` to the kernel.
+    nx = UInt64(region.full_size[1])
 
-    site = local_site_id_2d(local_i, local_j, nx)
-
-    ctr0 = site
+    ctr0 = UInt64(g[1] - 1) + nx * UInt64(g[2] - 1)
     ctr1 = UInt64(sweep) |
         (UInt64(color & 0x0000ffff) << 32) |
         (UInt64(dir & 0x0000ffff) << 48)

@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D Special Relativistic Hydrodynamics — μ = 0 (charge-free, conformal)
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_mu0_1d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_mu0_1d.jl
 #
 # The high-temperature / zero-net-charge limit relevant to top-energy
 # heavy-ion collisions (μ_B ≈ 0 at RHIC/LHC): there is NO conserved charge, so

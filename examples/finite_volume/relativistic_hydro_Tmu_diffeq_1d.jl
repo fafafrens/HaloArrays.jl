@@ -1,7 +1,7 @@
 # ============================================================
 # 1-D Special Relativistic Hydrodynamics — (T, μ) primitives, DiffEq stepping
 #
-#   julia --project=. examples/finite_volume/relativistic_hydro_Tmu_diffeq_1d.jl
+#   julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_diffeq_1d.jl
 #
 # Same physics as relativistic_hydro_Tmu_1d.jl (charge-carrying ultrarelativistic
 # gas, conserved (N, M, E), 2-D primitive recovery), but the hand-written SSP-RK2
