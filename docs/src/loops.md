@@ -178,10 +178,12 @@ tile_foreach(state) do t
 end
 ```
 
-On a `ThreadedHaloArray` collection the accessors need the tile. In a tile
-loop, resolve it once with [`tile_parent`](@ref) and index its storage; both
-accessors take what `tile_parent(state, t)` returns (a padded array, or a tuple
-or `NamedTuple` of them):
+A `ThreadedHaloArray` has one storage per tile, so `sitevector(state, I)` and
+`siteview(state, I)` have no site to address there and throw an
+`ArgumentError`. In a tile loop, resolve the tile once with
+[`tile_parent`](@ref) and index its storage; both accessors take what
+`tile_parent(state, t)` returns (a padded array, or a tuple or `NamedTuple` of
+them):
 
 ```julia
 tile_foreach(state) do t
@@ -193,11 +195,12 @@ end
 ```
 
 This loop is the same on every backend (a Local or MPI block has one tile).
-`sitevector(state, I, t)` and `siteview(dstate, I, t)` give the same values,
-but on threaded storage they look the tile up at every access, and the compiler
-cannot hoist that lookup out of a loop that also stores into the fields: a 2-D
-relativistic flux loop ran 2.7 times slower that way. Keep the three-argument
-forms for setup, diagnostics and read-only loops.
+Site access has three forms and no other: on a collection of single-block
+fields, `sitevector(state, I)`; on the storage of one tile,
+`sitevector(tile_parent(state, t), I)`; on a block, `sitevector(s, I)` inside
+[`foreach_block`](@ref). The tile is always looked up outside the loop: looked
+up at every access, the compiler cannot hoist it out of a loop that also stores
+into the fields (a 2-D relativistic flux loop ran 2.7 times slower that way).
 
 `sitevector` reads the field count off the type of the state: it serves a
 `MultiHaloArray` of single arrays and a single array.
@@ -278,9 +281,9 @@ kernel runs. [`mapreduce_block`](@ref)`(f, op, arrays...)` reduces a value per
 block over the blocks of this process.
 
 The block is resolved once, before the kernel's loop. That is the point of it
-on threaded storage: a loop that looks its tile up at every access, as
-`sitevector(state, I, t)` does, reloads it after every store (a 2-D
-relativistic flux loop ran 2.7 times slower that way).
+on threaded storage: a loop that looks its tile up at every access reloads it
+after every store (a 2-D relativistic flux loop ran 2.7 times slower that
+way).
 
 ## Kernel windows
 

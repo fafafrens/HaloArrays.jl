@@ -418,7 +418,7 @@ end
     end
 
     @testset "two-array kernels reject mismatched geometry" begin
-        # axpy!/axpby!/swap!/rotate!/reflect!/dot and the multi-array reductions
+        # axpy!/axpby!/dot and the multi-array reductions
         # index BOTH parents with one array's range under @inbounds — an
         # unchecked mismatch was an out-of-bounds read/write (axpy! crashed) or
         # a silently partial dot/mapreduce (zip truncates; Base throws).
@@ -432,9 +432,6 @@ end
         for bad in (y, w)
             @test_throws DimensionMismatch axpy!(1.0, x, bad)
             @test_throws DimensionMismatch axpby!(1.0, x, 2.0, bad)
-            @test_throws DimensionMismatch HaloArrays.swap!(x, bad)
-            @test_throws DimensionMismatch rotate!(x, bad, 0.6, 0.8)
-            @test_throws DimensionMismatch reflect!(x, bad, 0.6, 0.8)
             @test_throws DimensionMismatch dot(x, bad)
         end
         # interior-view kernels (multi-array mapreduce, map!) only need equal

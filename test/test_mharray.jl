@@ -1,7 +1,7 @@
 using Test
 using MPI
 using HaloArrays
-using LinearAlgebra: norm, dot, axpy!, rotate!, reflect!
+using LinearAlgebra: norm, dot, axpy!
 
 if !MPI.Initialized()
     MPI.Init()
@@ -348,7 +348,7 @@ end
             v   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
             w   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
             rho = LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic)
-            tile = nothing
+            tile = 1
         else
             v   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=(:a, :b, :c, :d), boundary_condition=:periodic)
             w   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
@@ -374,14 +374,14 @@ end
 
         I = CartesianIndex(2, 2)                 # storage index of cell (1, 1)
         # site access takes one level: the sub-collection first
-        @test_throws ArgumentError siteview(r, I, tile)
-        q = siteview(v, I, tile)
+        @test_throws ArgumentError siteview(tile_parent(r, tile), I)
+        q = siteview(tile_parent(v, tile), I)
         @test size(q) == (4,)
         @test collect(q) == [r[k, 1, 1 + (backend === :threaded ? 2 : 0)] for k in 2:5]
         q[4] = 42.0
         @test v.d[1, 1 + (backend === :threaded ? 2 : 0)] == 42.0
-        sitesum(v, I, tile) = sum(siteview(v, I, tile))
-        @test _allocation_free(sitesum, v, I, tile)
+        sitesum(s, I) = sum(siteview(s, I))
+        @test _allocation_free(sitesum, tile_parent(v, tile), I)
 
         fill!(r, 2.0)
         @test sum(r) == 2 * length(r)
@@ -418,14 +418,8 @@ end
     _dot_calls(n, a, b) = (s = 0.0; for _ in 1:n; s += dot(a, b); end; s)
     _dot_calls(1, m2, m2b); _dot_calls(1000, m2, m2b)
     @test @allocated(_dot_calls(1, m2, m2b)) == @allocated(_dot_calls(1000, m2, m2b))
-    x = copy(m2); y = copy(m2b); fill!(y, 2.0)
-    swap!(x, y); @test all(==(2.0), x) && all(==(1.0), y)
-    rotate!(x, y, 0.6, 0.8);  @test all(≈(0.6 * 2 + 0.8 * 1), x) && all(≈(0.6 * 1 - 0.8 * 2), y)
     # mismatched: a partial result would be silently wrong; must throw
     @test_throws DimensionMismatch dot(m2, m3)
-    @test_throws DimensionMismatch swap!(copy(m2), m3)
-    @test_throws DimensionMismatch rotate!(copy(m2), m3, 0.6, 0.8)
-    @test_throws DimensionMismatch reflect!(copy(m2), m3, 0.6, 0.8)
 end
 
 # Measured through functions, so `@allocated` sees the compiled broadcast only.

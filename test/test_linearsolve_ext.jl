@@ -1,73 +1,10 @@
 using Test
 using HaloArrays
 using LinearSolve
-using KrylovKit
 using OrdinaryDiffEq
 using LinearAlgebra
 using LinearSolve.SciMLOperators: FunctionOperator
 using HaloArrays: Krylov
-
-# HaloArraysKrylovKitExt: KrylovKit as the `linsolve` of an implicit integrator,
-# the halo array itself as the ODE state (KrylovKit is VectorInterface-generic,
-# so no workspace hook is needed). Stiff Fisher–KPP reaction–diffusion; every
-# method must match a high-accuracy explicit reference.
-@testset "HaloKrylovKit LinearSolve extension" begin
-    @test !isnothing(Base.get_extension(HaloArrays, :HaloArraysLinearSolveExt))
-    @test !isnothing(Base.get_extension(HaloArrays, :HaloArraysKrylovKitExt))
-
-    Dc, Rc, E1 = 1.0, 8.0, CartesianIndex(1)
-    ic(x) = 0.1 + 0.8 * exp(-50 * (x - 0.5)^2)
-    function rhs!(du, u, p, t)
-        dx2inv = p
-        synchronize_halo!(u)
-        for tile in 1:tile_count(u)
-            s = tile_parent(u, tile); d = tile_parent(du, tile)
-            @inbounds for I in CartesianIndices(interior_range(u))
-                d[I] = Dc * (s[I - E1] - 2s[I] + s[I + E1]) * dx2inv + Rc * s[I] * (1 - s[I])
-            end
-        end
-        return nothing
-    end
-
-    nx = 64
-    u0 = LocalHaloArray(Float64, (nx,), 1; boundary_condition = :periodic)
-    fill_from_global_indices!(I -> ic((I[1] - 0.5) / nx), u0)
-    prob = ODEProblem(rhs!, u0, (0.0, 0.2), inv((1.0 / nx)^2))
-    ref = solve(prob, Tsit5(); reltol = 1e-10, abstol = 1e-10, save_everystep = false)
-    solves(alg) = solve(prob, FBDF(linsolve = alg, concrete_jac = false);
-                        reltol = 1e-7, abstol = 1e-7, save_everystep = false)
-
-    @testset "HaloKrylovKit(:$m)" for m in (:gmres, :cg, :bicgstab)
-        sol = solves(HaloKrylovKit(m))
-        @test sol.retcode == ReturnCode.Success
-        @test sol.u[end] isa LocalHaloArray{Float64,1}
-        @test maximum(abs, sol.u[end] - ref.u[end]) < 1e-5
-    end
-    @test solves(HaloKrylovKit()).retcode == ReturnCode.Success           # default :gmres
-    # Tiled state: KrylovKit's VectorInterface fallbacks `map`/`eachindex` a
-    # ThreadedHaloArray (no tile-less interior → MethodError); the extension's
-    # VectorInterface methods route through the interior broadcasts instead.
-    ntiles = Threads.nthreads()        # per-tile size × tile count = the same 64-cell grid
-    @test nx % ntiles == 0
-    t0 = ThreadedHaloArray(Float64, (nx ÷ ntiles,), 1; dims = (ntiles,), boundary_condition = :periodic)
-    fill_from_global_indices!(I -> ic((I[1] - 0.5) / nx), t0)
-    tsol = solve(ODEProblem(rhs!, t0, (0.0, 0.2), inv((1.0 / nx)^2)), FBDF(linsolve = HaloKrylovKit(:gmres), concrete_jac = false);
-                 reltol = 1e-7, abstol = 1e-7, save_everystep = false)
-    @test tsol.retcode == ReturnCode.Success
-    @test tsol.u[end] isa ThreadedHaloArray
-    @test maximum(abs, Array(tsol.u[end]) .- Array(ref.u[end])) < 1e-5
-    # Forwarded kwargs reach the KrylovKit algorithm.
-    @test solves(HaloKrylovKit(:gmres; krylovdim = 10)).retcode == ReturnCode.Success
-    @test_throws ArgumentError HaloKrylovKit(:minres)
-    @test_throws ArgumentError HaloKrylovKit(:fgmres)
-
-    # LinearProblem on a dense system, with a nonzero initial guess; a
-    # preconditioner is refused rather than silently ignored.
-    n = 40; S = randn(n, n); A = S * S' + n * I; b = randn(n)
-    sol = solve(LinearProblem(A, b; u0 = randn(n)), HaloKrylovKit(:cg); reltol = 1e-10, abstol = 0.0)
-    @test sol.retcode == ReturnCode.Success && sol.u ≈ A \ b
-    @test_throws ArgumentError solve(LinearProblem(A, b; u0 = zeros(n)), HaloKrylovKit(:gmres); Pl = Diagonal(diag(A)))
-end
 
 # Matrix-free -∇² (SPD, homogeneous Dirichlet) on a 2-D halo array, as a
 # SciMLOperators.FunctionOperator (re-exported by LinearSolve — no extra dep).
@@ -80,24 +17,6 @@ function _neg_laplacian!(y, x, _u, p, _t)
         yd[I] = -lap * p.inv_h2
     end
     return y
-end
-
-@testset "HaloKrylovKit: maxiters counts operator products; c*I is not the identity" begin
-    n = 40; Q = Matrix(qr(randn(n, n)).Q)
-    A = Q * Diagonal(range(1.0, 400.0; length = n)) * transpose(Q); A = (A + A') / 2
-    b = randn(n)
-    ncalls = Ref(0)
-    Aop = FunctionOperator((w, v, u, p, t) -> (ncalls[] += 1; mul!(w, A, v)), b, b; isinplace = true, islinear = true)
-    for (maxiters, kd) in ((7, 5), (12, 30))
-        ncalls[] = 0
-        sol = solve(LinearProblem(Aop, b; u0 = zeros(n)), HaloKrylovKit(:gmres; krylovdim = kd);
-                    reltol = 1e-14, abstol = 0.0, maxiters)
-        @test sol.retcode == ReturnCode.MaxIters
-        @test abs(sol.iters - ncalls[]) ≤ 1                       # reported ≈ operator applications (KrylovKit's own count)
-        @test ncalls[] ≤ cld(maxiters, kd) * kd + 2               # within the cycle budget, never ×krylovdim
-    end
-    @test_throws ArgumentError solve(LinearProblem(A, b; u0 = zeros(n)), HaloKrylovKit(); Pl = 2I)
-    @test solve(LinearProblem(A, b; u0 = zeros(n)), HaloKrylovKit(); Pl = I, reltol = 1e-8).retcode == ReturnCode.Success
 end
 
 @testset "Coordinate-free LinearSolve solvers on an N-D halo array" begin
@@ -292,8 +211,7 @@ end
         return nothing
     end
     @testset "$(length(dims))-D, $name" for dims in ((24, 20), (10, 9, 8)),
-                                            (name, alg) in (("HaloCG", HaloCG()), ("HaloGMRES", HaloGMRES()),
-                                                            ("HaloKrylovKit(:cg)", HaloKrylovKit(:cg)))
+                                            (name, alg) in (("HaloCG", HaloCG()), ("HaloGMRES", HaloGMRES()))
         n = dims[1]
         u0 = LocalHaloArray(Float64, dims, 1; boundary_condition = :antireflecting)
         fill_from_global_indices!(I -> exp(-sum(d -> (I[d] - dims[d] / 2)^2, 1:length(dims)) / 6), u0)
@@ -368,8 +286,7 @@ end
         return du
     end
     @testset "$(length(n))-D, $name" for n in ((32,), (16, 12)),
-                                         (name, alg) in (("HaloGMRES", HaloGMRES()), ("HaloBiCGStab", HaloBiCGStab()),
-                                                         ("HaloKrylovKit(:gmres)", HaloKrylovKit(:gmres)))
+                                         (name, alg) in (("HaloGMRES", HaloGMRES()), ("HaloBiCGStab", HaloBiCGStab()))
         bc = ntuple(_ -> (Periodic(), Periodic()), length(n))
         u0 = MultiHaloArray(LocalHaloArray, Float64, n, 1; boundary_conditions = (A = bc, B = bc))
         fill_from_global_indices!(I -> 0.5 + 0.1sin(2π * I[1] / n[1]), u0.A)
@@ -476,7 +393,7 @@ end
     # LinearSolve's own checker: a release that adds a required hook fails here
     # instead of warning at solve time.
     # (The checker arrived in LinearSolve 5.17; compat still allows older 5.x.)
-    for alg in (HaloCG(), HaloGMRES(), HaloFGMRES(), HaloBiCGStab(), HaloMINRES(), HaloKrylovKit())
+    for alg in (HaloCG(), HaloGMRES(), HaloFGMRES(), HaloBiCGStab(), HaloMINRES())
         if isdefined(LinearSolve, :algorithm_interface_issues)
             @test isempty(LinearSolve.algorithm_interface_issues(alg))
         else

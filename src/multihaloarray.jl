@@ -81,7 +81,7 @@ end
 
 # Threaded fields must also share the tiling and the thread backend: equal
 # global sizes with different tile sizes or tile grids would let tile-indexed
-# operations (siteview with a tile id, per-tile kernels, the one tile sweep of
+# operations (site access on tile storage, per-tile kernels, the one tile sweep of
 # `fill!` and broadcast) address different global cells in different fields,
 # and one sweep runs on one backend. A nested collection is compared through
 # its geometry leaf: its own fields were checked against it when it was built.

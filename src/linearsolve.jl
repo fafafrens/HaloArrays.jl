@@ -1,37 +1,6 @@
-# Entry points for the LinearSolve extensions. The methods live in
-# `ext/HaloArraysLinearSolveExt.jl` (coordinate-free solvers, needs `LinearSolve`)
-# and `ext/HaloArraysKrylovKitExt.jl` (KrylovKit as a `linsolve`, needs
-# `LinearSolve` and `KrylovKit`), so the solver stack stays optional.
-
-"""
-    HaloKrylovKit(method::Symbol = :gmres; kwargs...)
-
-A LinearSolve algorithm that runs a KrylovKit.jl `method` (`:gmres`, `:cg`,
-`:bicgstab`) with a halo array — of any dimensionality, or a field collection —
-as the unknown, matrix-free. KrylovKit touches the unknown only through
-VectorInterface (`similar`, `add!!`, `scale!!`, `inner`, `norm`), which resolve
-to the halo array's own vector-space methods, so `dot`/`norm` stay global
-reductions and the solve is collective under MPI. Pass it as the `linsolve` of
-an implicit SciML integrator or of a `LinearProblem`:
-
-```julia
-using HaloArrays, LinearSolve, KrylovKit, OrdinaryDiffEq
-solve(prob, FBDF(linsolve = HaloKrylovKit(:gmres; krylovdim = 30), concrete_jac = false))
-```
-
-`kwargs` are forwarded to the KrylovKit algorithm (`krylovdim`, `orth`,
-`verbosity`); `tol` and `maxiter` come from LinearSolve's `abstol`/`reltol`/
-`maxiters` (KrylovKit's absolute `tol` is set to `max(abstol, reltol * norm(b))`).
-The operator is applied through `mul!`, so OrdinaryDiffEq's matrix-free `W`
-operator works. KrylovKit has no preconditioning: a non-identity `Pl`/`Pr` throws;
-use [`HaloCG`](@ref)/[`HaloGMRES`](@ref)/… for a left preconditioner. KrylovKit
-allocates its Krylov basis per solve (no workspace caching).
-
-!!! note
-    Defined only when both `LinearSolve` and `KrylovKit` are loaded (a package
-    extension); without them this throws a `MethodError`.
-"""
-function HaloKrylovKit end
+# Entry points for the LinearSolve extension. The methods live in
+# `ext/HaloArraysLinearSolveExt.jl` (needs `LinearSolve`), so the solver stack
+# stays optional.
 
 """
     HaloCG()

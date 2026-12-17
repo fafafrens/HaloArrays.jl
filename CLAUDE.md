@@ -17,7 +17,7 @@ src/threaded_haloarray.jl    ThreadedHaloArray (shared-memory tiles)
 src/haloarray.jl             HaloArray        (MPI, on a CartesianTopology)
 src/mpi_support.jl           MPI exchange state, per-face pack/post/unpack/finish
 src/cartesian_topology.jl    CartesianTopology / ThreadedCartesianTopology
-src/thread_backend.jl        ThreadsBackend / SerialBackend / Polyester / OhMyThreads
+src/thread_backend.jl        ThreadsBackend / SerialBackend / PolyesterBackend
 src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection type
 src/field_access.jl          siteview / sitevector / field_storages
 src/maybehaloarray.jl        MaybeHaloArray (root-only results), is_active
@@ -34,7 +34,7 @@ src/linearsolve.jl           HaloCG/HaloGMRES/... algorithm types (methods in ex
 src/grid.jl                  coordinate systems, axes, CellGeometry
 src/gather.jl, hdf5_api.jl, adapt.jl
 ext/                         DiffEqBase, HDF5, KernelAbstractions(+GPUArraysCore),
-                             LinearSolve, KrylovKit, OhMyThreads, Polyester
+                             LinearSolve, KrylovKit, Polyester
 test/                        runtests.jl + one test_*.jl per area (test_mpi_* need ranks)
 benchmark/                   own Project.toml; see benchmark/README.md
 docs/                        Documenter site (guide, indexing, loops, habits, solvers, api/)
@@ -186,7 +186,7 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | `tile_foreach(f, u)`, `tile_mapreduce` | run over tiles on the array's thread backend |
 | `fill_from_global_indices!(f, u)` | initialise from a function of the global index |
 | `interior_to_global_index` | conversion |
-| `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell |
+| `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell: `sitevector(u, I)` (single-block fields), `sitevector(tile_parent(u, t), I)`, `sitevector(block, I)` |
 | `halo_backend(u)`, `communicator(u)`, `is_root(u)` | dispatch and MPI hooks |
 
 `u[i, j]` takes global coordinates, checks ownership and is local-only on MPI:
@@ -223,7 +223,7 @@ Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 ### Bulk operations, reductions, output
 
 Broadcast (`u .= u .+ dt .* du`), `fill!`, `copyto!`, `axpy!`, `axpby!`, `rmul!`,
-`swap!` act on the interior. `sum`, `maximum`, `mapreduce`, `dot`, `norm`, `dots!`
+`lmul!` act on the interior. `sum`, `maximum`, `mapreduce`, `dot`, `norm`, `dots!`
 are global: one `Allreduce` on MPI, a tile reduce when threaded.
 
 ```julia
@@ -237,7 +237,6 @@ append_haloarray!(file_or_name, "u", u)      # HDF5 time series (needs HDF5 load
 
 ```julia
 using LinearSolve                             # HaloCG, HaloMINRES, HaloBiCGStab, HaloGMRES, HaloFGMRES
-using KrylovKit                               # + HaloKrylovKit(:gmres | :cg | :bicgstab)
 sol = solve(LinearProblem(A, b; u0 = zero(b)), HaloCG())        # always pass u0
 solve(prob, FBDF(linsolve = HaloGMRES(), concrete_jac = false)) # implicit ODE: iterative linsolve required
 

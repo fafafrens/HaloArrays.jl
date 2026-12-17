@@ -1,7 +1,6 @@
 include("common.jl")
 
 using Polyester              # enables PolyesterBackend (HaloArraysPolyesterExt)
-using OhMyThreads            # enables OhMyThreadsBackend (HaloArraysOhMyThreadsExt)
 using Base.Threads: nthreads
 
 # Compare the ThreadBackend implementations on the operations that route through
@@ -12,13 +11,12 @@ using Base.Threads: nthreads
 
 const _BACKENDS = Dict{Symbol,Any}(
     :threads     => ThreadsBackend(),
-    :ohmythreads => OhMyThreadsBackend(),
     :serial      => SerialBackend(),
     :polyester   => PolyesterBackend(),
 )
 
 function backend_names(options)
-    raw = option_string(options, "backends", "threads,ohmythreads,serial,polyester")
+    raw = option_string(options, "backends", "threads,serial,polyester")
     names = Symbol.(strip.(split(raw, ",")))
     unknown = setdiff(names, collect(keys(_BACKENDS)))
     isempty(unknown) ||

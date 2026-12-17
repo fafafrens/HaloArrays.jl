@@ -1,4 +1,6 @@
 # Local storage access: no halo exchange or intermediate field-container map.
+# `tile` selects the storage of the boundary fills and of `edge_view` /
+# `ghost_view`: nothing for the whole block, a tile id otherwise.
 @inline _cell_storage(field::_SingleBlock, ::Nothing) = parent(field)
 @inline _cell_storage(field::ThreadedHaloArray, ::Nothing) =
     throw(ArgumentError("threaded field access requires an explicit tile id"))
@@ -8,24 +10,37 @@ Base.@propagate_inbounds function _cell_storage(field::AbstractSingleHaloArray, 
 end
 
 """
-    siteview(state, I::CartesianIndex[, tile])
-    siteview(tile_parent(state, tile), I::CartesianIndex)
+    siteview(state, I::CartesianIndex)
+    siteview(tile_parent(state, tile), I)
+    siteview(block::HaloBlock, I)
 
 Return a lazy, writable vector of all fields at local padded-storage index `I`,
 without copying component values. A `MultiHaloArray` gives a vector in
-declaration order, and a single `LocalHaloArray`, `HaloArray`, or
-`ThreadedHaloArray` a one-element vector. Site access takes **one level of
-fields**: a collection whose fields are themselves collections is refused with
-an `ArgumentError`; take the sub-collection first, `siteview(state.c, I)`.
+declaration order, and a single `LocalHaloArray` or `HaloArray` a one-element
+vector. Site access takes **one level of fields**: a collection whose fields
+are themselves collections is refused with an `ArgumentError`; take the
+sub-collection first, `siteview(state.c, I)`.
 `size(q) == field_shape(state)` for collections, and `q[k]` is field `k`.
 Array-valued cell elements are preserved as one component, not flattened.
 
+There are three forms, and they give the same vector:
+
+- on the state, `siteview(state, I)`: a single-block array (`LocalHaloArray`,
+  MPI `HaloArray`) or a collection of them. A [`ThreadedHaloArray`](@ref) has
+  one storage per tile and no site without a tile: it is refused with an
+  `ArgumentError`; use one of the next two forms;
+- on the storage of one tile, `siteview(tile_parent(state, t), I)`: what
+  [`tile_parent`](@ref) returns (a padded array, or a tuple or `NamedTuple` of
+  them; for a nested state take the sub-collection's entry,
+  `tile_parent(state, t).c`). The tile is looked up once, outside the loop;
+  this is the form for a tile loop on every backend;
+- on a block, `siteview(s, I)` inside [`foreach_block`](@ref).
+
 `I` uses the storage coordinates of `interior_cells(CellRanges(state))`, including
-allocated halo cells. Threaded arrays and collections require an explicit tile id;
-Local/MPI collections access local storage and optionally accept tile id `1`.
-No communication occurs. Synchronize halos before reading ghost cells and
-refresh them after modifying interior values when subsequent stencils need them.
-These scalar accessors are intended for CPU storage, not GPU kernel launches.
+allocated halo cells. No communication occurs. Synchronize halos before reading
+ghost cells and refresh them after modifying interior values when subsequent
+stencils need them. On tile storage and on a block `I` may also be a linear
+storage index (see [`sitevector`](@ref)).
 
 Writes immediately modify the underlying fields. Use `copy(q)` for an independent
 snapshot; `similar(q)` creates an ordinary uninitialized vector of the same
@@ -46,42 +61,30 @@ destination field's element type. The view is not contiguous storage.
 Do not resize or replace the collection's fields while using a view. Concurrent
 writes must target disjoint storage or be externally synchronized.
 
-Construction performs no validation. The caller must supply a single array or flat collection,
-a storage index of the correct dimension and within bounds, and a valid tile
-(explicit for threaded storage). Ordinary scalar indexing remains bounds-checked;
-`@inbounds` may elide those checks. Alias detection remains enabled.
-
-In a tile loop that also writes, resolve the tile once and index its storage:
-`siteview(tile_parent(state, t), I)` accepts what [`tile_parent`](@ref) returns
-(a padded array, or a tuple or `NamedTuple` of them; for a nested state take
-the sub-collection's entry, `tile_parent(state, t).c`) and gives a vector of
-the fields in the same order. On
-threaded storage `siteview(state, I, t)` looks the tile up at every access,
-which the compiler cannot hoist out of a loop that stores into the fields.
+Construction does not validate the index. The caller must supply a storage
+index of the correct dimension and within bounds. Ordinary scalar indexing
+remains bounds-checked; `@inbounds` may elide those checks. Alias detection
+remains enabled.
 
 ```julia
-q = siteview(state, I)          # pass a final tile id for threaded storage
+q = siteview(state, I)         # or siteview(tile_parent(state, t), I)
 copyto!(buffer, q)             # gather (any buffer of length(q))
 copyto!(q, buffer)             # scatter
 q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
 ```
 """
-@inline function siteview(state::AbstractSingleHaloArray{T}, I::CartesianIndex,
-        tile::Union{Nothing,Integer}=nothing) where {T}
-    return SiteView{T,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
-end
+@inline siteview(state::AbstractSingleHaloArray{T}, I::CartesianIndex) where {T} =
+    SiteView{T,typeof(state),typeof(I)}(state, I)
 
 # One level of fields: one component per field.
-@inline function siteview(state::AbstractHaloCollection{T}, I::CartesianIndex,
-        tile::Union{Nothing,Integer}=nothing) where {T}
+@inline function siteview(state::AbstractHaloCollection{T}, I::CartesianIndex) where {T}
     _check_one_level(_fields(state))
-    return SiteView{T,typeof(state),typeof(I),typeof(tile)}(state, I, tile)
+    return SiteView{T,typeof(state),typeof(I)}(state, I)
 end
 
-struct SiteView{T,C,I,K} <: AbstractVector{T}
+struct SiteView{T,C,I} <: AbstractVector{T}
     state::C
     index::I
-    tile::K
 end
 
 # Site access takes one level of fields (see "The arrays of a site" below).
@@ -96,12 +99,12 @@ Base.IndexStyle(::Type{<:SiteView}) = IndexLinear()
 
 Base.@propagate_inbounds function Base.getindex(q::SiteView{T}, k::Int) where {T}
     @boundscheck checkbounds(q, k)
-    return convert(T, _site_get(q.state, k, q.tile, q.index))
+    return convert(T, _site_get(q.state, k, q.index))
 end
 
 Base.@propagate_inbounds function Base.setindex!(q::SiteView, value, k::Int)
     @boundscheck checkbounds(q, k)
-    _site_set!(q.state, value, k, q.tile, q.index)
+    _site_set!(q.state, value, k, q.index)
     return q
 end
 
@@ -117,17 +120,18 @@ Base.unaliascopy(::SiteView) = throw(ArgumentError(
 # of site views and collections that share fields in different orders.
 # `Base.dataids(::SiteView)` and `_storage_mightalias` are defined with "The
 # arrays of a site" at the end of this file.
-Base.mightalias(q::SiteView, a::AbstractArray) = _storage_mightalias(q.state, q.tile, a)
+Base.mightalias(q::SiteView, a::AbstractArray) = _storage_mightalias(q.state, a)
 Base.mightalias(a::AbstractArray, q::SiteView) = Base.mightalias(q, a)
-Base.mightalias(q::SiteView, r::SiteView) = _storage_mightalias(q.state, q.tile, r)
+Base.mightalias(q::SiteView, r::SiteView) = _storage_mightalias(q.state, r)
 
 # ─── Static site vectors ─────────────────────────────────────────────────────
 # `sitevector` reads the number of fields off the type of the state: a single
 # array, or a collection of single arrays.
 
 """
-    sitevector(state, I::CartesianIndex[, tile]) -> SVector{N}
-    sitevector(tile_parent(state, tile), I::CartesianIndex) -> SVector{N}
+    sitevector(state, I::CartesianIndex) -> SVector{N}
+    sitevector(tile_parent(state, tile), I) -> SVector{N}
+    sitevector(block::HaloBlock, I) -> SVector{N}
 
 The `N` fields of `state` at local padded-storage index `I` as a **static
 vector**, in field order. `N` is read off the type of `state`, so it is a
@@ -141,9 +145,11 @@ read each sub-collection, `sitevector(u.c, I)` and `sitevector(u.w, I)`;
 `sitevector(u, I)` throws an `ArgumentError` saying so.
 
 Compiles to one load per field, no allocation, the same code as writing
-`SVector{N}(siteview(state, I))` by hand. Index and tile conventions are those
-of [`siteview`](@ref); `@inbounds` at the call site elides the storage bounds
-checks.
+`SVector{N}(siteview(state, I))` by hand. The index convention and the three
+forms are those of [`siteview`](@ref): the state form takes single-block
+arrays and collections of them, and refuses a [`ThreadedHaloArray`](@ref),
+which has no site without a tile. `@inbounds` at the call site elides the
+storage bounds checks.
 
 ```julia
 q = sitevector(u, I)           # SVector{4,Float64} for a four-field u
@@ -153,7 +159,7 @@ siteview(du, I) .-= F          # write back through the view
 
 The second form reads from the storage of one tile, resolved once with
 [`tile_parent`](@ref): the form for a tile loop that reads and writes, on every
-backend (see [`siteview`](@ref)).
+backend.
 
 ```julia
 tile_foreach(u) do t
@@ -177,18 +183,18 @@ i, s = cell_linear_index(w, J), cell_strides(w)
 siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
 ```
 """
-Base.@propagate_inbounds sitevector(state::AbstractHaloArray{T}, I::CartesianIndex,
-        tile::Union{Nothing,Integer}=nothing) where {T} =
-    _static_site(T, _site_values(state, tile, I))
+Base.@propagate_inbounds sitevector(state::AbstractHaloArray{T}, I::CartesianIndex) where {T} =
+    _static_site(T, _site_values(state, I))
 @inline _static_site(::Type{T}, values::NTuple{N,Any}) where {T,N} = SVector{N,T}(values)
 
 # ─── Site access on the storage of one tile ──────────────────────────────────
 # `tile_parent(state, t)` resolves the tile once: a padded array for a single
 # field, a tuple or NamedTuple of them for a collection (nested like the
-# collection: site access takes one level, `tile_parent(state, t).c`). The accessors below read and write a site of that storage, so a
-# tile loop looks the tile up once instead of at every access. On threaded
-# storage the lookup is a load from the tile vector, which the compiler cannot
-# hoist out of a loop that also stores into field arrays.
+# collection: site access takes one level, `tile_parent(state, t).c`). The
+# accessors below read and write a site of that storage, so a tile loop looks
+# the tile up once: on threaded storage the lookup is a load from the tile
+# vector, which the compiler cannot hoist out of a loop that also stores into
+# field arrays.
 const _TileFields = Union{Tuple,NamedTuple}
 const _TileStorage = Union{DenseArray,_TileFields}
 
@@ -205,16 +211,17 @@ Base.parent(q::SiteView{T,<:_TileSite}) where {T} = q.state.storage
 const _SiteIndex = Union{CartesianIndex,Integer}
 
 @inline siteview(storage::_TileStorage, I::_SiteIndex) =
-    SiteView{_leaf_eltype(storage),_TileSite{typeof(storage)},typeof(I),Nothing}(
-        _TileSite(storage), I, nothing)
+    SiteView{_leaf_eltype(storage),_TileSite{typeof(storage)},typeof(I)}(_TileSite(storage), I)
 
 Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
-    SVector(_site_values(_TileSite(storage), nothing, I))
+    SVector(_site_values(_TileSite(storage), I))
 
 # ─── The arrays of a site ────────────────────────────────────────────────────
 # A site has one component per array of its state: a single array has one, a
 # collection one per field, tile storage one per array. `_leaf_arrays` gives
-# those arrays as a tuple, in field order; reading a component, writing one,
+# those arrays as a tuple, in field order (`_site_storage` of each field: the
+# padded array of a single block; a threaded field has one per tile and is
+# refused); reading a component, writing one,
 # `sitevector`, the broadcast assignment and alias detection are ordinary code
 # on that tuple.
 #
@@ -223,13 +230,15 @@ Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
 # `sitevector(state.c, I)`. One level has one possible component order (the
 # order of the fields) and needs no flattening; nested states would need a
 # rule for interleaving their leaves and code generated per state type.
-@inline _leaf_arrays(state::AbstractSingleHaloArray, tile) = (_cell_storage(state, tile),)
-@inline _leaf_arrays(state::AbstractHaloCollection, tile) = _field_arrays(_fields(state), tile)
-@inline _leaf_arrays(state::_TileSite, tile) = _storage_arrays(state.storage)
+@inline _leaf_arrays(state::AbstractSingleHaloArray) = (_site_storage(state),)
+@inline _leaf_arrays(state::AbstractHaloCollection) = _field_arrays(_fields(state))
+@inline _leaf_arrays(state::_TileSite) = _storage_arrays(state.storage)
 
-@inline _field_arrays(fields::Tuple{Vararg{AbstractSingleHaloArray}}, tile) =
-    _static_map(field -> _cell_storage(field, tile), fields)
-_field_arrays(fields, tile) = _throw_nested_site()
+@inline _site_storage(field::_SingleBlock) = parent(field)
+_site_storage(::ThreadedHaloArray) = _throw_threaded_site()
+
+@inline _field_arrays(fields::Tuple{Vararg{AbstractSingleHaloArray}}) = _static_map(_site_storage, fields)
+_field_arrays(fields) = _throw_nested_site()
 
 @inline _storage_arrays(array::DenseArray) = (array,)
 @inline _storage_arrays(arrays::Tuple) = _static_map(_leaf_storage, arrays)
@@ -241,30 +250,36 @@ _leaf_storage(storage) = _throw_nested_site()               # the storage of a s
     "site access takes one level of fields, and this state has fields that are themselves " *
     "collections. Take the sub-collection first: `sitevector(state.c, I)`, `siteview(state.c, I)`."))
 
-@inline _site_arrays(q::SiteView) = _leaf_arrays(q.state, q.tile)
+@noinline _throw_threaded_site() = throw(ArgumentError(
+    "a ThreadedHaloArray has one storage per tile, so a site needs its tile. Read and write " *
+    "through the storage of one tile, `sitevector(tile_parent(state, t), I)` and " *
+    "`siteview(tile_parent(state, t), I)`, or through a block: " *
+    "`foreach_block(du, u) do d, s ... sitevector(s, I) ... end`."))
+
+@inline _site_arrays(q::SiteView) = _leaf_arrays(q.state)
 
 # One component.
-Base.@propagate_inbounds _site_get(state, k::Int, tile, I) = _leaf_arrays(state, tile)[k][I]
-Base.@propagate_inbounds _site_set!(state, v, k::Int, tile, I) =
-    (_leaf_arrays(state, tile)[k][I] = v; nothing)
+Base.@propagate_inbounds _site_get(state, k::Int, I) = _leaf_arrays(state)[k][I]
+Base.@propagate_inbounds _site_set!(state, v, k::Int, I) =
+    (_leaf_arrays(state)[k][I] = v; nothing)
 
 # Every component, as a tuple in site order.
 struct _CellAt{I}
     index::I
 end
 Base.@propagate_inbounds (at::_CellAt)(array) = array[at.index]
-Base.@propagate_inbounds _site_values(state, tile, I) = _static_map(_CellAt(I), _leaf_arrays(state, tile))
+Base.@propagate_inbounds _site_values(state, I) = _static_map(_CellAt(I), _leaf_arrays(state))
 
 # Number and common element type of the leaves of tile storage.
-@inline _n_leaves(storage::_TileStorage) = _leaf_count_of(_leaf_arrays(_TileSite(storage), nothing))
+@inline _n_leaves(storage::_TileStorage) = _leaf_count_of(_leaf_arrays(_TileSite(storage)))
 @inline _leaf_count_of(::Tuple{Vararg{Any,N}}) where {N} = N
-@inline _leaf_eltype(storage::_TileStorage) = _leaf_eltype_of(_leaf_arrays(_TileSite(storage), nothing))
+@inline _leaf_eltype(storage::_TileStorage) = _leaf_eltype_of(_leaf_arrays(_TileSite(storage)))
 @inline _leaf_eltype_of(arrays::Tuple) = _static_mapreduce(eltype, promote_type, arrays)
 @inline _site_size(s::_TileSite) = (_n_leaves(s.storage),)
 
 # Alias detection, for Base's broadcast: does any leaf share memory with `a`?
-@inline _storage_mightalias(state, tile, a) =
-    _static_mapreduce(array -> Base.mightalias(array, a), |, _leaf_arrays(state, tile))
+@inline _storage_mightalias(state, a) =
+    _static_mapreduce(array -> Base.mightalias(array, a), |, _leaf_arrays(state))
 Base.dataids(q::SiteView) =
     _static_mapreduce(Base.dataids, (ids, more) -> (ids..., more...), _site_arrays(q))
 

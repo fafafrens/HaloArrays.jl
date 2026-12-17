@@ -44,8 +44,52 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** `field_storages!` is removed. `field_storages(u)` returns the
   storages under the field names without allocating, and
   `tile_parent(u, t)` is what a loop uses.
-- **Breaking:** `SiteView` has no dimension parameter: a site view is always a
-  vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
+- **Breaking:** `swap!`, and the `LinearAlgebra.rotate!` and
+  `LinearAlgebra.reflect!` methods for halo arrays and collections, are
+  removed; nothing in the package or its solvers used them. Write the update
+  as a broadcast over the interior, with a copy where both outputs need both
+  old values: `tmp .= x; x .= c .* x .+ s .* y; y .= c .* y .- conj(s) .* tmp`
+  for a rotation, `tmp .= x; x .= y; y .= tmp` for a swap. Two arrays of a
+  time stepper are swapped by exchanging the variables, `u, unew = unew, u`.
+  `axpy!`, `axpby!`, `rmul!`, `lmul!`, `dot`, `norm` and `dots!` stay.
+- **Breaking:** `HaloKrylovKit`, the LinearSolve algorithm that ran KrylovKit's
+  linear solvers, is removed. Write `HaloGMRES()`, `HaloCG()` or
+  `HaloBiCGStab()` instead of `HaloKrylovKit(:gmres)`, `(:cg)` or
+  `(:bicgstab)`: the same matrix-free solve, with a cached workspace and
+  preconditioning. KrylovKit itself still works on a halo array or a
+  collection (`KrylovKit.linsolve`, `eigsolve`, `exponentiate` called
+  directly); that extension now loads with `KrylovKit` alone, without
+  LinearSolve. The two implicit reaction-diffusion examples use `HaloGMRES()`
+  and print the same results; the `examples` environment no longer depends on
+  KrylovKit.
+- **Breaking:** `OhMyThreadsBackend` and its extension are removed, and with
+  them the `scheduler=` keyword of `tile_foreach` / `tile_mapreduce`, which
+  only that backend read. Use `ThreadsBackend()` (the default, also task
+  based) or `PolyesterBackend()`. A backend of your own is still two methods,
+  now without the keyword: `HaloArrays.tile_foreach(::MyBackend, f, itr)` and
+  `HaloArrays.tile_mapreduce(::MyBackend, f, op, itr)`; one that wraps
+  OhMyThreads is `tforeach(f, itr)` and `tmapreduce(f, op, itr)` in those two.
+  OhMyThreads can still be used directly in a kernel over
+  `1:tile_count(u)`.
+- **Breaking:** the function-first forms with an explicit backend,
+  `tile_foreach(f, backend, itr)` and `tile_mapreduce(f, op, backend, itr)`,
+  are removed. Write `tile_foreach(u) do t … end` and
+  `tile_mapreduce(op, u) do t … end` on the array, or the backend-first
+  interface call `tile_foreach(backend, f, itr)`.
+- **Breaking:** the three-argument site accessors `sitevector(u, I, tile)` and
+  `siteview(u, I, tile)` (also on a `CellGeometry`) are removed: they looked
+  the tile up at every access. Site access has three forms: on a collection of
+  single-block fields `sitevector(u, I)`; on the storage of one tile
+  `sitevector(tile_parent(u, t), I)`; on a block `sitevector(s, I)` inside
+  `foreach_block`. Replace `siteview(u, I, t)` with
+  `siteview(tile_parent(u, t), I)`, with `tile_parent(u, t)` taken once
+  outside the loop. On a `ThreadedHaloArray`, `sitevector(u, I)` and an access
+  through `siteview(u, I)` throw an `ArgumentError` as before, whose message
+  now names the two forms to use. The metric helpers keep their tile argument
+  (`cell_volume(g, I, tile)`), and are faster with it on a threaded geometry
+  (34 to 0.5 ns per cell for a volume and a face area in 2-D).
+- **Breaking:** `SiteView` has no dimension and no tile parameter: a site view
+  is always a vector, `SiteView{T,C,I} <: AbstractVector{T}`.
 
 ### Changed
 - Examples are written with block loops: one `foreach_block` /

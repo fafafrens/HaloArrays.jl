@@ -2,14 +2,14 @@ module HaloArraysPolyesterExt
 
 # Polyester `@batch` implementation of the ThreadBackend interface. Loaded only
 # when the user has `using Polyester`. See src/thread_backend.jl for the
-# interface and the OhMyThreads/Serial backends.
+# interface and the Base-threads (default) and Serial backends.
 
 import HaloArrays
 using HaloArrays: PolyesterBackend, _single_thread, _chunking, _reduce_chunk
 using HaloArrays.StaticArrays: StaticArray
 using Polyester: @batch
 
-@inline function HaloArrays.tile_foreach(::PolyesterBackend, f::F, itr; scheduler=nothing) where {F}
+@inline function HaloArrays.tile_foreach(::PolyesterBackend, f::F, itr) where {F}
     @batch for i in itr
         f(i)
     end
@@ -51,14 +51,13 @@ _reduction_path(op, ::Type{R}) where {R} =
 
 # Indexable tiles (`1:tile_count` in this package): choose the path from the
 # inferred result type of one chunk.
-function HaloArrays.tile_mapreduce(::PolyesterBackend, f::F, op::OP, itr::AbstractVector;
-        scheduler=nothing) where {F,OP}
+function HaloArrays.tile_mapreduce(::PolyesterBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
     _single_thread(itr) && return mapreduce(f, op, itr)
     R = Base.promote_op(_reduce_chunk, F, OP, typeof(itr), Int, Int)
     return _reduce(_reduction_path(op, R), f, op, itr, R)
 end
 # Tiles that cannot be indexed (a generator, …): only the eager path applies.
-HaloArrays.tile_mapreduce(::PolyesterBackend, f::F, op::OP, itr; scheduler=nothing) where {F,OP} =
+HaloArrays.tile_mapreduce(::PolyesterBackend, f::F, op::OP, itr) where {F,OP} =
     _single_thread(itr) ? mapreduce(f, op, itr) : _eager_reduce(f, op, itr)
 
 _reduce(::ClausePath, f::F, op::OP, itr, ::Type{R}) where {F,OP,R} =

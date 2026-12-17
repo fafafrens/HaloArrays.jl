@@ -56,7 +56,7 @@ A = gather_haloarray(u)               # the assembled global array (on the MPI r
 
 ### Reading and writing all fields at one cell
 
-Use `siteview(u, I[, tile])` to access all fields of a collection at one cell
+Use `siteview(u, I)` to access all fields of a collection at one cell
 as a lazy, writable vector, without copying values or building a container of
 backing arrays. These CPU
 operations use **local padded-storage indices**, including ghost cells, and
@@ -74,7 +74,7 @@ q .+= 0.5 .* U               # accumulate into initialized fields
 snapshot = copy(q)           # independent Vector
 ```
 
-When a kernel works with static arrays, `sitevector(u, I[, tile])` reads the
+When a kernel works with static arrays, `sitevector(u, I)` reads the
 same fields as an `SVector{N}`, with `N` known at compile time from the type of
 `u` (a `MultiHaloArray` of single arrays, or a single halo array), so the field
 count is not repeated at every read:
@@ -89,6 +89,12 @@ siteview(u, I) .= 2 .* q    # write back through the view
 
 It compiles to one load per field, like `SVector{4}(siteview(u, I))` written by
 hand.
+
+Both take the state itself when its fields are single blocks (`LocalHaloArray`,
+MPI `HaloArray`). A `ThreadedHaloArray` has one storage per tile: there, and in
+any loop meant for every backend, index the storage of one tile,
+`sitevector(tile_parent(u, t), I)`, or a block, `sitevector(s, I)` inside
+[`foreach_block`](@ref) (see [Cell and face loops](loops.md)).
 
 Site access takes one level of fields. For a nested state, take the
 sub-collection first:
@@ -520,16 +526,23 @@ thread_backend(u)   # SerialBackend()
 |---|---|
 | [`ThreadsBackend`](@ref)     | Default. Base tasks (`Threads.@spawn`), no extra package; composes and nests. |
 | [`PolyesterBackend`](@ref)   | Lowest overhead (`@batch`, persistent workers). Requires `using Polyester`. Does not nest. |
-| [`OhMyThreadsBackend`](@ref) | OhMyThreads tasks; honours the `scheduler` keyword (dynamic load balancing). Requires `using OhMyThreads`. |
 | [`SerialBackend`](@ref)      | Per-tile work on the calling thread — debugging races / deterministic runs. |
 
 The backend is part of the array's concrete type (compile-time dispatch) and
 propagates through `similar`, broadcast, and reductions. Add your own by defining
-[`tile_foreach`](@ref) and [`tile_mapreduce`](@ref) for a new `<:ThreadBackend`.
+[`tile_foreach`](@ref)`(backend, f, itr)` and
+[`tile_mapreduce`](@ref)`(backend, f, op, itr)` for a new `<:ThreadBackend`
+(another threading package, a scheduler of your own):
+
+```julia
+struct MyBackend <: ThreadBackend end
+HaloArrays.tile_foreach(::MyBackend, f, itr) = (foreach(f, itr); nothing)       # your parallel loop
+HaloArrays.tile_mapreduce(::MyBackend, f, op, itr) = mapreduce(f, op, itr)      # your parallel reduction
+```
 
 ### Choosing a backend
 
-All three parallel backends do the same per-tile work; they differ in the fixed
+Both parallel backends do the same per-tile work; they differ in the fixed
 cost paid per threaded call, which matters when each call does little work
 (`fill!`, broadcasts, boundary fills, the halo sync, Krylov dot products):
 
@@ -540,9 +553,6 @@ cost paid per threaded call, which matters when each call does little work
   preallocated per-thread buffers: a few hundred nanoseconds per call and
   (near) zero allocations, but a `@batch` region must not run inside another
   threaded region.
-- `OhMyThreadsBackend` costs a few microseconds and ~30 allocations per call;
-  choose it when you want OhMyThreads' schedulers, e.g. dynamic load balancing
-  for your own uneven per-tile work through `tile_foreach(...; scheduler=...)`.
 
 For coarse-grained work — a full stencil sweep, an RHS evaluation — the spawn
 cost is amortised and the backends converge. `synchronize_halo!(u; threads=true)`

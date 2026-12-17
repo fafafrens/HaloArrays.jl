@@ -115,7 +115,7 @@ rather than testing the type, so collections and wrappers fall through.
 ## Prefer the bulk operations
 
 Broadcast, `fill!`, `copyto!`, the BLAS-1 updates (`axpy!`, `axpby!`,
-`rmul!`, [`swap!`](@ref)) and the reductions (`sum`, `maximum`, `mapreduce`,
+`rmul!`, `lmul!`) and the reductions (`sum`, `maximum`, `mapreduce`,
 `dot`, `norm`, [`dots!`](@ref)) are written once per backend: interior-only,
 threaded over tiles, one kernel on GPU storage, and global on MPI with a
 single reduction. They are the fast path and the portable path:

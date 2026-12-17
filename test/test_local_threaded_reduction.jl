@@ -1,7 +1,6 @@
 using Test
 using HaloArrays
 using LinearAlgebra: dot, norm
-using OhMyThreads  # OhMyThreadsBackend lives in the HaloArraysOhMyThreadsExt extension
 
 @testset "Local and threaded reductions" begin
     local_u = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating)
@@ -111,7 +110,7 @@ using OhMyThreads  # OhMyThreadsBackend lives in the HaloArraysOhMyThreadsExt ex
     @testset "tile_mapreduce (cross-tile combine)" begin
         # The per-tile results are combined with `op` via the backend's
         # tile_mapreduce; it must match a plain mapreduce for any backend.
-        for backend in (ThreadsBackend(), OhMyThreadsBackend(), SerialBackend())
+        for backend in (ThreadsBackend(), SerialBackend())
             @test tile_mapreduce(backend, identity, +, [1, 2, 3]) == 6
             @test tile_mapreduce(backend, identity, *, [3, 4]) == 12
             @test tile_mapreduce(backend, identity, max, [3, 1, 4]) == 4
@@ -151,81 +150,6 @@ using OhMyThreads  # OhMyThreadsBackend lives in the HaloArraysOhMyThreadsExt ex
         for t in 1:tile_count(tx); interior_view(tx, t) .= 1.0; interior_view(ty, t) .= 2.0; end
         axpy!(3.0, tx, ty)
         @test all(==(5.0), interior_view(ty, 1)) && all(==(5.0), interior_view(ty, 2))
-    end
-
-    @testset "swap! + Givens/Householder (swap!/rotate!/reflect!)" begin
-        # Complete the BLAS-1 surface (SSWAP, SROT). All elementwise → must agree
-        # cell-for-cell with the same op on the collected interior vectors.
-        mk(v) = (a = LocalHaloArray(Float64, (4,), 1; boundary_condition=:periodic);
-                 interior_view(a) .= v; a)
-
-        # swap!
-        x = mk([1.0, 2, 3, 4]); y = mk([10.0, 20, 30, 40])
-        swap!(x, y)
-        @test collect(interior_view(x)) == [10.0, 20, 30, 40]
-        @test collect(interior_view(y)) == [1.0, 2, 3, 4]
-
-        # MaybeHaloArray: BLAS-1 forwards to the inner array (completes the surface
-        # alongside dot/norm/axpy!). The wrappers alias the inner arrays, so the
-        # mutation is observable through them.
-        ax = mk([1.0, 2, 3, 4]); ay = mk([10.0, 20, 30, 40])
-        swap!(MaybeHaloArray(ax), MaybeHaloArray(ay))
-        @test collect(interior_view(ax)) == [10.0, 20, 30, 40]
-        @test collect(interior_view(ay)) == [1.0, 2, 3, 4]
-        bx = mk([1.0, 2, 3, 4]); by = mk([10.0, 20, 30, 40])
-        rotate!(MaybeHaloArray(bx), MaybeHaloArray(by), 0.6, 0.8)
-        @test collect(interior_view(bx)) ≈ 0.6 .* [1.0, 2, 3, 4] .+ 0.8 .* [10.0, 20, 30, 40]
-        cx = mk([1.0, 2, 3, 4]); cy = mk([10.0, 20, 30, 40])
-        reflect!(MaybeHaloArray(cx), MaybeHaloArray(cy), 0.6, 0.8)
-        @test collect(interior_view(cx)) ≈ 0.6 .* [1.0, 2, 3, 4] .+ 0.8 .* [10.0, 20, 30, 40]
-
-        # rotate! / reflect! vs the LinearAlgebra reference on plain vectors
-        c, s = 0.6, 0.8                                   # c^2 + s^2 = 1
-        for op in (rotate!, reflect!)
-            x = mk([1.0, 2, 3, 4]); y = mk([10.0, 20, 30, 40])
-            xr = collect(interior_view(x)); yr = collect(interior_view(y))
-            op(x, y, c, s); op(xr, yr, c, s)
-            @test collect(interior_view(x)) ≈ xr
-            @test collect(interior_view(y)) ≈ yr
-        end
-        # rotate! is an isometry: it preserves the (global) norm of the pair
-        x = mk([1.0, 2, 3, 4]); y = mk([10.0, 20, 30, 40])
-        n0 = sqrt(norm(x)^2 + norm(y)^2)
-        rotate!(x, y, c, s)
-        @test sqrt(norm(x)^2 + norm(y)^2) ≈ n0
-
-        # threaded backend
-        tx = ThreadedHaloArray(Float64, (3,), 1; dims=(2,), boundary_condition=:repeating)
-        ty = similar(tx)
-        for t in 1:tile_count(tx); interior_view(tx, t) .= 1.0; interior_view(ty, t) .= 2.0; end
-        rotate!(tx, ty, c, s)
-        @test all(≈(c * 1.0 + s * 2.0), interior_view(tx, 1))
-        @test all(≈(c * 2.0 - s * 1.0), interior_view(ty, 2))
-        swap!(tx, ty)
-        @test all(≈(c * 2.0 - s * 1.0), interior_view(tx, 1))
-
-        # field collection: delegators apply the single-array kernel per field
-        cx = MultiHaloArray((; u = mk([1.0, 2, 3, 4]), v = mk([5.0, 6, 7, 8])))
-        cy = MultiHaloArray((; u = mk([10.0, 20, 30, 40]), v = mk([50.0, 60, 70, 80])))
-        rotate!(cx, cy, c, s)
-        @test collect(interior_view(cx.u)) ≈ c .* [1.0, 2, 3, 4] .+ s .* [10.0, 20, 30, 40]
-        @test collect(interior_view(cy.v)) ≈ c .* [50.0, 60, 70, 80] .- s .* [5.0, 6, 7, 8]
-
-        # No temporary vector: the per-call allocation is independent of the
-        # vector length (0 on recent Julia, a small constant on some). A regression
-        # to a temp-vector form would scale with N — that's what this guards. (An
-        # exact `== 0` is too brittle across Julia versions.)
-        function alloc_per_call(op!, n)
-            a = LocalHaloArray(Float64, (n,), 1; boundary_condition=:periodic)
-            b = LocalHaloArray(Float64, (n,), 1; boundary_condition=:periodic)
-            op!(a, b)                        # warm up / compile
-            return @allocated op!(a, b)
-        end
-        @test alloc_per_call((a, b) -> rotate!(a, b, c, s), 8) ==
-              alloc_per_call((a, b) -> rotate!(a, b, c, s), 800)
-        @test alloc_per_call(swap!, 8) == alloc_per_call(swap!, 800)
-        @test alloc_per_call((a, b) -> reflect!(a, b, c, s), 8) ==
-              alloc_per_call((a, b) -> reflect!(a, b, c, s), 800)
     end
 
     @testset "contiguous-aware interior sum/dot/norm (SIMD over padded parent)" begin
@@ -345,9 +269,6 @@ using OhMyThreads  # OhMyThreadsBackend lives in the HaloArraysOhMyThreadsExt ex
             @test alloc(lmul!, 1.000001, x) == 0
             @test alloc(axpy!, 1e-9, x, y) == 0
             @test alloc(axpby!, 1e-9, x, 0.999999, y) == 0
-            @test alloc(swap!, x, y) == 0
-            @test alloc((a, b) -> rotate!(a, b, 0.8, 0.6), x, y) == 0
-            @test alloc((a, b) -> reflect!(a, b, 0.8, 0.6), x, y) == 0
             @test alloc(fill!, x, 1.5) == 0
             @test alloc(copyto!, y, x) == 0
             @test alloc(sum, x) == 0

@@ -119,9 +119,9 @@ end
 # Tile drivers (see the one-tile-decomposition trait in abstract_haloarray.jl):
 # split the per-tile kernel across this array's thread backend.
 @inline _foreach_tile(f::F, x::ThreadedHaloArray) where {F} =
-    (tile_foreach(thread_backend(x), f, 1:tile_count(x); scheduler=:static); nothing)
+    (tile_foreach(thread_backend(x), f, 1:tile_count(x)); nothing)
 @inline _mapreduce_tile(f::F, op, x::ThreadedHaloArray) where {F} =
-    tile_mapreduce(thread_backend(x), f, op, 1:tile_count(x); scheduler=:static)
+    tile_mapreduce(thread_backend(x), f, op, 1:tile_count(x))
 
 """
     thread_backend(u) -> ThreadBackend
