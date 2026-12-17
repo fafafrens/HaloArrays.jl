@@ -18,10 +18,8 @@ include("face_ranges.jl")
 include("cell_ranges.jl")
 include("face_kernel_windows.jl")
 include("cell_kernel_windows.jl")
-include("maybehaloarray.jl")
 include("interior_broadcast.jl")
 include("interior_broadcast_marray.jl")
-include("interior_broadcast_maybe.jl")
 include("boundary.jl")
 include("block.jl")
 include("halo_exchange.jl")
@@ -48,13 +46,11 @@ export HaloArray,
     ThreadedHaloBackend,
     ThreadBackend,
     ThreadsBackend,
-    OhMyThreadsBackend,
     SerialBackend,
     PolyesterBackend,
     LocalHaloArray,
     ThreadedHaloArray,
     MultiHaloArray,
-    MaybeHaloArray,
     AbstractCartesianTopology,
     CartesianTopology,
     ThreadedCartesianTopology,
@@ -91,7 +87,6 @@ export interior_view,
     mapreduce_block,
     HaloBlock,
     tile_mapreduce,
-    field_shape,
     halo_width,
     communicator,
     tile_size,
@@ -162,28 +157,21 @@ export halo_exchange!,
     synchronize_halo!,
     edge_view,
     ghost_view,
-    swap!,
     dots!,
-    HaloKrylovKit,
     HaloCG,
     HaloBiCGStab,
     HaloMINRES,
     HaloGMRES,
     HaloFGMRES
 
-# Reductions and gather
-export DimReductionPlan,
-    reduce!,
-    free!,
-    gather_haloarray
-
-# Maybe helpers
-export is_active
+# Gather, and whether this rank holds a block
+export gather_haloarray,
+    is_active
 
 # HDF5 I/O (methods in the HDF5 extension)
 export append_haloarray!
 
 # Internal-but-stable helpers remain accessible qualified, e.g.
-# HaloArrays.to_bc, HaloArrays.getdata.
+# HaloArrays.to_bc.
 
 end

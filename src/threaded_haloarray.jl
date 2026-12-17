@@ -119,9 +119,9 @@ end
 # Tile drivers (see the one-tile-decomposition trait in abstract_haloarray.jl):
 # split the per-tile kernel across this array's thread backend.
 @inline _foreach_tile(f::F, x::ThreadedHaloArray) where {F} =
-    (tile_foreach(thread_backend(x), f, 1:tile_count(x); scheduler=:static); nothing)
+    (tile_foreach(thread_backend(x), f, 1:tile_count(x)); nothing)
 @inline _mapreduce_tile(f::F, op, x::ThreadedHaloArray) where {F} =
-    tile_mapreduce(thread_backend(x), f, op, 1:tile_count(x); scheduler=:static)
+    tile_mapreduce(thread_backend(x), f, op, 1:tile_count(x))
 
 """
     thread_backend(u) -> ThreadBackend
@@ -166,6 +166,12 @@ ThreadedHaloArray(tile_size::NTuple{N,<:Integer}, halo::_HaloSpec; kwargs...) wh
 # (`_on_device_of`), and the interior copies are broadcasts (GPU-safe). For a
 # distributed `HaloArray` there is no such free conversion — use
 # `gather_haloarray` / explicit construction (a convert would hide a collective).
+
+# Rebuild `x`'s storage on the device `proto` lives on (no-op for host arrays).
+# The typename wrapper is the base array constructor Adapt targets
+# (JLArray{Float64,2} → JLArray).
+_on_device_of(::Array, x) = x
+_on_device_of(proto::AbstractArray, x) = Adapt.adapt(Base.typename(typeof(proto)).wrapper, x)
 
 # The interior sub-range of tile `coord` (1-based tile coordinate) in a global
 # interior gridded by `tile_size` — shared by both directions.

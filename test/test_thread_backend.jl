@@ -2,11 +2,10 @@ using Test
 using HaloArrays
 using LinearAlgebra: dot
 using Polyester  # loads HaloArraysPolyesterExt so PolyesterBackend works
-using OhMyThreads  # loads HaloArraysOhMyThreadsExt so OhMyThreadsBackend works
 using StaticArrays: SVector
 
 @testset "Thread backends" begin
-    backends = (ThreadsBackend(), OhMyThreadsBackend(), SerialBackend(), PolyesterBackend())
+    backends = (ThreadsBackend(), SerialBackend(), PolyesterBackend())
 
     function build(backend)
         u = ThreadedHaloArray(Float64, (8, 8), 1; dims=(2, 2),
@@ -49,16 +48,11 @@ using StaticArrays: SVector
         @test sum(v) ≈ 2 * refsum
         @test thread_backend(v) === b
 
-        # do-block forms (closure lands in the first argument slot)
+        # backend forms (the interface a backend implements)
         acc = zeros(Int, tile_count(u))
-        tile_foreach(b, 1:tile_count(u)) do tile
-            acc[tile] = tile
-        end
+        tile_foreach(b, tile -> (acc[tile] = tile), 1:tile_count(u))
         @test acc == collect(1:tile_count(u))
-        s = tile_mapreduce(+, b, 1:tile_count(u)) do tile
-            2 * tile
-        end
-        @test s == 2 * sum(1:tile_count(u))
+        @test tile_mapreduce(b, tile -> 2 * tile, +, 1:tile_count(u)) == 2 * sum(1:tile_count(u))
 
         # array-level forms: dispatch through the array's own tile driver
         fill!(acc, 0)
@@ -79,7 +73,7 @@ using StaticArrays: SVector
     end
 
     # backend is compile-time information: different backends → different types
-    @test typeof(build(SerialBackend())) !== typeof(build(OhMyThreadsBackend()))
+    @test typeof(build(SerialBackend())) !== typeof(build(ThreadsBackend()))
 
     # default backend is Base threads (no extra package)
     udefault = ThreadedHaloArray(Float64, (4,), 1; dims=(1,), boundary_condition=:periodic)
@@ -182,9 +176,9 @@ end
 # one sweep (on a task-based backend, one round of spawns).
 struct CountingBackend <: ThreadBackend end
 const SWEEPS = Ref(0)
-HaloArrays.tile_foreach(::CountingBackend, f, itr; scheduler=nothing) =
+HaloArrays.tile_foreach(::CountingBackend, f, itr) =
     (SWEEPS[] += 1; foreach(f, itr); nothing)
-HaloArrays.tile_mapreduce(::CountingBackend, f, op, itr; scheduler=nothing) =
+HaloArrays.tile_mapreduce(::CountingBackend, f, op, itr) =
     mapreduce(f, op, itr)
 sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
 
@@ -199,8 +193,8 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
     A = reshape(collect(1.0:96.0), 8, 12)      # a plain array: global interior coordinates
 
     ul, vl, wl = init!(local_(), 1.0), init!(local_(), -0.5), local_()
-    @testset "$(nameof(typeof(b)))" for b in (ThreadsBackend(), OhMyThreadsBackend(),
-            SerialBackend(), PolyesterBackend(), CountingBackend())
+    @testset "$(nameof(typeof(b)))" for b in (ThreadsBackend(), SerialBackend(),
+            PolyesterBackend(), CountingBackend())
         u, v, w = init!(threaded(b), 1.0), init!(threaded(b), -0.5), threaded(b)
         a = u[:b]                              # a single array applies to every field
 

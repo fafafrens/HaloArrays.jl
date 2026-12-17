@@ -212,8 +212,7 @@ The coordinate system the geometry was built in (`Cartesian()`, `Polar()`, …).
 @inline Base.getproperty(g::CellGeometry, name::Symbol) = getproperty(parent(g), name)
 Base.propertynames(g::CellGeometry) = propertynames(parent(g))
 @inline field_storages(g::CellGeometry) = field_storages(parent(g))
-@inline siteview(g::CellGeometry, I::CartesianIndex, tile::Union{Nothing,Integer}=nothing) =
-    siteview(parent(g), I, tile)
+@inline siteview(g::CellGeometry, I::CartesianIndex) = siteview(parent(g), I)
 @inline tile_parent(g::CellGeometry, tile_id::Integer) = tile_parent(parent(g), tile_id)
 @inline tile_count(g::CellGeometry) = tile_count(parent(g))
 synchronize_halo!(g::CellGeometry; kwargs...) = (synchronize_halo!(parent(g); kwargs...); g)
@@ -282,14 +281,16 @@ _geometry_field_source(c::AbstractHaloCollection)   = _geometry_field(c)   # the
 # ---- metric formulas -----------------------------------------------------------
 # The exact formulas, one method per coordinate system. Each takes the system,
 # the geometry's fields `g` (the MultiHaloArray), a padded-storage index `I`
-# (CartesianIndex) and, for a threaded geometry, the tile id — the same
-# arguments as `siteview`, which they use to read the fields at the site. The
+# (CartesianIndex) and, for a threaded geometry, the tile id. They read the
+# fields at the site through `_site`: on the collection without a tile, on the
+# storage of the tile (`tile_parent`) with one. The
 # fields are positional in the site vector: coordinate `d` is `q[d]`, width `d`
 # is `q[N + d]`, so names never enter the hot path. The spatial dimension `N`
 # is a type parameter of the collection, so every `ntuple` below unrolls.
 
 @inline _geo_ndims(::AbstractHaloCollection{T,D,S}) where {T,D,S} = S
-@inline _site(g::AbstractHaloCollection, I, tile) = siteview(g, I, tile)
+@inline _site(g::AbstractHaloCollection, I, ::Nothing) = siteview(g, I)
+@inline _site(g::AbstractHaloCollection, I, tile::Integer) = siteview(tile_parent(g, tile), I)
 # `length(q)` is the field count (2N), known from the collection type.
 @inline _coord(q, d) = @inbounds q[d]
 @inline _width(q, d) = @inbounds q[length(q) ÷ 2 + d]
@@ -390,15 +391,13 @@ end
 
 # ---- metric helpers --------------------------------------------------------------
 # The public helpers take the geometry, which supplies its own system, plus a
-# padded-storage index `I` and, on a threaded geometry, the tile id — the same
-# arguments as `siteview`.
+# padded-storage index `I` and, on a threaded geometry, the tile id.
 
 """
     cell_center(g::CellGeometry, I[, tile]) -> SVector
 
 Coordinates of the cell at padded-storage index `I` of the geometry `g`
-(see [`cell_geometry`](@ref)); `tile` selects the tile of a threaded geometry,
-as for [`siteview`](@ref).
+(see [`cell_geometry`](@ref)); `tile` selects the tile of a threaded geometry.
 """
 @inline cell_center(g::CellGeometry, I, tile=nothing) = _cell_center(coordinate_system(g), parent(g), I, tile)
 

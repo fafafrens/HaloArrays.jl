@@ -9,8 +9,6 @@ Assemble the global interior (ghost-free) data of `u` into an ordinary `Array`.
   interior directly (tiles are stitched in global order); `root` is ignored.
 - [`MultiHaloArray`](@ref): a `NamedTuple` with one assembled array per field.
   Distributed collections follow the `HaloArray` rule per field.
-- [`MaybeHaloArray`](@ref) (a `dims=` reduction result): active ranks gather on
-  its sub-communicator, inactive ranks return `nothing`.
 
 The same code therefore works on every backend, e.g. for output:
 ```julia
@@ -78,11 +76,6 @@ function gather_haloarray(halo::ThreadedHaloArray{T,N}; root::Int=0) where {T,N}
     end
     return data
 end
-
-# A dims-reduction result lives on a sub-communicator: active ranks gather on
-# it, inactive ranks return nothing (so `is_root(m) && h5write(...)` just works).
-gather_haloarray(m::MaybeHaloArray; root::Int=0) =
-    is_active(m) ? gather_haloarray(getdata(m); root=root) : nothing
 
 function gather_haloarray(halo::MultiHaloArray; root::Int=0)
     fields = map(f -> gather_haloarray(f; root=root), values(halo.arrays))

@@ -77,11 +77,6 @@ abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 # These are the kinds that have tiles.
 const HaloArrayField = Union{AbstractSingleHaloArray,AbstractHaloCollection}
 
-# Field layouts carried by MultiHaloArray's L parameter: stacked field axes,
-# or one leaf axis over all leaves.
-struct Stacked end
-struct LeafAxis end
-
 """
     AbstractHaloBackend
 
@@ -240,9 +235,7 @@ the idiomatic way to set an initial condition. Returns `u`.
 
 For a collection, `f(I)` gives the values of all fields at the site: a scalar
 (the same for every field) or a tuple / `SVector` / array with one entry per
-leaf field, in the order of the field axes (column-major [`field_shape`](@ref)
-order; declaration order for a `MultiHaloArray` whose fields differ in field
-shape).
+leaf field, in declaration order (the order of the collection's field axis).
 
 # Example
 ```julia
@@ -266,8 +259,8 @@ end
 
 # A collection: `f(I)` gives every field's value at the site — a scalar for all
 # fields alike, or anything indexable by the linear field index (a tuple,
-# SVector or array in column-major `field_shape` order, e.g. `(ρ, ρu, E)` for a
-# `(3,)` collection). Each leaf field is filled in turn, so `f` runs once per
+# SVector or array in declaration order, e.g. `(ρ, ρu, E)` for a collection of
+# three fields). Each leaf field is filled in turn, so `f` runs once per
 # field per cell — fine for an initial condition, not a kernel.
 function fill_from_global_indices!(f, c::AbstractHaloCollection)
     for k in 1:n_field(c)
@@ -278,24 +271,17 @@ end
 @inline _field_value(v::Number, k) = v
 @inline _field_value(v, k) = v[k]
 
-# Leaf `k` of a collection — the one leaf lookup of the package (site views,
-# scalar indexing, fill_from_global_indices!). Two orders:
-#   - stacked fields (equal field shapes): column-major over `field_shape`, the
-#     outer container index fastest; flat collections take one direct lookup
-#     (the path Julia 1.10 keeps allocation-free);
-#   - a leaf axis (named fields of different field shapes): every field's
-#     leaves concatenated in declaration order (method in multihaloarray.jl).
+# Leaf `k` of a collection, the one leaf lookup of the package (site views,
+# scalar indexing, fill_from_global_indices!): the leaves of every field in
+# declaration order. A flat collection takes one direct lookup (the path
+# Julia 1.10 keeps allocation-free); a nested one walks its fields.
 @inline _leaf_field(a::AbstractSingleHaloArray, k) = a
 @inline _leaf_field(c::AbstractHaloCollection, k) = _leaf_in(_fields(c), k)
 @inline _leaf_in(fields::Tuple{Vararg{AbstractSingleHaloArray}}, k) = fields[k]
+_leaf_in(::Tuple{}, k) = throw(BoundsError((), k))
 @inline function _leaf_in(fields::Tuple, k)
-    n = length(fields)
-    return _leaf_field(fields[(k - 1) % n + 1], (k - 1) ÷ n + 1)
-end
-_concat_leaf(::Tuple{}, k) = throw(BoundsError((), k))
-@inline function _concat_leaf(fields::Tuple, k)
     n = _leaf_count(first(fields))
-    return k <= n ? _leaf_field(first(fields), k) : _concat_leaf(Base.tail(fields), k - n)
+    return k <= n ? _leaf_field(first(fields), k) : _leaf_in(Base.tail(fields), k - n)
 end
 
 # A non-tiled single array is a 1-tile decomposition: its sole "tile" is the
@@ -461,8 +447,8 @@ end
 """
     vec(halo::AbstractHaloArray) -> halo
 
-Return the halo array itself — a single halo array of any dimensionality, a
-field collection (`MultiHaloArray`) or a `MaybeHaloArray`.
+Return the halo array itself — a single halo array of any dimensionality or a
+field collection (`MultiHaloArray`).
 Base already returns `halo` for a 1-D array; a collection is never 1-D to Base,
 since its `size` is `(fields..., spatial...)`.
 
@@ -558,15 +544,18 @@ end
 @inline _spatial_axes(x)           = axes(_geometry_field(x))
 
 # ---- collection shape / axes -------------------------------------------
-# Every size/axes query on a collection is the field-axes prefix (field_shape:
-# (n_field,) for a flat collection, more axes for nested ones)
-# followed by the shared spatial geometry of the fields.
-@inline n_field(c::AbstractHaloCollection) = prod(field_shape(c))
-@inline interior_size(c::AbstractHaloCollection) = (field_shape(c)..., _spatial_interior_size(c)...)
-@inline _global_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_global_size(c)...)
-@inline storage_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_storage_size(c)...)
+# Every size/axes query on a collection is its one field axis (all leaf fields,
+# `n_field`) followed by the shared spatial geometry of the fields.
+@inline n_field(c::AbstractHaloCollection) = _count_leaves(_fields(c))
+@inline _count_leaves(::Tuple{Vararg{AbstractSingleHaloArray,N}}) where {N} = N
+@inline _count_leaves(fields::Tuple) = _static_mapreduce(_leaf_count, +, fields)
+@inline _leaf_count(::AbstractSingleHaloArray) = 1
+@inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
+@inline interior_size(c::AbstractHaloCollection) = (n_field(c), _spatial_interior_size(c)...)
+@inline _global_size(c::AbstractHaloCollection)  = (n_field(c), _spatial_global_size(c)...)
+@inline storage_size(c::AbstractHaloCollection)  = (n_field(c), _spatial_storage_size(c)...)
 @inline Base.size(c::AbstractHaloCollection) = _global_size(c)
-@inline Base.axes(c::AbstractHaloCollection) = (map(Base.OneTo, field_shape(c))..., _spatial_axes(c)...)
+@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(n_field(c)), _spatial_axes(c)...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 
 # ---- whole-collection data ops via the field container -------------------

@@ -9,9 +9,6 @@ struct NoSizeHalo <: HaloArrays.AbstractSingleHaloArray{Float64,2} end
     fill!(u, 2.0)
     @test size(u) == (4, 3) && size(u, 3) == 1 && axes(u, 3) == Base.OneTo(1) && length(u) == 12
     @test_throws MethodError size(NoSizeHalo())   # a kind without _global_size errors cleanly
-    inactive = MaybeHaloArray(u, false)          # an MPI dims= result on a non-owning rank
-    @test size(inactive) == (0, 0) && length(inactive) == 0 && ndims(inactive) == 2 && eltype(inactive) === Float64
-    @test size(parent(inactive)) == (4, 3)       # the wrapped geometry
     new = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
     @test propertynames(new) == (:a, :b) && size(new, 4) == 1 && length(new) == 24
     t = ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 1), boundary_condition=:periodic)

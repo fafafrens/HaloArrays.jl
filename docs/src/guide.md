@@ -56,7 +56,7 @@ A = gather_haloarray(u)               # the assembled global array (on the MPI r
 
 ### Reading and writing all fields at one cell
 
-Use `siteview(u, I[, tile])` to access all fields of a collection at one cell
+Use `siteview(u, I)` to access all fields of a collection at one cell
 as a lazy, writable vector, without copying values or building a container of
 backing arrays. These CPU
 operations use **local padded-storage indices**, including ghost cells, and
@@ -74,7 +74,7 @@ q .+= 0.5 .* U               # accumulate into initialized fields
 snapshot = copy(q)           # independent Vector
 ```
 
-When a kernel works with static arrays, `sitevector(u, I[, tile])` reads the
+When a kernel works with static arrays, `sitevector(u, I)` reads the
 same fields as an `SVector{N}`, with `N` known at compile time from the type of
 `u` (a `MultiHaloArray` of single arrays, or a single halo array), so the field
 count is not repeated at every read:
@@ -89,6 +89,12 @@ siteview(u, I) .= 2 .* q    # write back through the view
 
 It compiles to one load per field, like `SVector{4}(siteview(u, I))` written by
 hand.
+
+Both take the state itself when its fields are single blocks (`LocalHaloArray`,
+MPI `HaloArray`). A `ThreadedHaloArray` has one storage per tile: there, and in
+any loop meant for every backend, index the storage of one tile,
+`sitevector(tile_parent(u, t), I)`, or a block, `sitevector(s, I)` inside
+[`foreach_block`](@ref) (see [Cell and face loops](loops.md)).
 
 Site access takes one level of fields. For a nested state, take the
 sub-collection first:
@@ -110,7 +116,7 @@ q .*= 3                     # the cell now contains 6.0
 ```
 
 A vector- or matrix-valued cell is one component; its contents are not flattened.
-Collections must be flat. `size(q) == field_shape(u)`; indexing and
+Collections must be flat. `length(q)` is the number of fields; indexing and
 `copyto!` follow the declaration order of the fields. Threaded arrays and
 collections require a final tile ID argument. The view is not contiguous memory.
 
@@ -369,7 +375,7 @@ Two limits of static cells:
   integrator. `solve` refuses it up front with SciML's `NonNumberEltypeError`.
 - `gmres!`, `fgmres!`, `minres!`, `bicgstab!` and the `FunctionOperator` of a
   LinearSolve problem need a scalar element type. `cg!`, `dot`, `norm`, broadcast, the halo exchange,
-  boundary rules, reductions (also along `dims`), HDF5 output and gather work
+  boundary rules, reductions, HDF5 output and gather work
   with static cells.
 
 ## Reductions
@@ -390,91 +396,18 @@ norm(u)            # global 2-norm
 
 `sum`/`prod`/`maximum`/`minimum` and `mapreduce` all work; `dot`/`norm` and the
 in-place BLAS‑1 updates make a halo array a drop-in Krylov/`OrdinaryDiffEq`
-vector. `mapfoldl`/`mapfoldr` also work, but their strict ordering makes them
-incompatible with the `dims=` keyword below (use the commutative `mapreduce`
-forms there).
+vector. `mapfoldl`/`mapfoldr` also work; across tiles and ranks their order is
+unspecified, so use them with an order-sensitive operation on a single block only.
 
-### Reducing along dimensions
+### Profiles along a dimension
 
-Passing `dims=` collapses only some axes and keeps a distributed array. Every
-backend returns a reduced array of **the same backend** with the reduced
-dimensions **dropped** (kept dimensions keep their halo width and boundary
-conditions):
-
-```julia
-# the same call, returning a reduced array of u's own backend:
-#   LocalHaloArray    → LocalHaloArray
-#   ThreadedHaloArray → ThreadedHaloArray (tiled by the kept dimensions)
-#   HaloArray (MPI)   → MaybeHaloArray    (see below)
-r = sum(u; dims=2)
-r = mapreduce(abs2, +, u; dims=2)   # explicit form, same result
-```
-
-For an MPI `HaloArray` the collapsed result lives only on the **coordinate‑0
-slice** of the reduced dimensions and is returned as a [`MaybeHaloArray`](@ref):
-`is_active(r)` is `true` on the ranks that hold it (and always `true` for serial
-backends), [`gather_haloarray`](@ref)`(r)` assembles it there (a copy on
-`LocalHaloArray`, the tiles stitched on `ThreadedHaloArray`, the root of the
-active ranks on MPI, `nothing` elsewhere), and [`free!`](@ref)`(r)` releases
-the sub-communicator it owns (optional — otherwise reclaimed at `MPI.Finalize`;
-call it to keep communicator use bounded when reducing in a loop). These three
-behave uniformly on every return kind, so reduction-consuming code needs no
-backend branches:
-
-```julia
-r = sum(u; dims=2)
-P = gather_haloarray(r)      # the assembled profile, or nothing on a rank that does not hold it
-P === nothing || save(P)
-free!(r)
-```
-
-One-shot reductions promote the element type like Base (so `sum` of a `Bool`
-array counts in `Int`).
-
-### Reusing a plan in a loop
-
-Each `sum(u; dims=…)` builds and releases MPI sub-communicators. For a reduction
-that runs every step, build a [`DimReductionPlan`](@ref) **once** and
-[`reduce!`](@ref) into it — one `MPI.Reduce` per call, no communicator churn, and
-the same call compiles on every backend:
-
-```julia
-plan = DimReductionPlan(u, 2)          # once, outside the loop
-for step in 1:nsteps
-    step!(u)
-    profile = reduce!(plan, identity, +, u)   # overwrites the plan's output
-    is_active(profile) && save(profile)
-end
-free!(plan)
-```
-
-A plan fixes its output element type at construction (pass `output_eltype` to
-override); a promoting reduction against it errors with a pointer to the
-one-shot forms. On `LocalHaloArray`/`ThreadedHaloArray` the plan build and the
-whole reduction are type-stable and allocation-free (even for a runtime
-`dims::Int`).
-
-### Reducing collections
-
-On a [`MultiHaloArray`](@ref), `dims=` uses
-**collection coordinates**: the field axis comes first, then the shared
-spatial axes — the same order as `size(c)`. The field axis reduces
-**locally** (an elementwise fold across the fields — no communication) and
-returns one bare `HaloArray` (the field names are dropped); spatial axes
-reduce per field and rebuild the collection under the same names. The field
-axis of a collection whose fields are collections of equal shape cannot be
-reduced: reduce the inner collections. The `MaybeHaloArray` wrapper, when a spatial axis was reduced on MPI, is
-always outermost.
-
-```julia
-state = MultiHaloArray((; rho, mom))    # 2-D fields → size (2, nx, ny)
-sum(state; dims=1)                       # sum over fields → one HaloArray (nx, ny)
-sum(state; dims=3)                       # reduce spatial-y → collection (nx,)
-sum(state; dims=(1, 3))                  # both → one HaloArray (nx,)
-```
-
-`mapreduce(f, op, c; dims=dims)` and `DimReductionPlan(c, dims)` accept
-collections the same way.
+Reductions take no `dims=` keyword: `sum(u; dims=2)` throws an `ArgumentError`.
+For a profile, gather and reduce the `Array`
+(`A = gather_haloarray(u); is_root(u) && sum(A; dims=2)`), which is collective
+on MPI and holds the whole domain on the root. When the domain is too large
+for that, accumulate the profile into a small array per block inside
+[`mapreduce_block`](@ref), indexed by [`global_index`](@ref), combine the
+blocks with `+`, and `MPI.Allreduce` the result over `communicator(u)`.
 
 ### Gather and output
 
@@ -487,8 +420,7 @@ step of a time-series dataset (time on the leading axis) into a file you opened
 with HDF5.jl — collectively for a distributed array, each rank writing its own
 block — and returns the dataset so you can attach attributes. A snapshot is a
 single append. `append_haloarray!(filename, name, u)` opens the file for you on
-the array's own communicator, which suits a `dims=` reduction result
-(`MaybeHaloArray`). For a gathered global array use plain HDF5.jl:
+the array's own communicator. For a gathered global array use plain HDF5.jl:
 `A = gather_haloarray(u); is_root(u) && h5write("snap.h5", "rho", A)`.
 See [Arrays, layout & reductions](@ref) for the full API.
 
@@ -520,16 +452,23 @@ thread_backend(u)   # SerialBackend()
 |---|---|
 | [`ThreadsBackend`](@ref)     | Default. Base tasks (`Threads.@spawn`), no extra package; composes and nests. |
 | [`PolyesterBackend`](@ref)   | Lowest overhead (`@batch`, persistent workers). Requires `using Polyester`. Does not nest. |
-| [`OhMyThreadsBackend`](@ref) | OhMyThreads tasks; honours the `scheduler` keyword (dynamic load balancing). Requires `using OhMyThreads`. |
 | [`SerialBackend`](@ref)      | Per-tile work on the calling thread — debugging races / deterministic runs. |
 
 The backend is part of the array's concrete type (compile-time dispatch) and
 propagates through `similar`, broadcast, and reductions. Add your own by defining
-[`tile_foreach`](@ref) and [`tile_mapreduce`](@ref) for a new `<:ThreadBackend`.
+[`tile_foreach`](@ref)`(backend, f, itr)` and
+[`tile_mapreduce`](@ref)`(backend, f, op, itr)` for a new `<:ThreadBackend`
+(another threading package, a scheduler of your own):
+
+```julia
+struct MyBackend <: ThreadBackend end
+HaloArrays.tile_foreach(::MyBackend, f, itr) = (foreach(f, itr); nothing)       # your parallel loop
+HaloArrays.tile_mapreduce(::MyBackend, f, op, itr) = mapreduce(f, op, itr)      # your parallel reduction
+```
 
 ### Choosing a backend
 
-All three parallel backends do the same per-tile work; they differ in the fixed
+Both parallel backends do the same per-tile work; they differ in the fixed
 cost paid per threaded call, which matters when each call does little work
 (`fill!`, broadcasts, boundary fills, the halo sync, Krylov dot products):
 
@@ -540,9 +479,6 @@ cost paid per threaded call, which matters when each call does little work
   preallocated per-thread buffers: a few hundred nanoseconds per call and
   (near) zero allocations, but a `@batch` region must not run inside another
   threaded region.
-- `OhMyThreadsBackend` costs a few microseconds and ~30 allocations per call;
-  choose it when you want OhMyThreads' schedulers, e.g. dynamic load balancing
-  for your own uneven per-tile work through `tile_foreach(...; scheduler=...)`.
 
 For coarse-grained work — a full stencil sweep, an RHS evaluation — the spawn
 cost is amortised and the backends converge. `synchronize_halo!(u; threads=true)`

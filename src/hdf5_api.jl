@@ -4,7 +4,7 @@
 # dependency tree. Without HDF5 loaded the call throws a MethodError, by design.
 
 """
-    append_haloarray!(file_or_group, name, u) -> dataset | group | nothing
+    append_haloarray!(file_or_group, name, u) -> dataset | group
     append_haloarray!(filename, name, u)
 
 Append the interior (ghost-free) data of `u` as the next step of the time-series
@@ -19,9 +19,7 @@ the whole run, and open it collectively (`h5open(path, mode, communicator(u),
 MPI.Info())`) for a distributed `HaloArray`, since every rank writes its own
 block. The dataset or group is returned, e.g. to attach attributes. With a
 `filename` the file is opened and closed on each call, on the array's own
-communicator, which is the convenient form for a [`MaybeHaloArray`](@ref)
-(a `dims=` reduction result living on a sub-communicator); an inactive
-`MaybeHaloArray` is a no-op. The name is used as given.
+communicator, and `nothing` is returned. The name is used as given.
 
 To write a gathered global array instead (no parallel HDF5 needed), use
 [`gather_haloarray`](@ref) with plain HDF5.jl:
@@ -40,8 +38,7 @@ h5open("run.h5", "w", communicator(u), MPI.Info()) do file
         attributes(dset)["t"] = step * dt
     end
 end
-profile = sum(u; dims=3)
-append_haloarray!("profile.h5", "profile", profile)
+append_haloarray!("snapshot.h5", "rho", u)     # opens and closes the file itself
 ```
 """
 function append_haloarray! end

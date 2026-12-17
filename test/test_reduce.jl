@@ -43,11 +43,6 @@ end
     @test any(x -> x < 0, ha) == false
     @test all(x -> x >= 0, ha) == true
 
-    maybe_ha = MaybeHaloArray(ha)
-    @test sum(maybe_ha) ≈ mapreduce(identity, +, maybe_ha)
-    @test maximum(maybe_ha) ≈ mapreduce(identity, max, maybe_ha)
-    @test minimum(maybe_ha) ≈ mapreduce(identity, min, maybe_ha)
-
     u = copy(ha)
     v = similar(ha)
     v_interior = interior_view(v)
@@ -108,65 +103,32 @@ end
     @test norm(ha) isa Float64
 end
 
-@testset "MPI dimension reductions" begin
+@testset "MPI: reductions along dimensions are refused, a profile comes from gather" begin
     comm = MPI.COMM_WORLD
     rank = MPI.Comm_rank(comm)
     topology = CartesianTopology(comm, (0, 0); periodic=(true, true))
-    halo = 1
     local_dims = (2, 3)
 
-    ha = HaloArray(Int, local_dims, halo, topology; boundary_condition=_periodic_bc(Val(2)))
-    fill!(parent(ha), -10_000)
-    ha_interior = interior_view(ha)
-    for i in 1:local_dims[1], j in 1:local_dims[2]
-        ha_interior[i, j] = 1000 * rank + 10 * i + j
+    ha = HaloArray(Int, local_dims, 1, topology; boundary_condition=_periodic_bc(Val(2)))
+    fill_from_global_indices!(I -> 10 * I[1] + I[2], ha)
+    fields = MultiHaloArray((; u=ha, v=copy(ha)))
+
+    for x in (ha, fields)
+        @test_throws ArgumentError sum(x; dims=1)
+        @test_throws ArgumentError maximum(x; dims=2)
+        @test_throws ArgumentError mapreduce(identity, +, x; dims=(1,))
+        @test_throws ArgumentError mapfoldl(identity, +, x; dims=1)
     end
 
-    maybe_reduced = mapreduce(identity, +, ha; dims=(1,))
-
-    if topology.cart_coords[1] == 0
-        @test is_active(maybe_reduced)
-        reduced = parent(maybe_reduced)
-        reduced_global_size = (topology.dims[2] * local_dims[2],)
-        reduced_owned_size = (local_dims[2],)
-        @test size(reduced) == reduced_global_size
-        @test interior_size(reduced) == reduced_owned_size
-        @test all(==(halo), halo_width(reduced))
-
-        expected = zeros(Int, local_dims[2])
-        for x in 0:(topology.dims[1] - 1)
-            source_rank = MPI.Cart_rank(topology.cart_comm, (x, topology.cart_coords[2]))
-            for j in 1:local_dims[2], i in 1:local_dims[1]
-                expected[j] += 1000 * source_rank + 10 * i + j
-            end
-        end
-        @test collect(interior_view(reduced)) == expected
+    # the replacement: gather (collective), reduce the Array on the root
+    A = gather_haloarray(ha)
+    total = sum(ha)                      # collective: every rank calls it
+    if is_root(ha)
+        nx, ny = size(ha)
+        @test vec(sum(A; dims=1)) == [sum(10i + j for i in 1:nx) for j in 1:ny]
+        @test sum(A) == total
     else
-        @test !is_active(maybe_reduced)
-    end
-
-    u = copy(ha)
-    v = similar(ha)
-    v_interior = interior_view(v)
-    for i in 1:local_dims[1], j in 1:local_dims[2]
-        v_interior[i, j] = 10_000 * rank + 100 * i + j
-    end
-
-    # dims are collection-global: field axis is 1, spatial axes 2… — so spatial
-    # dim 1 is dims=(2,) here (fields u,v are 2-D).
-    maybe_fields = sum(MultiHaloArray((; u, v)); dims=2)
-    if topology.cart_coords[1] == 0
-        @test is_active(maybe_fields)
-        fields = parent(maybe_fields)
-        @test fields isa MultiHaloArray
-        reduced_global_size = (topology.dims[2] * local_dims[2],)
-        reduced_owned_size = (local_dims[2],)
-        @test size(fields.arrays.u) == reduced_global_size
-        @test size(fields.arrays.v) == reduced_global_size
-        @test interior_size(fields.arrays.u) == reduced_owned_size
-        @test interior_size(fields.arrays.v) == reduced_owned_size
-    else
-        @test !is_active(maybe_fields)
+        @test A === nothing
     end
 end
 

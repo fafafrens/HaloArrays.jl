@@ -158,8 +158,8 @@ The loop helpers all speak storage coordinates:
   interior cells, all of them or one checkerboard colour.
 - [`FaceRanges`](@ref), [`interior_faces`](@ref) and [`unit_vector`](@ref):
   faces for finite-volume updates, each face named by its lower cell.
-- [`siteview`](@ref)`(state, I[, tile])`, [`sitevector`](@ref): all fields at
-  storage cell `I`.
+- [`siteview`](@ref)`(state, I)`, [`sitevector`](@ref): all fields at
+  storage cell `I` (on threaded storage, of `tile_parent(state, t)`).
 - [`cell_center`](@ref), [`cell_width`](@ref), [`cell_volume`](@ref) and the
   other geometry functions: the cell at storage index `I`.
 
@@ -217,7 +217,9 @@ end
 ```
 
 Every per-tile accessor takes the tile as its last argument: `interior_view(u,
-t)`, `edge_view(u, side, dim, t)`, `siteview(state, I, t)`. A coupled boundary
+t)`, `edge_view(u, side, dim, t)`, `tile_parent(u, t)`. Site access is the
+exception: it takes the storage of the tile, `siteview(tile_parent(state, t),
+I)`. A coupled boundary
 condition receives `tile` from the driver, `nothing` for a whole block and the
 tile id on a threaded field, and forwards it as it is.
 
@@ -240,11 +242,14 @@ A face is named by [`Side`](@ref) (`1` the low end, `2` the high end) and
 
 ## Collection coordinates
 
-A [`MultiHaloArray`](@ref) has the field axes
-**first**, then the spatial axes: `size(state) == (field_shape(state)...,
-size(field)...)`. `eachindex(state)` and the `dims=` keyword of the reductions
-use this order, so `sum(state; dims=1)` sums over the fields of a flat
-collection and `sum(state; dims=2)` over the first spatial axis.
+A [`MultiHaloArray`](@ref) has one field axis **first**, then the spatial axes:
+`size(state) == (n, size(field)...)`, `state[k]` is field `k` and
+`state[k, I...]` a cell of it. A collection whose fields are themselves
+collections (`MultiHaloArray((; c, w))`) has the same single field axis, over
+all its leaf fields in declaration order: with 4 fields in `c` and 6 in `w`,
+`size(state) == (10, size(field)...)`, `state[5]` is the first field of `w`,
+and the sub-collections are reached by name, `state.c` and `state.w`.
+`eachindex(state)` uses this order.
 
 The per-cell accessors take **spatial** indices only: `siteview(state, I)` with
 `I` a storage index, `fill_from_global_indices!(f, state)` with `f(I)` receiving

@@ -170,23 +170,19 @@ end
     th = adapt(JLArray, ThreadedHaloArray(LocalHaloArray(copy(x), 2, ((table_rule([10.0, 20.0]), Repeating()),)); dims=(2,)))
     @test th.boundary_condition[1][1].f.table isa JLArray
 
-    # BLAS-1 on device storage: the broadcast fallbacks of `_interior_map!`/`_interior_map2!`
+    # BLAS-1 on device storage: the broadcast fallbacks of `_interior_map!`
     xa, ya = rand(8, 7), rand(8, 7)
     cx, cy = LocalHaloArray(copy(xa), 1, bc), LocalHaloArray(copy(ya), 1, bc)
     dx, dy = LocalHaloArray(JLArray(copy(xa)), 1, bc), LocalHaloArray(JLArray(copy(ya)), 1, bc)
-    for (op!, args) in ((rmul!, (0.5,)), (lmul!, ()), (axpy!, ()), (axpby!, ()), (swap!, ()), (rotate!, (0.6, 0.8)), (reflect!, (0.6, 0.8)))
+    for (op!, args) in ((rmul!, (0.5,)), (lmul!, ()), (axpy!, ()), (axpby!, ()))
         if op! === rmul!
             rmul!(cx, 0.5); rmul!(dx, 0.5)
         elseif op! === lmul!
             lmul!(2.0, cy); lmul!(2.0, dy)
         elseif op! === axpy!
             axpy!(1.5, cx, cy); axpy!(1.5, dx, dy)
-        elseif op! === axpby!
-            axpby!(1.5, cx, -0.25, cy); axpby!(1.5, dx, -0.25, dy)
-        elseif op! === swap!
-            swap!(cx, cy); swap!(dx, dy)
         else
-            op!(cx, cy, args...); op!(dx, dy, args...)
+            axpby!(1.5, cx, -0.25, cy); axpby!(1.5, dx, -0.25, dy)
         end
         @test Array(parent(dx)) ≈ parent(cx) && Array(parent(dy)) ≈ parent(cy)
     end

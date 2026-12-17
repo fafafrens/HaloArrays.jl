@@ -2,21 +2,22 @@ using Test, HaloArrays, MPI, LinearAlgebra
 using StaticArrays: SVector
 MPI.Initialized() || MPI.Init()
 
-function site_allocations(state, I, tile, buffer)
+# `state` is what a site view is built on: a single-block array or collection,
+# or the storage of one tile (`tile_parent`), the form for threaded storage.
+function site_allocations(state, I, buffer)
     scalar = @allocated begin
-        q = siteview(state, I, tile)
+        q = siteview(state, I)
         q[1] = q[1] + 1
     end
-    q = siteview(state, I, tile)
+    q = siteview(state, I)
     gather = @allocated copyto!(buffer, q)
     scatter = @allocated copyto!(q, buffer)
     accumulation = @allocated q .+= 0.5 .* buffer
     return (scalar, gather, scatter, accumulation)
 end
 
-function exercise_siteview(state, tile=nothing)
-    I = first(interior_cells(CellRanges(state)))
-    q = @inferred siteview(state, I, tile)
+function exercise_siteview(state, I)
+    q = @inferred siteview(state, I)
     @test q isa AbstractVector{Float64}
     @test parent(q) === state
     @test size(q) == (4,)
@@ -81,7 +82,7 @@ function exercise_siteview(state, tile=nothing)
     copyto!(q, v)
 
     # Aliasing is detected, but callers must explicitly copy overlapping sources.
-    source = view(siteview(state, I, tile), 4:-1:1)
+    source = view(siteview(state, I), 4:-1:1)
     @test Base.mightalias(q, source)
     @test_throws ArgumentError q .= source
     @test q == v
@@ -94,9 +95,15 @@ function exercise_siteview(state, tile=nothing)
     @test q == [1, 1, 2, 3]
     q .= reverse(q)
     @test q == [3, 2, 1, 1]
-    site_allocations(state, I, tile, out)
-    @test site_allocations(state, I, tile, out) == (0, 0, 0, 0)
+    site_allocations(state, I, out)
+    @test site_allocations(state, I, out) == (0, 0, 0, 0)
 end
+
+# A one-field collection around a single array, as a state or as tile storage.
+one_field(state::HaloArrays.AbstractSingleHaloArray) = MultiHaloArray((; a=state))
+one_field(storage::Array) = (; a=storage)
+site_storage(state::HaloArrays.AbstractSingleHaloArray) = parent(state)
+site_storage(storage::Array) = storage
 
 @testset "Site vectors" begin
     four = (:a, :b, :c, :d)
@@ -109,7 +116,7 @@ end
     @test parent(local_state.b)[I] == 12
     @test parent(local_state[3])[I] == 21
     @test parent(local_state[4])[I] == 22
-    @test siteview(local_state, I, 1) == q
+    @test siteview(tile_parent(local_state, 1), I) == q
     synchronize_halo!(local_state)
     @test siteview(local_state, CartesianIndex(5,2)) == q
     parent(local_state.a)[I] = 42
@@ -117,18 +124,24 @@ end
 
     named = MultiHaloArray(LocalHaloArray, Float64, (3,2), 1;
         fields=four, boundary_condition=:periodic)
-    exercise_siteview(named)
+    exercise_siteview(named, I)
     @test siteview(named, I)[2] == parent(named.b)[I]
 
     threaded = MultiHaloArray(ThreadedHaloArray, Float64, (3,2), 1;
         dims=(2,1), fields=four, boundary_condition=:periodic)
-    exercise_siteview(threaded, 2)
-    @test all(iszero, siteview(threaded, I, 1))
+    # Threaded storage has no site without a tile: the storage of one tile.
+    exercise_siteview(tile_parent(threaded, 2), I)
+    @test all(iszero, siteview(tile_parent(threaded, 1), I))
+    @test_throws ArgumentError sitevector(threaded, I)
+    @test_throws ArgumentError siteview(threaded, I)[1]
+    @test_throws ArgumentError siteview(threaded, I) .= 1.0
+    err = try sitevector(threaded, I); nothing catch e; e end
+    @test occursin("tile_parent(state, t)", err.msg) && occursin("foreach_block", err.msg)
 
     topology = CartesianTopology(MPI.COMM_SELF, (1,1); periodic=(true,true))
     distributed = MultiHaloArray(HaloArray, Float64, (3,2), 1, topology;
         fields=four, boundary_condition=:periodic)
-    exercise_siteview(distributed)
+    exercise_siteview(distributed, I)
 
     # Shared fields in a different collection/order must be recognized as aliases.
     copyto!(q, [1, 2, 3, 4])
@@ -167,16 +180,17 @@ end
     distributed = HaloArray(Float64, (3,2), 1, topology; boundary_condition=:periodic)
     I = first(interior_cells(CellRanges(single)))
 
-    for (state, tile) in ((single, nothing), (threaded, 2), (distributed, nothing))
-        q = @inferred siteview(state, I, tile)
+    for state in (single, tile_parent(threaded, 2), distributed)
+        storage = site_storage(state)
+        q = @inferred siteview(state, I)
         @test q isa AbstractVector{Float64}
         @test parent(q) === state
         @test size(q) == (1,)
         @test axes(q) == (Base.OneTo(1),)
         q[1] = 3
         @test (@inferred q[1]) === 3.0
-        @test tile_parent(state, something(tile, 1))[I] == 3
-        tile_parent(state, something(tile, 1))[I] = 4
+        @test storage[I] == 3
+        storage[I] = 4
         @test q[1] == 4
         q .*= 2
         @test q[1] == 8
@@ -194,24 +208,25 @@ end
         @test_throws DimensionMismatch q .= [1., 2.]
         @test_throws BoundsError copyto!(q, [1., 2.])
         @test q[1] == 7
-        @test Base.mightalias(q, tile_parent(state, something(tile, 1)))
-        @test Base.dataids(q) == Base.dataids(tile_parent(state, something(tile, 1)))
+        @test Base.mightalias(q, storage)
+        @test Base.dataids(q) == Base.dataids(storage)
         # Alias detection works between a single field and a collection containing it.
-        collection_view = siteview(MultiHaloArray((; a=state)), I, tile)
+        collection_view = siteview(one_field(state), I)
         @test Base.mightalias(q, collection_view)
         @test Base.mightalias(collection_view, q)
         @test_throws ArgumentError q .= collection_view
         q .= copy(collection_view)
         @test q[1] == 7
-        site_allocations(state, I, tile, out)
-        @test site_allocations(state, I, tile, out) == (0, 0, 0, 0)
+        site_allocations(state, I, out)
+        @test site_allocations(state, I, out) == (0, 0, 0, 0)
     end
 
-    @test siteview(single, I, 1) == siteview(single, I)
-    @test siteview(threaded, I, 1)[1] == 0
+    @test siteview(tile_parent(single, 1), I) == siteview(single, I)
+    @test siteview(tile_parent(threaded, 1), I)[1] == 0
     @test_throws ArgumentError siteview(threaded, I)[1]
-    @test_throws BoundsError siteview(threaded, I, 3)[1]
-    @test_throws BoundsError siteview(single, I, 2)[1]
+    @test_throws ArgumentError sitevector(threaded, I)
+    @test_throws MethodError siteview(single, I, 1)          # no tile argument
+    @test_throws MethodError sitevector(single, I, 1)
     @test_throws BoundsError siteview(single, CartesianIndex(0,2))[1]
     synchronize_halo!(single)
     @test siteview(single, CartesianIndex(5,2))[1] == siteview(single, I)[1]

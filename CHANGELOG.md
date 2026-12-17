@@ -30,22 +30,114 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     as a group with one dataset per field, as before; an array with static
     cells gathers to, and is written as, one array of static cells;
   - reducing along one of several field axes (`sum(U; dims=2)` giving a smaller
-    collection): `sum(state; dims=1)` on a `MultiHaloArray` folds all its
-    fields into one array, as before;
+    collection); reductions along dimensions are removed altogether, see below;
   - `similar(c, T, dims)` with another number of fields;
   - a field count that is not part of the collection's type, per-field boundary
     conditions passed as an array (`boundary_conditions=[...]`; a `MultiHaloArray` takes them as a
     `NamedTuple`), and `halo_width`, `tile_count`, `tile_size`,
     `tile_coordinates`, `neighbor_tile_id`, `CellRanges` and `FaceRanges` of a
     plain `Array` of halo arrays (pass one of the arrays, or the collection).
+- **Breaking:** reductions along dimensions are removed: the `dims=` keyword
+  of `sum`, `prod`, `maximum`, `minimum`, `extrema`, `any`, `all`, `count`,
+  `mapreduce` on a halo array or a `MultiHaloArray`, `DimReductionPlan`,
+  `reduce!` and `free!`. A call with `dims=` throws an `ArgumentError` that
+  names the replacements:
+  - gather, then reduce the `Array`:
+    `A = gather_haloarray(u); is_root(u) && sum(A; dims=2)` (collective on MPI,
+    the whole domain on the root);
+  - or accumulate the profile into a small array per block in
+    `mapreduce_block`, and `MPI.Allreduce` it over `communicator(u)`.
+
+  The global reductions (`sum(u)`, `maximum(u)`, `mapreduce(f, op, u)`, `any`,
+  `all`, `dot`, `norm`, `dots!`) are unchanged.
+- **Breaking:** `MaybeHaloArray`, the wrapper around the result of a reduction
+  along dimensions on MPI, is removed with everything defined on it (broadcast,
+  indexing, `similar`/`copy`/`zero`, `dot`/`norm`, reductions, `swap!`,
+  `rotate!`, `reflect!`, Adapt, `gather_haloarray`, `append_haloarray!`) and
+  the unexported `HaloArrays.getdata`. `is_active` stays for halo arrays,
+  collections and topologies (a `HaloArray` built on an inactive
+  `CartesianTopology`). `gather_haloarray(u)` of an MPI `HaloArray` returns
+  the `Array` on the root and `nothing` on the other ranks, as before.
+  The benchmarks `reduction_plan.jl` and `reduce_save.jl` go with them.
+- **Breaking:** a nested `MultiHaloArray` has one layout. A collection, flat
+  or nested, has exactly one field axis over all its leaf fields in
+  declaration order: `size(u) == (n_leaves, spatial...)`, `u[k]` is leaf `k`
+  and `u[k, I...]` a cell of it. Before, a collection whose fields were
+  collections with the same number of fields got a second field axis (a state
+  `(c, w)` with 4 and 4 fields had size `(2, 4, nx, ny)`, with 4 and 6 fields
+  `(10, nx, ny)`), so `ndims` depended on two field counts being equal. What
+  changes, for a nested collection with equal field counts only:
+  - `size`, `axes`, `ndims`, `eachindex`, `interior_size` and `storage_size`
+    have one field axis (`(8, nx, ny)` above);
+  - `u[outer, inner, I...]` becomes `u[k, I...]` with `k` counting the leaves
+    in declaration order, and `u[k]` is leaf `k`, not the `k`-th
+    sub-collection (use `u.c`, `u.w`);
+  - `fill_from_global_indices!(f, u)` takes the values of `f(I)` in
+    declaration order (all of `c`, then all of `w`), not interleaved;
+  - `similar(u, T, dims)` takes `(n_leaves, spatial...)`.
+
+  Flat collections and nested ones with different field counts are unchanged,
+  and so are `u.c`, `similar`, `copy`, broadcast, `synchronize_halo!`,
+  reductions, `gather_haloarray` (nested `NamedTuple`s) and HDF5 output
+  (groups of groups) of a nested collection.
+- **Breaking:** `MultiHaloArray` has four type parameters,
+  `MultiHaloArray{T,D,S,C}`; the layout parameter and the unexported
+  `HaloArrays.Stacked` and `HaloArrays.LeafAxis` are removed.
+- **Breaking:** `field_shape` is removed: it is always `(n,)` now. The number
+  of leaf fields is `size(u, 1)`; `length(siteview(u, I))` is the number of
+  fields of a flat collection.
 - **Breaking:** `FieldCollection` is no longer a name: `MultiHaloArray` is the
   collection type itself, not an alias, so dispatch on `MultiHaloArray` (or on
   `AbstractHaloCollection`).
 - **Breaking:** `field_storages!` is removed. `field_storages(u)` returns the
   storages under the field names without allocating, and
   `tile_parent(u, t)` is what a loop uses.
-- **Breaking:** `SiteView` has no dimension parameter: a site view is always a
-  vector, `SiteView{T,C,I,K} <: AbstractVector{T}`.
+- **Breaking:** `swap!`, and the `LinearAlgebra.rotate!` and
+  `LinearAlgebra.reflect!` methods for halo arrays and collections, are
+  removed; nothing in the package or its solvers used them. Write the update
+  as a broadcast over the interior, with a copy where both outputs need both
+  old values: `tmp .= x; x .= c .* x .+ s .* y; y .= c .* y .- conj(s) .* tmp`
+  for a rotation, `tmp .= x; x .= y; y .= tmp` for a swap. Two arrays of a
+  time stepper are swapped by exchanging the variables, `u, unew = unew, u`.
+  `axpy!`, `axpby!`, `rmul!`, `lmul!`, `dot`, `norm` and `dots!` stay.
+- **Breaking:** `HaloKrylovKit`, the LinearSolve algorithm that ran KrylovKit's
+  linear solvers, is removed. Write `HaloGMRES()`, `HaloCG()` or
+  `HaloBiCGStab()` instead of `HaloKrylovKit(:gmres)`, `(:cg)` or
+  `(:bicgstab)`: the same matrix-free solve, with a cached workspace and
+  preconditioning. KrylovKit itself still works on a halo array or a
+  collection (`KrylovKit.linsolve`, `eigsolve`, `exponentiate` called
+  directly); that extension now loads with `KrylovKit` alone, without
+  LinearSolve. The two implicit reaction-diffusion examples use `HaloGMRES()`
+  and print the same results; the `examples` environment no longer depends on
+  KrylovKit.
+- **Breaking:** `OhMyThreadsBackend` and its extension are removed, and with
+  them the `scheduler=` keyword of `tile_foreach` / `tile_mapreduce`, which
+  only that backend read. Use `ThreadsBackend()` (the default, also task
+  based) or `PolyesterBackend()`. A backend of your own is still two methods,
+  now without the keyword: `HaloArrays.tile_foreach(::MyBackend, f, itr)` and
+  `HaloArrays.tile_mapreduce(::MyBackend, f, op, itr)`; one that wraps
+  OhMyThreads is `tforeach(f, itr)` and `tmapreduce(f, op, itr)` in those two.
+  OhMyThreads can still be used directly in a kernel over
+  `1:tile_count(u)`.
+- **Breaking:** the function-first forms with an explicit backend,
+  `tile_foreach(f, backend, itr)` and `tile_mapreduce(f, op, backend, itr)`,
+  are removed. Write `tile_foreach(u) do t … end` and
+  `tile_mapreduce(op, u) do t … end` on the array, or the backend-first
+  interface call `tile_foreach(backend, f, itr)`.
+- **Breaking:** the three-argument site accessors `sitevector(u, I, tile)` and
+  `siteview(u, I, tile)` (also on a `CellGeometry`) are removed: they looked
+  the tile up at every access. Site access has three forms: on a collection of
+  single-block fields `sitevector(u, I)`; on the storage of one tile
+  `sitevector(tile_parent(u, t), I)`; on a block `sitevector(s, I)` inside
+  `foreach_block`. Replace `siteview(u, I, t)` with
+  `siteview(tile_parent(u, t), I)`, with `tile_parent(u, t)` taken once
+  outside the loop. On a `ThreadedHaloArray`, `sitevector(u, I)` and an access
+  through `siteview(u, I)` throw an `ArgumentError` as before, whose message
+  now names the two forms to use. The metric helpers keep their tile argument
+  (`cell_volume(g, I, tile)`), and are faster with it on a threaded geometry
+  (34 to 0.5 ns per cell for a volume and a face area in 2-D).
+- **Breaking:** `SiteView` has no dimension and no tile parameter: a site view
+  is always a vector, `SiteView{T,C,I} <: AbstractVector{T}`.
 
 ### Changed
 - Examples are written with block loops: one `foreach_block` /
@@ -64,8 +156,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Internal: unused code is removed and duplicated methods are merged, with no
   change to the exported API. Unexported helpers that are gone:
   `HaloArrays.interior_face_range` (use `interior_faces(FaceRanges(u), dim)`),
-  `HaloArrays.unwrap`, `HaloArrays.active`, `HaloArrays.inactive` (use
-  `parent(m)` and `MaybeHaloArray(a, active)`), `HaloArrays.map_over_field`,
+  `HaloArrays.unwrap`, `HaloArrays.active`, `HaloArrays.inactive`,
+  `HaloArrays.map_over_field`,
   `HaloArrays.face_side`, `HaloArrays.versors(u)` (`versors(Val(N))` stays),
   `halo_width(u, Dim(d))` (use `halo_width(u, d)`) and
   `HaloArrays.inactive_cartesian_topology(n::Int)`.
@@ -84,8 +176,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Benchmarks (`benchmark/`): the MPI timer stops its clock before the trailing
   `MPI.Barrier`, so MPI timings no longer include a barrier and are not
   comparable with earlier ones. The HDF5 cases time an append to an existing
-  file and, separately, the first write; `reduce_save.jl` starts every sample
-  of its three variants from the same file state and removes its files; the
+  file and, separately, the first write; the
   ideal-hydro case times the steps only (`<backend>_steps`). The rank-local
   cases of `reductions.jl` run on rank 0 alone. `run_mpi.jl` launches any
   benchmark script with its options

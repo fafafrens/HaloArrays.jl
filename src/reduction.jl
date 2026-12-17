@@ -85,7 +85,7 @@ end
 # inline tile; threaded = tile_mapreduce over the thread backend). `_global`
 # below wraps these SAME local parts in the cross-rank combine, so each
 # reduction's local math exists in exactly one place.
-# `kws` here is only ever `init` (dims is routed away earlier). For the
+# `kws` here is only ever `init` (`dims` is refused earlier). For the
 # COMMUTATIVE `mapreduce` path the caller passes NO kws and seeds with `init`
 # once via `_apply_init` — forwarding it into every tile counted it per tile.
 # The order-sensitive folds still forward it (it must seed one end of the fold,
@@ -138,25 +138,24 @@ _local_equal(x, y) = _mapreduce_tile(t -> interior_view(x, t) == interior_view(y
 @inline _global(r, op, comm::MPI.Comm; iscommutative::Bool=true) =
     _allreduce(r, _normalize_reduction_op(op), comm; iscommutative)
 
-# Reduce each tile (serially, with the user's kwargs), combine the per-tile
-# results with `op` across tiles, then across ranks. `mapreduce` additionally
-# supports `dims=`, routed to the dims-reduction below (plan-based on MPI).
-# Shared dims= kwarg validation: the canonical dims, or nothing for the scalar path.
-@inline function _dims_kwarg(kws, nargs::Int)
-    dims = get(kws, :dims, Colon())
-    dims === Colon() && return nothing
-    nargs == 1 || throw(ArgumentError(
-        "`dims=` reduction over multiple halo arrays is not supported; map into one array first."))
-    length(kws) == 1 || throw(ArgumentError(
-        "only the `dims` keyword is supported for a halo-array dims-reduction (got $(keys(kws)))"))
-    return dims
-end
+# Reductions along dimensions were removed in 0.19. `sum(u; dims=1)` and its
+# relatives reach the halo `mapreduce`/fold methods through Base's keyword
+# methods, so this one check refuses all of them; without it the keyword was
+# either a MethodError or a Base fallback that scalar-indexes one block.
+# The keyword names are in the type of `kws`, so the check folds away.
+@inline _refuse_dims(kws) = haskey(kws, :dims) ? _throw_dims_removed() : nothing
+@noinline _throw_dims_removed() = throw(ArgumentError(
+    "reductions along dimensions (`dims=`) of a halo array were removed: " *
+    "reduce the gathered array instead (`sum(gather_haloarray(u); dims=1)`, " *
+    "collective on MPI, the array is on the root), or accumulate the profile " *
+    "in a small array per block with `mapreduce_block`."))
 
+# Reduce each tile (serially), combine the per-tile results with `op` across
+# tiles, then across ranks.
 function Base.mapreduce(
         f::F, op::OP, halo::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloArray}; kws...,
     ) where {F, OP}
-    dims = _dims_kwarg(kws, 1 + length(etc))
-    dims === nothing || return _mapreduce_dims(f, op, halo, dims)
+    _refuse_dims(kws)
     r = _global(_local_mapreduce(mapreduce, f, op, (halo, etc...)), op, communicator(halo))
     return _apply_init(op, r, kws)                            # seed once, after the combine
 end
@@ -165,15 +164,7 @@ for func in (:mapfoldl, :mapfoldr)
     @eval function Base.$func(
             f::F, op::OP, halo::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloArray}; kws...,
         ) where {F, OP}
-        # `dims=` is rejected for order-sensitive folds on every halo array: a
-        # per-tile / per-rank reduction reorders the fold (and on a tiled array
-        # would combine same-shaped per-tile results across ALL tiles, mixing
-        # tiles that lie along kept dimensions). Use `mapreduce`/`sum`/… with
-        # `dims=` (commutative ops only). Guard here rather than letting the
-        # call fall through to Base's dims-less `$func`, which errors obscurely.
-        :dims in keys(kws) && throw(ArgumentError(
-            "`$($(string(func)))` with `dims=` is not supported on a halo array; " *
-            "use `mapreduce`/`sum`/… with `dims=` (commutative ops only)."))
+        _refuse_dims(kws)
         # Folds forward `init` into the tile fold (it seeds one end): exact Base
         # on a single tile; on a tiled or distributed array the cross-tile /
         # cross-rank order is unspecified regardless — use `mapreduce` for a
@@ -184,7 +175,7 @@ for func in (:mapfoldl, :mapfoldr)
 end
 
 # `mapreduce(f, op, zip(u, v))` is `mapreduce(f ∘ tuple, op, u, v)`: one method
-# for every kind (single, collection, Maybe), the multi-array methods dispatch.
+# for every kind (single, collection), the multi-array methods dispatch.
 # A mixed pair (a single array with a collection) has no multi-array method
 # and is an error here, like `dot`: without this it reached Base's
 # `mapreduce(f, op, A, B)`, which materializes `map(f, A, B)` — an error on a
@@ -209,7 +200,7 @@ Base.all(f::F, u::AbstractSingleHaloArray) where {F} = _global(_local_all(f, u),
 # version). Base has `any(f::Function, ::AbstractArray; dims)`, so a plain
 # function needs these to resolve the ambiguity; they forward to the untyped
 # methods.
-for T in (:AbstractSingleHaloArray, :MultiHaloArray, :MaybeHaloArray)
+for T in (:AbstractSingleHaloArray, :MultiHaloArray)
     @eval begin
         Base.any(f::Function, u::$T) = invoke(Base.any, Tuple{Any,$T}, f, u)
         Base.all(f::Function, u::$T) = invoke(Base.all, Tuple{Any,$T}, f, u)
@@ -236,18 +227,17 @@ end
 # Single collection (the common case: sum/maximum/minimum/norm/…): fold over
 # the fields directly, with no intermediate results container. The
 # field-combine op is `op` itself; `kws` (e.g. `init`) apply at that combine.
-# `mapreduce` additionally supports `dims=`: each field is reduced along `dims`
-# and the same collection kind is rebuilt around the reduced fields.
 function Base.mapreduce(f::F, op::OP, c::AbstractHaloCollection; kws...) where {F, OP}
-    dims = _dims_kwarg(kws, 1)
-    dims === nothing || return _mapreduce_dims(f, op, c, dims)
+    _refuse_dims(kws)
     r = _static_mapreduce(field -> mapreduce(f, op, field), op, eachfield(c))
-    return haskey(kws, :init) ? op(kws[:init], r) : r
+    return _apply_init(op, r, kws)
 end
 
 for func in (:mapfoldl, :mapfoldr)
-    @eval Base.$func(f::F, op::OP, halo::AbstractHaloCollection; kws...) where {F, OP} =
-        $func(field -> $func(f, op, field), op, eachfield(halo); kws...)
+    @eval function Base.$func(f::F, op::OP, halo::AbstractHaloCollection; kws...) where {F, OP}
+        _refuse_dims(kws)
+        return $func(field -> $func(f, op, field), op, eachfield(halo); kws...)
+    end
 end
 
 for func in (:mapreduce, :mapfoldl, :mapfoldr)
@@ -258,6 +248,7 @@ for func in (:mapreduce, :mapfoldl, :mapfoldr)
     @eval function Base.$func(
             f::F, op::OP, halo::AbstractHaloCollection, etc::Vararg{AbstractHaloCollection}; kws...,
         ) where {F, OP}
+        _refuse_dims(kws)
         per_field_results = map((fields...) -> $func(f, op, fields...),
                                 map(eachfield, (halo, etc...))...)
         return reduce(op, per_field_results; kws...)
@@ -272,26 +263,6 @@ Base.all(f::F, c::MultiHaloArray) where {F} =
 Base.any(f::F, c::MultiHaloArray) where {F} =
     _static_mapreduce(field -> any(f, field), |, _fields(c))
 
-for func in (:mapreduce, :mapfoldl, :mapfoldr)
-    @eval function Base.$func(
-            f::F, op::OP, halo::MaybeHaloArray, etc::Vararg{MaybeHaloArray}; kws...,
-        ) where {F, OP}
-        all(is_active, (halo, etc...)) ||
-            throw(ErrorException("MaybeHaloArray: attempt to reduce inactive value"))
-        return $func(f, op, getdata(halo), getdata.(etc)...; kws...)
-    end
-end
-
-function Base.all(f::F, halo::MaybeHaloArray) where {F}
-    is_active(halo) || throw(ErrorException("MaybeHaloArray: attempt to reduce inactive value"))
-    return all(f, getdata(halo))
-end
-
-function Base.any(f::F, halo::MaybeHaloArray) where {F}
-    is_active(halo) || throw(ErrorException("MaybeHaloArray: attempt to reduce inactive value"))
-    return any(f, getdata(halo))
-end
-
 Base.sum(halo::AbstractHaloArray) = mapreduce(identity, +, halo)
 Base.sum(f::F, halo::AbstractHaloArray) where {F} = mapreduce(f, +, halo)
 Base.maximum(halo::AbstractHaloArray) = mapreduce(identity, max, halo)
@@ -300,400 +271,3 @@ Base.minimum(halo::AbstractHaloArray) = mapreduce(identity, min, halo)
 # Fast `sum` (no-arg): contiguous-aware interior reduction (see `_interior_acc`).
 # `sum(f, ...)` and max/min keep the generic mapreduce path above.
 Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, communicator(u))
-
-# ---- dims= reductions, backend-preserving ---------------------------------
-#
-# Every backend returns its own kind of reduced array with the reduced
-# dimensions DROPPED, carrying the kept dimensions' halo width and boundary
-# conditions: LocalHaloArray → LocalHaloArray, ThreadedHaloArray →
-# ThreadedHaloArray (kept-dims tile layout, same thread backend), HaloArray →
-# MaybeHaloArray (its result lives only on the coordinate-0 slice of the
-# topology — the one backend where "may be absent" is real). Serial results
-# are plain arrays, always active; `is_active`/`interior_view`/`free!` behave
-# uniformly on all of them, so backend-generic code needs no branches. `f`
-# must preserve the element type (the distributed backend requires it; serial
-# backends match). The one-shot forms are a transient DimReductionPlan
-# (`_mapreduce_dims` below); the MPI plan is in mpi_support.jl.
-
-# Geometry of the reduced array: kept dims' sizes and boundary conditions.
-# Const-foldable tuple filter (recursive, no Vector/generator): with a literal
-# `dims` the whole reduction infers a concrete NTuple; a `Tuple(gen if …)` would
-# type as `Tuple{Vararg}` and block that. `pred::P` forces specialization.
-@inline _tfilter(::P, ::Tuple{}) where {P} = ()
-@inline _tfilter(pred::P, t::Tuple) where {P} =
-    pred(first(t)) ? (first(t), _tfilter(pred, Base.tail(t))...) : _tfilter(pred, Base.tail(t))
-
-# Sorted, duplicate-free Int tuple of dims — tuple-based and const-foldable
-# (the Vector `sort!∘unique!∘collect` stays only as the fallback for a tuple
-# that is not already strictly increasing — a rare, non-literal case).
-@inline _canonical_dims(d::Integer) = (Int(d),)
-@inline _canonical_dims(dims::Tuple) =
-    _is_increasing(map(Int, dims)) ? map(Int, dims) : Tuple(sort!(unique!(collect(Int, dims))))
-@inline _canonical_dims(dims) = Tuple(sort!(unique!(collect(Int, dims))))
-@inline _is_increasing(::Tuple{}) = true
-@inline _is_increasing(::Tuple{Any}) = true
-@inline _is_increasing(t::Tuple) = (first(t) < t[2]) && _is_increasing(Base.tail(t))
-
-# The kept dims are exactly `N - K` of them (`K = |dims_n|`, known from the
-# tuple type), so build them with `ntuple` — a type-known length — instead of a
-# value-dependent filter (whose length the compiler can't prove, forcing a
-# `Union` and an `Any` result). `dims_n` is sorted ascending (`_canonical_dims`),
-# so the i-th kept dim is `i` shifted up past each removed dim at or below it.
-# This makes the reduction infer a concrete result even for a runtime `dims::Int`.
-@inline _kept_dims(::Val{N}, dims_n::NTuple{K,Int}) where {N,K} =
-    ntuple(Val(N - K)) do i
-        d = i
-        for r in dims_n
-            d += (r <= d)
-        end
-        d
-    end
-
-# The halo widths of the kept dimensions. They go into the type of the reduced
-# array: equal widths give the same tuple whatever `keep` holds, so the result
-# type is inferred for a runtime `dims`; different widths depend on its value.
-# Generated, so the equal-width tuple is a literal: Julia 1.10 does not fold
-# the comparison of the widths.
-@generated function _kept_widths(::Val{H}, keep::NTuple{M,Int}) where {H,M}
-    allequal(H) && return ntuple(_ -> H[1], M)
-    return Expr(:tuple, (:($H[keep[$i]]) for i in 1:M)...)
-end
-
-"""
-    DimReductionPlan(u, dims) -> plan
-
-Precompute everything a dimensional reduction of `u` along `dims` needs, so
-each subsequent [`reduce!`](@ref) call reuses it — the backend-generic way to
-run the same reduction repeatedly (e.g. saving a profile every few steps).
-Works on every backend; the plan is geometry-only, so `f` and `op` are
-supplied per [`reduce!`](@ref) call and one plan serves `sum`, `maximum`, …
-over any array sharing `u`'s geometry. The plan's output has its build-time
-element type baked in — `eltype(u)` unless overridden with the
-`output_eltype` keyword — so a reduction whose result type differs (e.g. `+`
-on `Bool`) needs the keyword, or the one-shot forms
-(`sum(u; dims=…)`/`mapreduce(f, op, u; dims=…)`), which are transient
-plans built with the promoted element type and so follow Base's promotion.
-
-- `LocalHaloArray` / `ThreadedHaloArray`: holds the preallocated reduced array
-  (for threaded, tiled by the kept-dims layout); [`free!`](@ref) is a no-op.
-- `HaloArray` (MPI): additionally holds the slice sub-communicators (built
-  once via `MPI.Cart_sub`), so each `reduce!` costs a single `MPI.Reduce`.
-  Construction is collective, and [`free!`](@ref) releases the communicators
-  (unreleased ones are reclaimed at `MPI.Finalize`).
-
-# Example
-```julia
-plan = DimReductionPlan(u, 2)          # once, outside the loop — any backend
-for step in 1:nsteps
-    step!(u)
-    profile = reduce!(plan, identity, +, u)   # overwrites the plan's output
-    is_active(profile) && save(profile)
-end
-free!(plan)
-```
-
-`reduce!` also has a function-first form for `do`-block syntax:
-`reduce!(plan, +, u) do x … end`.
-"""
-abstract type DimReductionPlan end
-
-# Serial (Local/Threaded) plan: no communicators — the canonical dims, the
-# source geometry for validation, the preallocated output, and (threaded only)
-# the geometry-derived grouping of source tiles per output tile, computed once
-# here so reduce! does no coordinate arithmetic.
-struct SerialDimReductionPlan{K,G,O,S} <: DimReductionPlan
-    dims_to_remove::NTuple{K,Int}
-    source_geometry::G
-    output::O
-    source_tiles::S     # nothing (Local) or Vector{Vector{Int}} indexed by output tile
-end
-
-function DimReductionPlan(u::LocalHaloArray{T,N,A,Halo}, dims;
-        output_eltype=T) where {T,N,A,Halo}
-    dims_n = _normalize_reduce_dims(Val(N), dims)
-    keep   = _kept_dims(Val(N), dims_n)
-    # `map` over `keep` (an NTuple{N-K}) keeps the length from its type — no
-    # `Val(length(keep))`, which would be a value-level (unstable) construction.
-    # Storage allocated like the source's (`similar` on the parent), so a
-    # GPU-backed array gets a device-resident reduced output.
-    data = fill!(similar(parent(u), output_eltype,
-        map(k -> interior_size(u)[k] + 2Halo[k], keep)), zero(output_eltype))
-    out  = LocalHaloArray(data, _kept_widths(Val(Halo), keep), map(k -> u.boundary_condition[k], keep))
-    SerialDimReductionPlan(dims_n, interior_size(u), out, nothing)
-end
-
-function DimReductionPlan(u::ThreadedHaloArray{T,N,A,Halo}, dims;
-        output_eltype=T) where {T,N,A,Halo}
-    dims_n = _normalize_reduce_dims(Val(N), dims)
-    keep   = _kept_dims(Val(N), dims_n)     # NTuple{N-K}; `map` over it preserves length
-    ts     = tile_size(u)
-    layout = u.topology.dims
-    out = _on_device_of(tile_parent(u, 1),
-        ThreadedHaloArray(output_eltype, map(k -> ts[k], keep), _kept_widths(Val(Halo), keep);
-            dims=map(k -> layout[k], keep),
-            boundary_condition=map(k -> u.boundary_condition[k], keep),
-            thread_backend=thread_backend(u)))
-    # Group the source tiles by kept coordinate = output tile (ascending id, so
-    # the op-combine order is deterministic).
-    out_tiles = LinearIndices(out.topology.dims)
-    source_tiles = [Int[] for _ in 1:tile_count(out)]
-    for t in 1:tile_count(u)
-        c = tile_coordinates(u, t)
-        push!(source_tiles[out_tiles[map(k -> c[k], keep)...]], t)
-    end
-    SerialDimReductionPlan(dims_n, (ts, layout), out, source_tiles)
-end
-
-# A plan's output element type is fixed at build time (before f/op are known),
-# so a promoting reduction (e.g. + on Bool, where Bool+Bool::Int) cannot land
-# in it — fail with the story instead of an InexactError/MPI type mismatch.
-@inline function _check_plan_eltype(reduced_eltype::Type, out_eltype::Type)
-    reduced_eltype === out_eltype || throw(ArgumentError(
-        "this reduction promotes $out_eltype to $reduced_eltype, but a " *
-        "DimReductionPlan's output is typed at construction; use the one-shot " *
-        "form (`sum(u; dims=…)`/`mapreduce(f, op, u; dims=…)`), which promotes " *
-        "like Base, or convert the array first."))
-    return nothing
-end
-
-function reduce!(plan::SerialDimReductionPlan, f::F, op::OP, u::LocalHaloArray) where {F,OP}
-    interior_size(u) == plan.source_geometry ||
-        throw(DimensionMismatch("array geometry $(interior_size(u)) does not match the plan's $(plan.source_geometry)"))
-    red = mapreduce(f, _normalize_reduction_op(op), interior_view(u); dims=plan.dims_to_remove)
-    _check_plan_eltype(eltype(red), eltype(plan.output))
-    # Broadcast assignment (GPU-safe; only singleton dims differ).
-    iv = interior_view(plan.output)
-    iv .= reshape(red, size(iv))
-    return plan.output
-end
-
-function reduce!(plan::SerialDimReductionPlan, f::F, op::OP, u::ThreadedHaloArray) where {F,OP}
-    (tile_size(u), u.topology.dims) == plan.source_geometry ||
-        throw(DimensionMismatch("array tiling $((tile_size(u), u.topology.dims)) does not match the plan's $(plan.source_geometry)"))
-    _assemble_reduced_tiles!(plan.output, f, _normalize_reduction_op(op), u,
-        plan.dims_to_remove, plan.source_tiles)
-    return plan.output
-end
-
-# `do`-block form: do-syntax passes the closure as the first argument (cf.
-# tile_foreach). Covers every plan flavour (Serial/MPI/Collection) at once.
-@inline reduce!(f::Function, plan::DimReductionPlan, op, u) = reduce!(plan, f, op, u)
-
-# The eltype a reduction produces, predicted from types alone (what Base's
-# broadcast/reduction machinery uses): Bool sums count in Int, an Int field
-# divided by a scalar sums in Float64, … Falls back to T when inference can't
-# give a concrete answer — then reduce!'s runtime guard still has the last word.
-function _reduced_eltype(f::F, op::OP, ::Type{T}) where {F,OP,T}
-    S = Base.promote_op(f, T)
-    R = Base.promote_op(op, S, S)
-    return isconcretetype(R) ? R : T
-end
-
-#     _mapreduce_dims(f, op, u, dims)
-#
-# Map `f` over the interior cells of `u` and reduce with `op` along the spatial
-# dimensions in `dims`, returning a reduced array of the **same backend** with
-# those dimensions **dropped** (kept dimensions retain their halo width and
-# boundary conditions). Works on every backend and on field collections —
-# equivalent to the `dims=` keyword forms (`sum(u; dims=…)`,
-# `maximum(u; dims=…)`, …):
-#
-# - `LocalHaloArray` → a reduced `LocalHaloArray`.
-# - `ThreadedHaloArray` → a reduced `ThreadedHaloArray` whose tile layout is the
-#   original layout with the reduced dimensions dropped, on the same thread
-#   backend — ready for further threaded work.
-# - `HaloArray` (MPI) → a `MaybeHaloArray`: collective across the topology; the
-#   result lives on the coordinate-0 slice of the reduced dimensions (inactive
-#   elsewhere) and **owns the sub-communicator** its topology lives on —
-#   [`free!`](@ref) it when done to keep communicator use bounded when reducing
-#   in a loop (otherwise it is reclaimed at `MPI.Finalize`).
-# - `MultiHaloArray` → `dims` is in **collection**
-#   coordinates: field axes come first (`1:F`), then the shared spatial axes
-#   (`F+1:D`). The field axis reduces **locally** (an elementwise fold across fields —
-#   no communication, always a bare result), collapsing the fields into one
-#   `HaloArray` (the field names are dropped). Spatial axes reduce per field as above. The result is
-#   `MaybeHaloArray`-wrapped (outermost) only when a spatial axis was reduced on
-#   MPI; a pure field reduction is never wrapped.
-#
-# Implemented as a transient [`DimReductionPlan`](@ref) — built with the
-# promoted output element type (so `Bool` sums count in `Int`, like Base), used
-# for one [`reduce!`](@ref), and released. For a reduction that runs repeatedly
-# over the same array shape, build the plan once instead. `is_active`,
-# `interior_view`, and [`free!`](@ref) behave uniformly on every return kind
-# (serial results are always active; `free!` is a no-op on them), so
-# backend-generic code needs no branches.
-function _mapreduce_dims(f::F, op::OP, u::HaloArrayField, dims) where {F,OP}
-    op_n = _normalize_reduction_op(op)
-    plan = DimReductionPlan(u, dims; output_eltype=_reduced_eltype(f, op_n, eltype(u)))
-    out  = reduce!(plan, f, op_n, u)
-    _release_transient!(plan)
-    return out
-end
-
-_release_transient!(::SerialDimReductionPlan) = nothing
-
-# Rebuild `x`'s storage on the device `proto` lives on (no-op for host arrays):
-# a reduced output must live where its source lives. The typename-wrapper is
-# the base array constructor Adapt targets (JLArray{Float64,2} → JLArray).
-_on_device_of(::Array, x) = x
-_on_device_of(proto::AbstractArray, x) = Adapt.adapt(Base.typename(typeof(proto)).wrapper, x)
-
-# Shared threaded assembly: each OUTPUT tile is the `op`-combination of its
-# precomputed source tiles (grouped by kept coordinate at plan construction),
-# reduced along `dims_n`. (Combining every tile with `op`, as the generic tile
-# driver would, silently mixes tiles that lie along kept dimensions.) Runs
-# through `out`'s tile driver — parallel on the array's thread backend, and
-# race-free since each task writes only its own output tile.
-function _assemble_reduced_tiles!(out::ThreadedHaloArray, f::F, op::OP,
-        u::ThreadedHaloArray, dims_n, source_tiles::Vector{Vector{Int}}) where {F,OP}
-    _foreach_tile(out) do ot
-        slab(t) = dropdims(mapreduce(f, op, interior_view(u, t); dims=dims_n); dims=dims_n)
-        tiles = source_tiles[ot]
-        dest  = interior_view(out, ot)
-        first = slab(tiles[1])
-        _check_plan_eltype(eltype(first), eltype(out))
-        # The first slab ASSIGNS (a generic op has no known neutral element to
-        # pre-fill with — combining into the zeroed tile would be wrong for
-        # *, max, …); the rest combine. Broadcasts throughout: GPU-safe.
-        dest .= first
-        for t in Iterators.drop(tiles, 1)
-            dest .= op.(dest, slab(t))
-        end
-    end
-    return out
-end
-
-# free! on a serial plan: nothing to release (no communicators); the plan
-# stays usable — releasing is meaningful only on the MPI backend.
-free!(plan::SerialDimReductionPlan) = plan
-
-# ---- collection dims reductions: classify field vs spatial axes ----------
-#
-# A collection's axes are (field axes 1..F, then spatial axes F+1..D). `dims`
-# is given in these collection coordinates. The two axis kinds reduce with
-# different machinery:
-#   • FIELD axes reduce LOCALLY — every rank holds all its fields (they share a
-#     topology), so it is an elementwise fold across fields: no communication,
-#     no plan, and the result is a bare array/collection (never MaybeHaloArray).
-#     It collapses the field axis into one HaloArray (the field names are
-#     dropped).
-#   • SPATIAL axes reduce through the per-field array machinery (a transient
-#     DimReductionPlan each), MaybeHaloArray-wrapped on MPI.
-# A mixed reduction folds fields first, then spatial-reduces the result; the
-# MaybeHaloArray, when present, is always outermost (a collection cannot hold
-# Maybe fields). `op` must be commutative — the field and spatial passes reduce
-# in separate phases — which the `dims=` reductions already require.
-
-function _classify_collection_dims(c::AbstractHaloCollection, dims)
-    D = ndims(c); S = _spatial_ndims(c); Fax = D - S
-    dn = _canonical_dims(dims)
-    all(d -> 1 <= d <= D, dn) ||
-        throw(ArgumentError("dims $dims out of range for a $D-dimensional collection"))
-    isempty(dn) && throw(ArgumentError("dims must select at least one dimension"))
-    fdims = _tfilter(d -> d <= Fax, dn)
-    sdims = map(d -> d - Fax, _tfilter(d -> d > Fax, dn))   # shifted to field-local coords
-    (!isempty(fdims) && Fax > 1) && throw(ArgumentError(
-        "reducing over a field axis of a nested collection is not supported; reduce the inner collections"))
-    (length(fdims) == Fax && length(sdims) == S) && throw(ArgumentError(
-        "Reducing every axis of a collection to a scalar is not supported; use `sum(c)` etc."))
-    return fdims, sdims
-end
-
-# Trait-dispatched wrap: only the distributed backend's results may be absent
-# on a rank, so only it wraps in MaybeHaloArray.
-_wrap_reduced(::MPIHaloBackend, reduced)      = MaybeHaloArray(reduced)
-_wrap_reduced(::AbstractHaloBackend, reduced) = reduced
-
-# ---- CollectionDimReductionPlan ------------------------------------------
-# Classifies `dims` into field/spatial axes once, and — for the spatial axes —
-# holds one reused per-field array DimReductionPlan (which owns the expensive
-# MPI sub-communicators). `reduce!` folds the field axes locally each call and
-# drives the reused plans for the spatial axes, so a hoisted collection plan
-# rebuilds no communicators. The field fold and the small result wrapper are
-# rebuilt per call (both cheap and local); the communicator reuse is the win.
-struct CollectionDimReductionPlan{FD,SD,SP} <: DimReductionPlan
-    fdims::FD          # field axes (collection coords), may be ()
-    sdims::SD          # spatial axes (field-local coords), may be ()
-    spatial_plans::SP  # () for a pure-field reduction; else one array plan per (intermediate) field
-end
-
-@inline _source_fields(x::AbstractSingleHaloArray) = (x,)
-@inline _source_fields(c::AbstractHaloCollection)  = Tuple(_fields(c))
-
-function DimReductionPlan(c::AbstractHaloCollection, dims; output_eltype=nothing)
-    fdims, sdims = _classify_collection_dims(c, dims)
-    isempty(sdims) && return CollectionDimReductionPlan(fdims, sdims, ())  # pure field: no plans
-    # The fields the spatial plans reduce: the source fields (pure spatial) or a
-    # geometry template of the field-folded intermediate (values irrelevant — a
-    # fresh fold at each reduce! shares the same topology, `similar` reusing it).
-    fields = isempty(fdims) ? _source_fields(c) :
-             _source_fields(_reduce_field_axes(identity, +, c, fdims))
-    # `sdims` are spatial (field-local) axes; a nested field counts its own
-    # field axes first, so shift into its coordinates.
-    splans = map(fields) do fld
-        DimReductionPlan(fld, map(d -> d + ndims(fld) - _spatial_ndims(fld), sdims);
-            output_eltype = output_eltype === nothing ? eltype(fld) : output_eltype)
-    end
-    return CollectionDimReductionPlan(fdims, sdims, splans)
-end
-
-"""
-    reduce!(plan::CollectionDimReductionPlan, f, op, c) -> reduced array/collection
-
-Reduce collection `c` along the plan's dimensions. Field axes fold locally each
-call; spatial axes reuse the plan's per-field [`DimReductionPlan`](@ref)s (no
-communicator rebuild). Returns a bare array/collection, or a `MaybeHaloArray`
-around one when spatial axes were reduced on MPI — the same shape the one-shot
-`mapreduce(f, op, u; dims=…)` produces. `op` must be commutative.
-"""
-function reduce!(plan::CollectionDimReductionPlan, f::F, op::OP, c::AbstractHaloCollection) where {F,OP}
-    op_n = _normalize_reduction_op(op)
-    isempty(plan.spatial_plans) && return _reduce_field_axes(f, op_n, c, plan.fdims)  # pure field (bare)
-    fs, src = isempty(plan.fdims) ? (f, c) : (identity, _reduce_field_axes(f, op_n, c, plan.fdims))
-    srcfields = _source_fields(src)
-    length(srcfields) == length(plan.spatial_plans) ||
-        throw(DimensionMismatch("collection field layout does not match the plan"))
-    reduced = map((sp, fld) -> getdata(reduce!(sp, fs, op_n, fld)), plan.spatial_plans, srcfields)
-    return _rewrap_reduced(src, reduced)
-end
-
-# Single folded field spatially reduced → wrap that one field; a collection →
-# rebuild it, under the same names, around the reduced fields. Maybe outermost.
-_rewrap_reduced(::AbstractSingleHaloArray, reduced) =
-    _wrap_reduced(halo_backend(reduced[1]), reduced[1])
-_rewrap_reduced(src::AbstractHaloCollection, reduced) =
-    _wrap_reduced(halo_backend(src), _rebuild_like(src, reduced))
-
-_rebuild_like(c::MultiHaloArray, fields) =
-    MultiHaloArray(NamedTuple{keys(getfield(c, :arrays))}(Tuple(fields)))
-
-free!(plan::CollectionDimReductionPlan) = (foreach(free!, plan.spatial_plans); plan)
-_release_transient!(plan::CollectionDimReductionPlan) =
-    (foreach(_release_transient!, plan.spatial_plans); nothing)
-
-# ---- local field-axis fold ------------------------------------------------
-# Fold an ordered set of same-geometry fields into one fresh field, elementwise:
-# `result[cell] = mapreduce(f, op, (field₁[cell], …, fieldₖ[cell]))`. One
-# `map!` per tile over the interior views (backend-uniform — `interior_view(x, t)`
-# ignores the tile id on single-block backends, selects the tile on a
-# ThreadedHaloArray — and GPU-safe, `mapreduce` folding the per-cell tuple).
-function _fold_fields(f::F, op::OP, S_elt::Type, fields) where {F,OP}
-    fs  = Tuple(fields)                       # ≥ 1 field
-    acc = similar(first(fs), S_elt)
-    combine(xs::Vararg) = mapreduce(f, op, xs)
-    # Per-tile and independent (each tile writes only its own cells), so it runs
-    # through the same tile driver as the rest of the reductions — parallel on a
-    # ThreadedHaloArray's thread backend, inline on single-block backends.
-    _foreach_tile(acc) do t
-        map!(combine, interior_view(acc, t), map(fld -> interior_view(fld, t), fs)...)
-    end
-    return acc
-end
-
-# A collection has one field axis of its own, so a field reduction always
-# collapses every named field into a single (name-free) HaloArray.
-_reduce_field_axes(f::F, op::OP, c::MultiHaloArray, ::Any) where {F,OP} =
-    _fold_fields(f, op, _reduced_eltype(f, op, eltype(c)), _fold_sources(c))
-_fold_sources(c::AbstractHaloCollection) = eachfield(c)
-_fold_sources(c::MultiHaloArray{T,D,S,C,LeafAxis}) where {T,D,S,C} =
-    Tuple(_leaf_field(c, k) for k in 1:n_field(c))

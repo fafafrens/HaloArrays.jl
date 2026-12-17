@@ -6,20 +6,18 @@ step, or a `LinearProblem` — without ever marshalling its interior to a flat
 `dot`/`norm`, which HaloArrays defines as **global reductions** — so the same
 solve is automatically correct across MPI ranks and threaded tiles.
 
-These solvers live in package **extensions**: the coordinate-free
-[`HaloCG`](@ref)/[`HaloMINRES`](@ref)/[`HaloBiCGStab`](@ref)/[`HaloGMRES`](@ref)
-activate when `LinearSolve` is loaded, and [`HaloKrylovKit`](@ref) when
-`LinearSolve` and `KrylovKit` are:
+These solvers live in a package **extension**: the coordinate-free
+[`HaloCG`](@ref)/[`HaloMINRES`](@ref)/[`HaloBiCGStab`](@ref)/[`HaloGMRES`](@ref)/[`HaloFGMRES`](@ref)
+activate when `LinearSolve` is loaded:
 
 ```julia
-using HaloArrays, LinearSolve            # HaloCG, HaloMINRES, HaloBiCGStab, HaloGMRES
-using KrylovKit                          # + HaloKrylovKit(:gmres | :cg | :bicgstab)
+using HaloArrays, LinearSolve            # HaloCG, HaloMINRES, HaloBiCGStab, HaloGMRES, HaloFGMRES
 ```
 
 ## Which solver to use
 
-Both families take a halo array of **any dimensionality**, or a field
-collection, as the unknown; both are matrix-free and MPI-collective.
+All of them take a halo array of **any dimensionality**, or a field
+collection, as the unknown; all are matrix-free and MPI-collective.
 
 | solver | for | notes |
 |---|---|---|
@@ -28,7 +26,6 @@ collection, as the unknown; both are matrix-free and MPI-collective.
 | [`HaloBiCGStab`](@ref) | general `A` | fixed memory, two products per iteration; `Pl` and `Pr` |
 | [`HaloGMRES`](@ref)`(; restart)` | general `A` | most robust; memory grows with `restart`; `Pl` and `Pr` |
 | [`HaloFGMRES`](@ref)`(; restart)` | general `A`, variable preconditioner | flexible GMRES: `Pr` may be a nested iterative solve, `Pl` fixed; twice the memory |
-| [`HaloKrylovKit`](@ref)`(:gmres | :cg | :bicgstab)` | same | KrylovKit.jl's implementations; no preconditioning, basis allocated per solve |
 
 LinearSolve's stock `KrylovJL_*` (Krylov.jl) and `SimpleGMRES` are **not**
 supported: they model the unknown as a flat `AbstractVector`, which a
@@ -41,8 +38,7 @@ To integrate a stiff problem with the halo array as the SciML state, pass an
 
 ```julia
 using OrdinaryDiffEq
-solve(prob, FBDF(linsolve = HaloGMRES(),             concrete_jac = false))
-solve(prob, FBDF(linsolve = HaloKrylovKit(:gmres),   concrete_jac = false))   # needs KrylovKit
+solve(prob, FBDF(linsolve = HaloGMRES(), concrete_jac = false))
 ```
 
 An N-D or multi-field state passes through untouched: `vec` is the identity on
@@ -103,6 +99,24 @@ hand-written coordinate-free Krylov solvers across MPI ranks. For repeated
 `LinearProblem` solves, `examples/schrodinger/crank_nicolson_2d.jl` reuses one
 `LinearSolve` cache and one `HaloGMRES` workspace across every Crank–Nicolson
 time step.
+
+## KrylovKit directly
+
+A halo array or a field collection is also a
+[KrylovKit.jl](https://github.com/Jutho/KrylovKit.jl) vector as it is: with
+`KrylovKit` loaded, an extension routes KrylovKit's vector operations to the
+interior broadcasts and the global `dot`/`norm`, so its solvers run on every
+backend, tiled and distributed states included:
+
+```julia
+using HaloArrays, KrylovKit
+x, info    = linsolve(A, b, zero(b), GMRES(; tol = 1e-10))     # A(x) returns a new halo array
+vals, vecs = eigsolve(A, b, 3, :SR; ishermitian = true)        # eigenvectors are halo arrays
+y, info    = exponentiate(A, -dt, u; ishermitian = true)       # exp(-dt A) u
+```
+
+KrylovKit is not a LinearSolve algorithm here: as the `linsolve` of an implicit
+integrator use [`HaloGMRES`](@ref) and its siblings above.
 
 ## Without LinearSolve: `HaloArrays.Krylov`
 

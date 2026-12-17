@@ -151,35 +151,6 @@ all/any ~30–35 µs. The 2-field `multi` variants are ~1.3× on the serial
 backends (≈39–48 µs) and ~1.6× on MPI (≈75–84 µs). When these were taken the
 `local` and `threaded` cases also ran on every rank through the MPI timer.
 
-## Reduction Plan
-
-`reduction_plan.jl` compares the two ways of reducing along a dimension of an
-MPI `HaloArray`: `mapreduce(f, op, u; dims)` for each call, which builds a
-transient `DimReductionPlan` (and its sub-communicators) every time, and a
-`DimReductionPlan` built once followed by `reduce!` into a preallocated
-output. It reports, per dimension, the one-time cost of building the plan, the
-two per-call times and their ratio.
-
-```sh
-julia --project=benchmark benchmark/run_mpi.jl 4 reduction_plan.jl --owned-size=256,256
-```
-
-## Reduce And Save
-
-`reduce_save.jl` times saving a profile (the sum of an MPI `HaloArray` along
-`--dim`) end to end, three ways: `gather_reduce_save` gathers the whole array
-to the root, reduces and writes there; `reduce_gather_save` reduces across the
-ranks, gathers the small result and writes on the root; `reduce_save` reduces
-across the ranks and writes the distributed result collectively with
-`append_haloarray!`, without a gather. Every sample of every variant starts
-without its output file, so all three time the reduction plus the creation of
-a file with one profile in it. The files are in `tempdir()` and are removed at
-the end.
-
-```sh
-julia --project=benchmark benchmark/run_mpi.jl 4 reduce_save.jl --owned-size=256,256 --dim=2
-```
-
 ## Ideal Hydro
 
 Benchmarks the 2D ideal-hydrodynamics example with a `MultiHaloArray` of
@@ -270,7 +241,7 @@ julia --project=benchmark -e 'using HDF5; HDF5.API.set_libraries!("/opt/homebrew
 ## Thread Backends
 
 Compares the `ThreadBackend` implementations — `ThreadsBackend` (default),
-`OhMyThreadsBackend`, `SerialBackend`, and `PolyesterBackend` — on the operations that dispatch through
+`SerialBackend` and `PolyesterBackend` — on the operations that dispatch through
 the trait (`tile_foreach` / `tile_mapreduce`): `synchronize_halo!(u; threads=true)`,
 `boundary_condition!(u; threads=true)`, `fill!`, `mapreduce`, and broadcast. Each case
 reports timing and per-call allocations. **Start Julia with `-t N`** or the
@@ -282,7 +253,7 @@ julia --project=benchmark -t 4 benchmark/thread_backends.jl --owned-size=256,256
 
 Useful options:
 
-- `--backends=threads,ohmythreads,serial,polyester` (subset/order to run)
+- `--backends=threads,serial,polyester` (subset/order to run)
 - `--tile-dims=4,1` (set `prod(tile_dims)` to the thread count for best parallelism)
 - `--owned-size=256,256`, `--samples=30`, `--warmups=5`
 - `--csv=/tmp/thread_backends.csv`
@@ -290,17 +261,17 @@ Useful options:
 Reference (M4 Max, v0.16.1, 4 threads, 256×256, `tile-dims=4,1`; median µs,
 allocation per call):
 
-| operation | `threads` | `ohmythreads` | `serial` | `polyester` |
-|---|---|---|---|---|
-| synchronize | 13.4 (1.3 KB) | 14.5 (2.4 KB) | 1.6 (0 B) | 1.8 (80 B) |
-| boundary | 13.3 (1.3 KB) | 14.7 (2.4 KB) | 0.29 (0 B) | 0.25 (80 B) |
-| fill | 15.4 (1.3 KB) | 14.0 (2.5 KB) | 5.9 (0 B) | 2.4 (96 B) |
-| mapreduce | 24.0 (1.4 KB) | 14.6 (2.4 KB) | 39.1 (0 B) | 11.4 (80 B) |
-| broadcast | 15.5 (1.5 KB) | 14.6 (2.8 KB) | 8.7 (0 B) | 2.6 (160 B) |
+| operation | `threads` | `serial` | `polyester` |
+|---|---|---|---|
+| synchronize | 13.4 (1.3 KB) | 1.6 (0 B) | 1.8 (80 B) |
+| boundary | 13.3 (1.3 KB) | 0.29 (0 B) | 0.25 (80 B) |
+| fill | 15.4 (1.3 KB) | 5.9 (0 B) | 2.4 (96 B) |
+| mapreduce | 24.0 (1.4 KB) | 39.1 (0 B) | 11.4 (80 B) |
+| broadcast | 15.5 (1.5 KB) | 8.7 (0 B) | 2.6 (160 B) |
 
 `PolyesterBackend` has the lowest overhead and near-zero allocation on the small
-per-tile kernels, while the task-based `ThreadsBackend` and `OhMyThreadsBackend`
-pay a fixed ~13–15 µs spawn and 1–3 KB per call, more than the serial loop
+per-tile kernels, while the task-based `ThreadsBackend`
+pays a fixed ~13–15 µs spawn and about 1.3 KB per call, more than the serial loop
 costs on everything here except `mapreduce`. On `mapreduce` every parallel
 backend beats `SerialBackend`, which cannot parallelize the reduction. Choose
 the backend per workload via the `thread_backend=` keyword on

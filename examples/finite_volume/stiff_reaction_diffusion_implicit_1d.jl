@@ -8,11 +8,10 @@
 #   • The HaloArray is the SciML state directly (no marshalling to a Vector).
 #   • Implicit FBDF + `concrete_jac = false` ⇒ no dense Jacobian; the Newton/W
 #     system is solved by GMRES using only matrix-vector products.
-#   • The linear solver is `HaloKrylovKit(:gmres)` from HaloArrays' LinearSolve/
-#     KrylovKit extension: KrylovKit is VectorInterface-generic, so the HaloArray
-#     is its solver vector as-is (any dimensionality). The package's own
-#     coordinate-free `HaloCG`/`HaloGMRES`/`HaloBiCGStab` work the same way and
-#     add left preconditioning and workspace caching.
+#   • The linear solver is `HaloGMRES()` from HaloArrays' LinearSolve
+#     extension: it is coordinate-free, so the HaloArray is its solver vector
+#     as-is (any dimensionality), with a cached workspace and optional
+#     preconditioning. `HaloCG`/`HaloBiCGStab`/`HaloMINRES` work the same way.
 #
 # Only the state *constructor* changes between backends — the RHS is written
 # for one block and runs on every block (one for Local/MPI, one per tile, in
@@ -23,7 +22,6 @@
 using HaloArrays
 using OrdinaryDiffEq
 using LinearSolve
-using KrylovKit
 using Printf
 
 const D = 1.0
@@ -53,10 +51,10 @@ end
 # interior-only and works on any halo-array backend.
 function solve_stiff(u0, f!; nx, tend = 0.3, label)
     prob = ODEProblem(f!, u0, (0.0, tend), inv((1.0 / nx)^2))
-    # `HaloKrylovKit(:gmres)` (the LinearSolve/KrylovKit extension) runs GMRES with
+    # `HaloGMRES()` (the LinearSolve extension) runs GMRES with
     # the HaloArray itself as the solver vector — matrix-free. `concrete_jac =
     # false` keeps the Newton/W system matrix-free (Jacobian-vector products).
-    alg = FBDF(linsolve = HaloKrylovKit(:gmres), concrete_jac = false)
+    alg = FBDF(linsolve = HaloGMRES(), concrete_jac = false)
     sol = solve(prob, alg; reltol = 1e-7, abstol = 1e-7, save_everystep = false)
     ref = solve(prob, Tsit5(); reltol = 1e-10, abstol = 1e-10, save_everystep = false)
     err = maximum(abs, sol.u[end] - ref.u[end])
