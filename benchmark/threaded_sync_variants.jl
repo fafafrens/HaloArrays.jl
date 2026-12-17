@@ -3,6 +3,15 @@ include("common.jl")
 using Base.Threads: nthreads
 using OhMyThreads: @tasks
 
+# Three ways to refresh the ghosts of a ThreadedHaloArray:
+#   serial   synchronize_halo!(u; threads=false): the default serial tile loop
+#   threads  synchronize_halo!(u; threads=true): the array's thread backend
+#            (ThreadsBackend by default, i.e. Threads.@spawn per chunk of tiles)
+#   tasks    a benchmark-only OhMyThreads.@tasks loop over the tiles
+#
+#   julia --project=benchmark -t 4 benchmark/threaded_sync_variants.jl \
+#       --owned-size=2048,2048 --tile-dims=4,1 --halo=8
+
 function sync_variant_names(options)
     raw = option_string(options, "variants", "serial,tasks,threads")
     names = Symbol.(strip.(split(raw, ",")))
@@ -14,7 +23,7 @@ end
 
 function sync_variant_functions()
     return Dict{Symbol,Function}(
-        :serial => threaded_synchronize_halo_serial!,
+        :serial => (u -> synchronize_halo!(u; threads=false)),
         :tasks => threaded_synchronize_halo_tasks!,
         :threads => (u -> synchronize_halo!(u; threads=true)),
     )
@@ -27,13 +36,8 @@ function make_threaded_sync_halo(::Val{N}, interior_size, halo_width, tile_dims,
     return halo
 end
 
-function threaded_synchronize_halo_serial!(halo::ThreadedHaloArray)
-    @inbounds for tile_id in eachindex(parent(halo))
-        HaloArrays._threaded_synchronize_tile!(halo, tile_id)
-    end
-    return halo
-end
-
+# There is no public per-tile synchronisation, so this variant has to call the
+# internal `HaloArrays._threaded_synchronize_tile!`.
 function threaded_synchronize_halo_tasks!(halo::ThreadedHaloArray)
     @tasks for tile_id in eachindex(parent(halo))
         HaloArrays._threaded_synchronize_tile!(halo, tile_id)
@@ -47,7 +51,7 @@ end
 
 function check_variants(::Val{N}, interior_size, halo_width, tile_dims, boundary_condition, variants, functions) where {N}
     reference = make_threaded_sync_halo(Val(N), interior_size, halo_width, tile_dims, boundary_condition)
-    threaded_synchronize_halo_serial!(reference)
+    synchronize_halo!(reference; threads=false)
 
     for variant in variants
         halo = make_threaded_sync_halo(Val(N), interior_size, halo_width, tile_dims, boundary_condition)

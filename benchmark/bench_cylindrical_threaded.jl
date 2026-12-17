@@ -1,7 +1,7 @@
 # ============================================================
 # Benchmark: serial vs threaded cylindrical relativistic hydro RHS+step
 #
-#   for t in 1 2 4 8; do julia -t $t --project benchmark/bench_cylindrical_threaded.jl; done
+#   for t in 1 2 4 8; do julia -t $t --project=benchmark benchmark/bench_cylindrical_threaded.jl; done
 #
 # Times the SSP-RK2 step (synchronize + geometric source + Rusanov flux) of the
 # (N,M,E) ultrarelativistic cylindrical blast, for a serial LocalHaloArray state
@@ -115,9 +115,10 @@ function time_steps(rhs!, u, u1, du, eos, r_min, dr, dt, nsteps; reps=4)
 end
 
 function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, nsteps=30)
-    eos = UltraRelGas(A); dr = (r_max - r_min) / nx; dt = cfl * dr
-    nt  = max(1, Threads.nthreads())
-    nx % nt == 0 || (nx -= nx % nt)        # make divisible by tile count
+    eos = UltraRelGas(A)
+    nt  = Threads.nthreads()
+    nx -= nx % nt                          # make divisible by tile count
+    dr  = (r_max - r_min) / nx; dt = cfl * dr
 
     prim(r) = r < r_mid ? (1.0, 1.0) : (0.125, 0.1)
     ic(gi)  = (r = r_min + (gi - 0.5) * dr; (n, p) = prim(r); T = p / n;

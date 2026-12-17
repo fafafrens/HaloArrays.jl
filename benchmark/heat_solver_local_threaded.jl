@@ -3,16 +3,7 @@ include("heat_solver_common.jl")
 
 using Base.Threads: nthreads
 
-function option_problem_size(options, ndims, default)
-    if haskey(options, "size")
-        return option_tuple(options, "size", ndims, default)
-    elseif haskey(options, "owned-size")
-        @warn "--owned-size is accepted for compatibility; use --size for local/threaded heat solver benchmarks" maxlog=1
-        return option_tuple(options, "owned-size", ndims, default)
-    else
-        return _default_tuple(default, ndims)
-    end
-end
+option_problem_size(options, ndims, default) = option_tuple(options, "size", ndims, default)
 
 function compare_backends!(local_u, local_tmp, threaded_u, threaded_tmp, problem_size;
         steps, alpha, dt, dx)

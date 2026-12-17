@@ -4,6 +4,14 @@ include(joinpath(@__DIR__, "..", "examples", "hydro", "common.jl"))
 using Printf
 using Test
 
+# 2-D ideal hydro on a MultiHaloArray, local / threaded / MPI. The case
+# `<backend>_steps` times `--steps` fixed Tsit5 steps and nothing else: the
+# state, the ODE problem and the integrator are built once, and before every
+# sample the integrator is reset to the same initial state outside the clock.
+#
+#   julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,threaded --nx=128 --ny=128 --tile-dims=2,2
+#   julia --project=examples benchmark/run_mpi.jl 4 ideal_hydro.jl --cases=mpi --nx=128 --ny=128
+
 function _option_cases(options)
     raw = lowercase(option_string(options, "cases", "local,threaded,mpi"))
     return Set(Symbol.(split(raw, ",")))
@@ -37,17 +45,21 @@ function _ideal_hydro_mpi_state(nx, ny, halo, boundary_condition)
         boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
 end
 
-function _run_ideal_hydro_sample!(make_state; steps, cfl, gamma)
-    u = make_state()
-    _, _, initial, final = run_ideal_hydro_2d!(
-        u; gamma, cfl, steps, adaptive=false, reltol=1e-5, abstol=1e-7)
+function _ideal_hydro_integrator(u; steps, cfl, gamma)
+    nx, ny = size(u[:rho])
+    p = (; gamma, dx=1 / nx, dy=1 / ny)
+    dt = cfl * min(p.dx, p.dy) / max_signal_speed(u, gamma)
+    problem = ODEProblem{true}(ideal_hydro_rhs!, u, (0.0, steps * dt), p)
+    return init(problem, Tsit5(); dt, dtmax=dt, adaptive=false, save_everystep=false)
+end
 
+function _check_ideal_hydro(initial, final)
     @assert final.min_rho > 0
     @assert final.min_pressure > 0
     @assert isfinite(final.max_speed)
     @assert isapprox(final.mass, initial.mass; rtol=1e-10, atol=1e-10)
     @assert isapprox(final.energy, initial.energy; rtol=1e-10, atol=1e-10)
-    return final
+    return nothing
 end
 
 function _inference_ok(f)
@@ -95,13 +107,24 @@ function _benchmark_ideal_hydro_case!(rows, name, make_state, metadata, options;
     cfl = parse(Float64, option_string(options, "cfl", "0.25"))
     gamma = parse(Float64, option_string(options, "gamma", "1.4"))
 
-    sample!() = _run_ideal_hydro_sample!(make_state; steps, cfl, gamma)
-    times = benchmark_times!(sample!, samples, warmups; comm)
-    alloc = allocation_bytes!(sample!, warmups; comm)
+    u = make_state()
+    nx, ny = size(u[:rho])
+    fill_pressure_bump!(u; gamma)
+    u0 = copy(u)
+    initial = hydro_diagnostics(u; gamma, dx=1 / nx, dy=1 / ny)
+    integrator = _ideal_hydro_integrator(u; steps, cfl, gamma)
+
+    reset!() = reinit!(integrator, u0)                   # outside the clock
+    steps!() = solve!(integrator)
+    case = name * "_steps"
+    times = benchmark_times!(steps!, samples, warmups; comm, setup=reset!)
+    reset!()
+    alloc = allocation_bytes!(steps!, 0; comm)
+    _check_ideal_hydro(initial, hydro_diagnostics(integrator.u; gamma, dx=1 / nx, dy=1 / ny))
 
     if rank == 0
-        print_summary(name, times; allocations=alloc)
-        push!(rows, benchmark_record("ideal_hydro", name, times;
+        print_summary(case, times; allocations=alloc)
+        push!(rows, benchmark_record("ideal_hydro", case, times;
             metadata=copy(metadata), allocations=alloc))
     end
 

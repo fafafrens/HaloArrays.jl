@@ -49,7 +49,10 @@ end
 function run_threaded(n)
     nt   = Threads.nthreads()
     dims = (1, nt)   # split along the last dim: keeps dim 1 contiguous (see docs tip)
-    all(n .% dims .== 0) || return
+    if !all(n .% dims .== 0)
+        @printf("  Threaded %-12s  skipped: %d threads do not divide size %d\n", string(n), nt, n[2])
+        return
+    end
     tile = (n[1] ÷ dims[1], n[2] ÷ dims[2])
     u  = ThreadedHaloArray(Float64, tile, 1; dims, boundary_condition=:periodic)
     dx = ntuple(d -> 1.0 / n[d], Val(length(n)))

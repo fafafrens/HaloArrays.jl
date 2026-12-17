@@ -39,16 +39,7 @@ function option_tuple(options, name, ndims, default)
     return Tuple(values)
 end
 
-function option_owned_size(options, ndims, default)
-    if haskey(options, "owned-size")
-        return option_tuple(options, "owned-size", ndims, default)
-    elseif haskey(options, "local-size")
-        @warn "--local-size is deprecated; use --owned-size instead" maxlog=1
-        return option_tuple(options, "local-size", ndims, default)
-    else
-        return _default_tuple(default, ndims)
-    end
-end
+option_owned_size(options, ndims, default) = option_tuple(options, "owned-size", ndims, default)
 
 function median_value(values)
     sorted = sort(values)
@@ -77,19 +68,34 @@ function max_elapsed(elapsed, comm)
     return MPI.Allreduce(elapsed, MPI.MAX, comm)
 end
 
-function benchmark_times!(f, samples, warmups; comm=nothing)
+no_setup() = nothing
+
+# Remove a file on the root rank and wait until every rank has seen it go.
+function remove_file!(path, comm)
+    MPI.Comm_rank(comm) == 0 && rm(path; force=true)
+    MPI.Barrier(comm)
+    return nothing
+end
+
+# Manual timer. `setup` runs before every warmup and sample, outside the clock.
+# With a communicator the ranks start together (barrier), each rank stops its
+# clock as soon as its own `f()` returns, and the sample is the maximum over
+# ranks. No barrier is inside the timed region.
+function benchmark_times!(f, samples, warmups; comm=nothing, setup=no_setup)
     for _ in 1:warmups
+        setup()
         barrier(comm)
         f()
     end
 
     times = Vector{Float64}(undef, samples)
     for sample in 1:samples
+        setup()
         barrier(comm)
         t0 = time_seconds(comm)
         f()
-        barrier(comm)
         elapsed = time_seconds(comm) - t0
+        barrier(comm)
         times[sample] = max_elapsed(elapsed, comm)
     end
     return times
