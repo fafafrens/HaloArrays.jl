@@ -239,12 +239,6 @@ halo_width(u, 1)    # 2
 ```
 """
 @inline halo_width(::Type{<:HaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
-@inline halo_width(u, ::Dim{D}) where {D} = halo_width(u)[D]
-
-# eltype/ndims come from AbstractArray{T,N}; parent from AbstractSingleHaloArray.
-# storage_size / interior_size / interior_range come from AbstractSingleHaloArray;
-# interior_view, edge_view/ghost_view, scalar indexing and show from the
-# single-block union in local_haloarray.jl.
 
 # ---- global / topology accessors (pure field access, no MPI calls) ----
 
@@ -263,20 +257,12 @@ end
 @inline is_active(a::HaloArray)    = is_active(a.topology)
 @inline is_root(a::HaloArray; root::Integer=0) = is_root(a.topology; root=root)
 
-function interior_to_global_index(halo::HaloArray{T,N}, owned_idx::NTuple{N,<:Integer}) where {T,N}
-    coords     = halo.topology.cart_coords
-    owned_dims = interior_size(halo)
-    all(i -> 1 <= owned_idx[i] <= owned_dims[i], 1:N) ||
-        throw(BoundsError(halo, owned_idx))
-    ntuple(i -> coords[i]*owned_dims[i] + owned_idx[i], Val(N))
-end
-
 # The GLOBAL indices of the cells this rank owns, so that `u[I]` is valid for
 # every `I in eachindex(u)` on every rank (the serial kinds' `eachindex` is
 # the whole interior, which is global there). The generic fallback gave the
 # interior view's 1-based indices: right on rank 0, wrong elsewhere.
 function Base.eachindex(halo::HaloArray{T,N}) where {T,N}
-    lo = interior_to_global_index(halo, ntuple(_ -> 1, Val(N)))
+    lo = _block_origin(halo, nothing)
     sz = interior_size(halo)
     return CartesianIndices(ntuple(d -> lo[d]:(lo[d] + sz[d] - 1), Val(N)))
 end
@@ -408,8 +394,10 @@ function ghost_view end
 
 # tile = nothing ⇒ whole array (single-block backends), so coupled-BC code can
 # pass its tile argument through uniformly (ghost_origin takes `tile` itself).
-@inline edge_view(a::AbstractHaloArray, s::Side, d::Dim, ::Nothing)  = edge_view(a, s, d)
-@inline ghost_view(a::AbstractHaloArray, s::Side, d::Dim, ::Nothing) = ghost_view(a, s, d)
+@inline edge_view(a::AbstractSingleHaloArray, s::Side, d::Dim, tile::Union{Nothing,Integer}=nothing) =
+    edge_view(_cell_storage(a, tile), s, d, halo_width(a))
+@inline ghost_view(a::AbstractSingleHaloArray, s::Side, d::Dim, tile::Union{Nothing,Integer}=nothing) =
+    ghost_view(_cell_storage(a, tile), s, d, halo_width(a))
 
 # Plain-array dispatch (used during buffer construction, before the HaloArray exists).
 @inline edge_view(arr::AbstractArray{<:Any,N}, s::Side, ::Dim{D}, halo::NTuple{N,Int}) where {N,D} =
@@ -428,32 +416,12 @@ function make_send_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where 
     ntuple(D -> ntuple(S -> similar(edge_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
 end
 
-# validate_boundary_condition is inherited from AbstractCartesianTopology (abstract_haloarray.jl)
-
-# ---- local-interior-dims helper (used by Base.similar in mpi_support.jl) ------
-
-function _global_to_owned_dims(halo::HaloArray{T,N}, dims::NTuple{M,<:Integer}) where {T,N,M}
-    M == N || throw(DimensionMismatch("HaloArray similar dims must have $N dimensions"))
-    topo_dims = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
-    all(d -> Int(dims[d]) % topo_dims[d] == 0, 1:N) ||
-        throw(DimensionMismatch("HaloArray global similar dims $dims not divisible by topology dims $topo_dims"))
-    ntuple(d -> Int(dims[d]) ÷ topo_dims[d], Val(N))
+# ---- per-block interior size of a `similar` with global `dims` ----------------
+# `grid` is the block grid (ranks or tiles per dimension).
+function _global_to_block_dims(halo::AbstractSingleHaloArray{T,N}, grid::NTuple{N,Int},
+        dims::NTuple{M,<:Integer}) where {T,N,M}
+    M == N || throw(DimensionMismatch("$(nameof(typeof(halo))) similar dims must have $N dimensions"))
+    all(d -> Int(dims[d]) % grid[d] == 0, 1:N) ||
+        throw(DimensionMismatch("$(nameof(typeof(halo))) global similar dims $dims are not divisible by topology dims $grid"))
+    return ntuple(d -> Int(dims[d]) ÷ grid[d], Val(N))
 end
-
-# ---- mutation ---------------------------------------------------------
-
-# Base.copy, Base.zero, Base.fill!, Base.copyto! inherited from AbstractSingleHaloArray
-
-# Base.foreach, arithmetic,
-# LinearAlgebra.norm inherited from AbstractSingleHaloArray
-
-# Base.map!/map inherited from AbstractSingleHaloArray
-
-
-# ---- fill helpers -----------------------------------------------------
-
-# fill_from_global_indices! is generic over the one-tile decomposition
-# (abstract_haloarray.jl); interior_to_global_index below supplies the rank offset.
-
-
-# show: the single-block method in local_haloarray.jl (with the topology line).

@@ -26,7 +26,9 @@ Base.:*(x::Number, halo::AbstractSingleHaloArray) = x .* halo
 # ---- norm (global reduction) ------------------------------------------------
 # The 2-norm (the Krylov hot path) is its own branch-free method; the general-`p`
 # method carries the `p == Inf` / else dispatch and reuses the 2-norm for p == 2.
-LinearAlgebra.norm(halo::AbstractSingleHaloArray) =
+# A collection sums the local parts of its fields (`_local_sum`) and combines
+# ONCE: one Allreduce per norm on an MPI state, not one per field.
+LinearAlgebra.norm(halo::HaloArrayField) =
     sqrt(_global(_local_sum(_elt_abs2, halo), +, communicator(halo)))
 # Expressed in GLOBAL primitives (mapreduce), not the _local_* helpers, so the
 # p-norm is globally correct on every backend through mapreduce's combine —
@@ -48,15 +50,10 @@ end
 # `_interior_acc` per tile (single-block inline, threaded across the backend),
 # then one combine across ranks (`_global`, reduction.jl).
 
-# Collections: the 2-norm sums the fields' local parts and combines ONCE
-# (one Allreduce per norm on an MPI state, not one per field — this is in every
-# Krylov iteration on a collection state); the p-norms combine the per-field
-# global norms, each already a global reduction. Forwarding per field avoids
-# Base's generic `norm`, which iterates the collection through its scalar
-# `AbstractArray` interface and allocates O(N) every call. ‖x‖₂ = √Σ_f ‖x_f‖²,
-# ‖x‖_∞ = maxₚ ‖x_f‖_∞, ‖x‖_p = (Σ_f ‖x_f‖_p^p)^{1/p}.
-LinearAlgebra.norm(x::AbstractHaloCollection) =
-    sqrt(_global(_static_mapreduce(f -> _local_sum(_elt_abs2, f), +, eachfield(x)), +, communicator(x)))
+# Collections: the p-norms combine the per-field global norms, each already a
+# global reduction. Forwarding per field avoids Base's generic `norm`, which
+# iterates the collection through its scalar `AbstractArray` interface and
+# allocates O(N) every call. ‖x‖_∞ = maxₚ ‖x_f‖_∞, ‖x‖_p = (Σ_f ‖x_f‖_p^p)^{1/p}.
 function LinearAlgebra.norm(x::AbstractHaloCollection, p::Real)
     p == 2    && return norm(x)
     p == 1    && return _static_mapreduce(f -> norm(f, 1), +, eachfield(x))

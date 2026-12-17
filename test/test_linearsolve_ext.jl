@@ -283,7 +283,7 @@ end
         s = parent(u); d = parent(du)
         @inbounds for I in CartesianIndices(interior_range(u))
             acc = zero(eltype(s))
-            for v in HaloArrays.versors(u)
+            for v in HaloArrays.versors(Val(ndims(u)))
                 e = CartesianIndex(v)
                 acc += s[I - e] - 2s[I] + s[I + e]
             end
@@ -325,7 +325,7 @@ end
         s = parent(u); d = parent(du)
         @inbounds for I in CartesianIndices(interior_range(u))
             acc = zero(eltype(s))
-            for v in HaloArrays.versors(u)
+            for v in HaloArrays.versors(Val(ndims(u)))
                 e = CartesianIndex(v); acc += s[I - e] - 2s[I] + s[I + e]
             end
             d[I] = acc * p
@@ -356,7 +356,7 @@ end
         dA = parent(du.A); dB = parent(du.B); A = parent(u.A); B = parent(u.B)
         @inbounds for I in CartesianIndices(interior_range(u.A))
             lapA = zero(eltype(A)); lapB = zero(eltype(B))
-            for v in HaloArrays.versors(u.A)
+            for v in HaloArrays.versors(Val(ndims(u.A)))
                 e = CartesianIndex(v)
                 lapA += A[I + e] - 2A[I] + A[I - e]
                 lapB += B[I + e] - 2B[I] + B[I - e]

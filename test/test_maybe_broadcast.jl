@@ -16,29 +16,29 @@ using HaloArrays
     @test length(maybe) == 4
     @test parent(maybe) === ha
     @test eltype(maybe) === Int
-    @test HaloArrays.unwrap(maybe) === ha
+    @test parent(maybe) === ha
     @test all(==(1), halo_width(maybe))
 
     shifted = maybe .+ 10
     @test shifted isa MaybeHaloArray
     @test is_active(shifted)
-    @test collect(interior_view(HaloArrays.unwrap(shifted))) == [i + 10 for i in 1:4]
+    @test collect(interior_view(parent(shifted))) == [i + 10 for i in 1:4]
 
     dest = similar(maybe)
     dest .= 3 .* maybe
-    @test collect(interior_view(HaloArrays.unwrap(dest))) == [3 * i for i in 1:4]
+    @test collect(interior_view(parent(dest))) == [3 * i for i in 1:4]
 
     copied_into = similar(maybe)
     fill!(copied_into, -1)
     @test copyto!(copied_into, maybe) === copied_into
-    @test collect(interior_view(HaloArrays.unwrap(copied_into))) == [i for i in 1:4]
+    @test collect(interior_view(parent(copied_into))) == [i for i in 1:4]
 
     zero_maybe = zero(maybe)
     @test zero_maybe isa MaybeHaloArray
     @test is_active(zero_maybe)
-    @test all(==(0), HaloArrays.unwrap(zero_maybe))
+    @test all(==(0), parent(zero_maybe))
     @test fill!(zero_maybe, 6) === zero_maybe
-    @test all(==(6), HaloArrays.unwrap(zero_maybe))
+    @test all(==(6), parent(zero_maybe))
 
     inactive_topology = HaloArrays.inactive_cartesian_topology((1,))
     inactive_ha = HaloArray(Int, (4,), 1, inactive_topology; boundary_condition=:repeating)
@@ -46,7 +46,7 @@ using HaloArrays
     @test !is_active(inactive_maybe)
     @test length(inactive_maybe) == 0
     @test isempty(eachindex(inactive_maybe))
-    @test_throws ErrorException HaloArrays.unwrap(inactive_maybe)
+    @test_throws ErrorException interior_view(inactive_maybe)
 
     inactive_result = inactive_maybe .+ 1
     @test inactive_result isa MaybeHaloArray
@@ -69,7 +69,7 @@ using HaloArrays
     shifted_multi = maybe_multi .+ 5
     @test shifted_multi isa MaybeHaloArray
     @test is_active(shifted_multi)
-    shifted_fields = HaloArrays.unwrap(shifted_multi)
+    shifted_fields = parent(shifted_multi)
     @test collect(interior_view(shifted_fields.arrays.u)) == [i + 5 for i in 1:4]
     @test collect(interior_view(shifted_fields.arrays.v)) == [10 * i + 5 for i in 1:4]
 
@@ -87,8 +87,8 @@ using HaloArrays
     @test maybe_resized isa MaybeHaloArray
     @test is_active(maybe_resized)
     @test eltype(typeof(maybe_resized)) === Float32
-    @test size(HaloArrays.unwrap(maybe_resized)) == (6,)
-    @test storage_size(HaloArrays.unwrap(maybe_resized)) == (8,)
+    @test size(parent(maybe_resized)) == (6,)
+    @test storage_size(parent(maybe_resized)) == (8,)
 
     threaded_ha = ThreadedHaloArray(Int, (2,), 1; dims=(2,), boundary_condition=:repeating)
     maybe_threaded = MaybeHaloArray(threaded_ha)
@@ -105,7 +105,7 @@ using HaloArrays
     @test_throws ArgumentError multi .+ maybe_multi
 
     u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
-    @test is_active(HaloArrays.active(u))
-    @test !is_active(HaloArrays.inactive(u))
+    @test is_active(MaybeHaloArray(u, true))
+    @test !is_active(MaybeHaloArray(u, false))
     @test HaloArrays.getdata(MaybeHaloArray(u)) === u
 end

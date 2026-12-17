@@ -31,9 +31,6 @@ function inactive_cartesian_topology(dims::NTuple{N,<:Integer}) where {N}
         ntuple(_ -> false, Val(N)), false)
 end
 
-inactive_cartesian_topology(n::Int) =
-    inactive_cartesian_topology(ntuple(_ -> 0, n))
-
 inactive_cartesian_topology(::Val{N}) where {N} =
     inactive_cartesian_topology(ntuple(_ -> 0, Val(N)))
 
@@ -118,16 +115,13 @@ end
 
 function Base.similar(halo::HaloArray{T,N,A,H,B,BC,Topo,CS},
         ::Type{AA}, dims::Dims{M}) where {T,N,A,H,B,BC,Topo,CS,AA,M}
-    owned_dims = _global_to_owned_dims(halo, dims)
+    grid       = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
+    owned_dims = _global_to_block_dims(halo, grid, dims)
     fullsize   = ntuple(i -> owned_dims[i] + 2*halo_width(halo, i), Val(N))
     data       = similar(parent(halo), AA, fullsize)
     build_haloarray_from_data(data, halo_width(halo), halo.topology, halo.boundary_condition)
 end
 
-# Non-Int dims are normalized to Dims by Base's generic similar fallbacks.
-# Base.similar dispatchers inherited from AbstractSingleHaloArray
-
-# LinearAlgebra.norm inherited from AbstractSingleHaloArray (abstract_haloarray.jl)
 
 # ============================================================
 # Halo exchange
@@ -492,6 +486,3 @@ _free_result_comm!(h::HaloArray) = (MPI.free(h.topology.cart_comm); nothing)
 _free_result_comm!(::AbstractSerialHaloArray) = nothing   # serial fields own no comm
 _free_result_comm!(c::AbstractHaloCollection) =
     (_foreach_unrolled(_free_result_comm!, _fields(c)); nothing)
-
-# Compatibility name; the generic collection method above covers both
-# MultiHaloArray.

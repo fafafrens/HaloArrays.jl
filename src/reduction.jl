@@ -95,7 +95,7 @@ function _local_mapreduce(reducer::R, f::F, op::OP, arrays::Tuple; kws...) where
     # truncates to the shortest — a mismatched pair would return a partial
     # result instead of Base's DimensionMismatch. Guard once, up front. The
     # INTERIOR check: this path never touches the padding, so equal interiors
-    # with different halo widths are fine (they were in 0.4.x).
+    # with different halo widths are fine.
     _check_interiors(first(arrays), Base.tail(arrays), "multi-array reduction")
     return _mapreduce_tile(t -> _reduce_views(reducer, f, op,
         map(h -> interior_view(h, t), arrays); kws...), op, first(arrays))
@@ -301,9 +301,6 @@ Base.minimum(halo::AbstractHaloArray) = mapreduce(identity, min, halo)
 # `sum(f, ...)` and max/min keep the generic mapreduce path above.
 Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, communicator(u))
 
-# dot, norm, and the in-place BLAS-1 ops (rmul!/lmul!/axpy!/axpby!) — all built
-# on the mapreduce/broadcast above — live in vector_space.jl.
-
 # ---- dims= reductions, backend-preserving ---------------------------------
 #
 # Every backend returns its own kind of reduced array with the reduced
@@ -315,8 +312,8 @@ Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, commu
 # are plain arrays, always active; `is_active`/`interior_view`/`free!` behave
 # uniformly on all of them, so backend-generic code needs no branches. `f`
 # must preserve the element type (the distributed backend requires it; serial
-# backends match). The op unwrapping lives in mpi_support.jl; the HaloArray
-# (MPI) oneshot method lives there too, built on DimReductionPlan.
+# backends match). The one-shot forms are a transient DimReductionPlan
+# (`_mapreduce_dims` below); the MPI plan is in mpi_support.jl.
 
 # Geometry of the reduced array: kept dims' sizes and boundary conditions.
 # Const-foldable tuple filter (recursive, no Vector/generator): with a literal
@@ -525,7 +522,7 @@ end
 # `interior_view`, and [`free!`](@ref) behave uniformly on every return kind
 # (serial results are always active; `free!` is a no-op on them), so
 # backend-generic code needs no branches.
-function _mapreduce_dims(f::F, op::OP, u::AbstractSingleHaloArray, dims) where {F,OP}
+function _mapreduce_dims(f::F, op::OP, u::HaloArrayField, dims) where {F,OP}
     op_n = _normalize_reduction_op(op)
     plan = DimReductionPlan(u, dims; output_eltype=_reduced_eltype(f, op_n, eltype(u)))
     out  = reduce!(plan, f, op_n, u)
@@ -600,17 +597,6 @@ function _classify_collection_dims(c::AbstractHaloCollection, dims)
     (length(fdims) == Fax && length(sdims) == S) && throw(ArgumentError(
         "Reducing every axis of a collection to a scalar is not supported; use `sum(c)` etc."))
     return fdims, sdims
-end
-
-# The collection one-shot is a transient CollectionDimReductionPlan (built with
-# the promoted output eltype, one reduce!, released) — mirroring the array
-# one-shot, so `sum(c; dims=…)` and a hoisted plan share one code path.
-function _mapreduce_dims(f::F, op::OP, c::AbstractHaloCollection, dims) where {F,OP}
-    op_n = _normalize_reduction_op(op)
-    plan = DimReductionPlan(c, dims; output_eltype=_reduced_eltype(f, op_n, eltype(c)))
-    out  = reduce!(plan, f, op_n, c)
-    _release_transient!(plan)
-    return out
 end
 
 # Trait-dispatched wrap: only the distributed backend's results may be absent

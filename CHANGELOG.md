@@ -61,8 +61,26 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   heat bath stores its replicas along a third dimension of halo width 0; the
   acoustics state is a `MultiHaloArray` with fields `p` and `u`; the tutorials
   show static cells for vector and tensor fields.
+- Internal: unused code is removed and duplicated methods are merged, with no
+  change to the exported API. Unexported helpers that are gone:
+  `HaloArrays.interior_face_range` (use `interior_faces(FaceRanges(u), dim)`),
+  `HaloArrays.unwrap`, `HaloArrays.active`, `HaloArrays.inactive` (use
+  `parent(m)` and `MaybeHaloArray(a, active)`), `HaloArrays.map_over_field`,
+  `HaloArrays.face_side`, `HaloArrays.versors(u)` (`versors(Val(N))` stays),
+  `halo_width(u, Dim(d))` (use `halo_width(u, d)`) and
+  `HaloArrays.inactive_cartesian_topology(n::Int)`.
+  Edge cases that changed with the merges: `interior_to_global_index` on a
+  `LocalHaloArray` checks its index like the other array types (an index
+  outside the block throws `BoundsError`); `storage_size(u, i)` with `i`
+  beyond the dimensions throws on every array type; `edge_view`, `ghost_view`
+  and `interior_to_global_index` on a `ThreadedHaloArray` without a tile throw
+  an `ArgumentError` instead of a `MethodError`.
 
 ### Fixed
+- `map(f, u)` and `map!(f, dest, u...)` on a `ThreadedHaloArray` threw a
+  `MethodError`. `map!` is now one sweep over the tiles on the array's thread
+  backend, with the fields of a `MultiHaloArray` inside each tile; on
+  single-block arrays the result is unchanged.
 - Benchmarks (`benchmark/`): the MPI timer stops its clock before the trailing
   `MPI.Barrier`, so MPI timings no longer include a barrier and are not
   comparable with earlier ones. The HDF5 cases time an append to an existing

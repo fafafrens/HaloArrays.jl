@@ -84,7 +84,7 @@ MPI.Initialized() || MPI.Init()
         @test is_active(mbd) == is_active(mb)
         @test parent(HaloArrays.getdata(mbd)) isa JLArray
         # an inactive value stays inactive
-        mbi = HaloArrays.inactive(mk())
+        mbi = MaybeHaloArray(mk(), false)
         @test !is_active(adapt(JLArray, mbi))
     end
 

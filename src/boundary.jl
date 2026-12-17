@@ -57,7 +57,6 @@ end
     FaceGeometry{N,D,S,H,T}(CartesianIndices(ntuple(_ -> 1:0, Val(N))), g.wall, g.n, g.shift)
 
 @inline face_dim(::FaceGeometry{N,D}) where {N,D} = D
-@inline face_side(::FaceGeometry{N,D,S}) where {N,D,S} = S
 @inline halo_width(::FaceGeometry{N,D,S,H}) where {N,D,S,H} = H
 @inline _into(::FaceGeometry{N,D,S}) where {N,D,S} = 3 - 2S            # +1 from the low wall, -1 from the high one
 @inline _far_wall(g::FaceGeometry) = g.wall + _into(g) * (g.n - 1)

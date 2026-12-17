@@ -14,11 +14,8 @@ struct MaybeHaloArray{T,N,A<:AbstractHaloArray{T,N}} <: AbstractHaloArray{T,N}
     active::Bool
 end
 
-
 MaybeHaloArray(a::A) where {T,N,A<:AbstractHaloArray{T,N}} =
     MaybeHaloArray{T,N,A}(a, is_active(a))
-
-
 
 # An inactive value holds no data, so it reports an empty shape — keeping the
 # `AbstractArray` invariant `length == prod(size)` (active: global shape; a
@@ -26,7 +23,6 @@ MaybeHaloArray(a::A) where {T,N,A<:AbstractHaloArray{T,N}} =
 # uninitialized garbage). Use `is_active` to gate before touching the data.
 Base.size(m::MaybeHaloArray{T,N}) where {T,N} =
     is_active(m) ? _global_size(m) : ntuple(_ -> 0, Val(N))
-interior_axes(m::MaybeHaloArray) = interior_axes(m.data)
 interior_size(m::MaybeHaloArray) = interior_size(m.data)
 _global_size(m::MaybeHaloArray) = _global_size(m.data)
 storage_size(m::MaybeHaloArray) = storage_size(m.data)
@@ -93,16 +89,6 @@ is_root(m::MaybeHaloArray; root::Integer=0) =
 halo_backend(m::MaybeHaloArray) = halo_backend(getdata(m))
 getdata(m::MaybeHaloArray) = m.data
 getdata(x::AbstractHaloArray) = x   # identity on bare arrays: unwrap uniformly
-active(x::AbstractHaloArray)   = MaybeHaloArray(x, true)
-inactive(x::AbstractHaloArray) = MaybeHaloArray(x, false)
-
-function unwrap(m::MaybeHaloArray)
-    if m.active
-        return m.data
-    else
-        throw(ErrorException("MaybeHaloArray: attempt to unwrap inactive value"))
-    end
-end
 
 function Base.similar(m::MaybeHaloArray, ::Type{T}) where {T}
     inner_sim = similar(m.data, T)
@@ -113,12 +99,6 @@ function Base.similar(m::MaybeHaloArray, ::Type{T}, dims::Dims{N}) where {T,N}
     inner_sim = similar(m.data, T, dims)
     return MaybeHaloArray(inner_sim, m.active)
 end
-
-# Non-Int dims are normalized to Dims by Base's generic similar fallbacks.
-
-Base.similar(m::MaybeHaloArray, dims::Dims{N}) where {N} = similar(m, eltype(m), dims)
-Base.similar(m::MaybeHaloArray, dims::NTuple{N,<:Integer}) where {N} =
-    similar(m, eltype(m), dims)
 
 function Base.similar(m::MaybeHaloArray)
     inner_sim = similar(m.data)

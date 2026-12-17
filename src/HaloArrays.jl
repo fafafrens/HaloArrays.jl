@@ -184,6 +184,6 @@ export is_active
 export append_haloarray!
 
 # Internal-but-stable helpers remain accessible qualified, e.g.
-# HaloArrays.to_bc, HaloArrays.unwrap, HaloArrays.interior_face_range.
+# HaloArrays.to_bc, HaloArrays.getdata.
 
 end

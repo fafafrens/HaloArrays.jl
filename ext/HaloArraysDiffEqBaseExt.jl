@@ -3,31 +3,12 @@ module HaloArraysDiffEqBaseExt
 using DiffEqBase
 using HaloArrays
 
-function DiffEqBase.recursive_length(halo::AbstractSingleHaloArray)
-    return prod(size(halo))
-end
+# The kinds that can be an ODE state. Narrow on purpose: a method on
+# `AbstractHaloArray` would be ambiguous with DiffEqBase's own.
+const _State = Union{AbstractSingleHaloArray,MultiHaloArray}
 
-# One method covers both collection flavors (the per-field sum used previously
-# for MultiHaloArray equals prod(size) since all fields share one geometry).
-function DiffEqBase.recursive_length(halo::MultiHaloArray)
-    return prod(size(halo))
-end
-
-function DiffEqBase.recursive_length(halo::MaybeHaloArray)
-    return DiffEqBase.recursive_length(getdata(halo))
-end
-
-function DiffEqBase.NAN_CHECK(halo::AbstractSingleHaloArray)
-    return any(DiffEqBase.NAN_CHECK, halo)
-end
-
-function DiffEqBase.NAN_CHECK(halo::MultiHaloArray)
-    return any(DiffEqBase.NAN_CHECK, halo)
-end
-
-function DiffEqBase.NAN_CHECK(halo::MaybeHaloArray)
-    return is_active(halo) && DiffEqBase.NAN_CHECK(getdata(halo))
-end
+DiffEqBase.recursive_length(halo::_State) = prod(size(halo))
+DiffEqBase.NAN_CHECK(halo::_State) = any(DiffEqBase.NAN_CHECK, halo)
 
 function DiffEqBase.ODE_DEFAULT_UNSTABLE_CHECK(dt, halo::AbstractHaloArray, p, t)
     return DiffEqBase.NAN_CHECK(halo)

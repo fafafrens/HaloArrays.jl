@@ -103,7 +103,6 @@ using StaticArrays
         @test length(interior_faces(fr, 1, 0)) + length(interior_faces(fr, 1, 1)) == 35
         @test_throws ArgumentError interior_faces(fr, 2)
         @test_throws ArgumentError interior_faces(fr, Dim(2), 0)
-        @test_throws ArgumentError HaloArrays.interior_face_range(u, 2)
         @test_throws ArgumentError interior_face_window(fr, 2)
         @test interior_face_window(fr, 1) isa FaceWindow
         foreach_block(u) do b

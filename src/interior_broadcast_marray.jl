@@ -1,6 +1,6 @@
 using Base.Broadcast: Broadcasted, broadcastable, BroadcastStyle, AbstractArrayStyle, DefaultArrayStyle
 
-# Broadcasting over a MultiHaloArray (MultiHaloArray): the
+# Broadcasting over a MultiHaloArray: the
 # style and its shared precedence rules live in interior_broadcast.jl; each
 # field is broadcast on its own, with collection operands replaced by their
 # i-th field and single-block arrays by their interior views.
@@ -91,4 +91,3 @@ Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) =
 
 Base.similar(bc::Broadcasted{<:MultiHaloArrayStyle}, ::Type{T}) where {T} =
     similar(_find_operand(MultiHaloArray, bc), T)
-Base.similar(bc::Broadcasted{<:MultiHaloArrayStyle}) = similar(_find_operand(MultiHaloArray, bc))

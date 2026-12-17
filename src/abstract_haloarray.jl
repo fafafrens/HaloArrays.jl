@@ -128,7 +128,6 @@ function halo_backend end
 @inline halo_backend(halo::AbstractSingleHaloArray) = halo_backend(typeof(halo))
 
 # Single halo arrays all store their backing array in a `data` field.
-# (eltype/ndims come from AbstractArray{T,N}.)
 @inline Base.parent(halo::AbstractSingleHaloArray) = halo.data
 
 # Serial backends (local + threaded) are always active and have no communicator.
@@ -160,8 +159,8 @@ Size of the backing storage **including** ghost padding (`interior + 2*halo` in
 each dimension, with that dimension's width); for [`ThreadedHaloArray`](@ref) this is the per-tile storage.
 Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain).
 """
-@inline storage_size(halo::AbstractSingleHaloArray)         = size(parent(halo))
-@inline storage_size(halo::AbstractSingleHaloArray, i::Int) = size(parent(halo), i)
+@inline storage_size(halo::AbstractSingleHaloArray) = size(parent(halo))
+@inline storage_size(halo::HaloArrayField, i::Int)  = storage_size(halo)[i]
 
 @inline function interior_size(halo::AbstractSingleHaloArray)
     hw = halo_width(halo)
@@ -206,8 +205,6 @@ this process can update directly.
 @inline interior_axes(halo::AbstractHaloArray) = map(Base.OneTo, interior_size(halo))
 @inline interior_axes(halo::AbstractHaloArray, i::Int) = interior_axes(halo)[i]
 
-function storage_size end
-
 """
     interior_to_global_index(u, I) -> NTuple
     interior_to_global_index(u, tile_id, I) -> NTuple
@@ -222,10 +219,16 @@ the block's first owned cell. See the *Index spaces* page of the manual.
 """
 function interior_to_global_index end
 
-# Per-tile form: single-block backends are a one-tile decomposition, so the
-# tile id is irrelevant (ThreadedHaloArray provides the real per-tile method).
-@inline interior_to_global_index(halo::AbstractSingleHaloArray, ::Integer,
-    owned_idx::NTuple{N,<:Integer}) where {N} = interior_to_global_index(halo, owned_idx)
+# The block origin (`_block_origin`, haloarray.jl) plus the bounds check. A
+# single-block array ignores the tile; a ThreadedHaloArray requires it.
+@inline function interior_to_global_index(halo::AbstractSingleHaloArray{T,N}, tile,
+        owned_idx::NTuple{N,<:Integer}) where {T,N}
+    owned = map(length, interior_range(halo))
+    all(d -> 1 <= owned_idx[d] <= owned[d], 1:N) || throw(BoundsError(halo, owned_idx))
+    return _block_origin(halo, tile) .+ owned_idx .- 1
+end
+@inline interior_to_global_index(halo::AbstractSingleHaloArray, owned_idx::Tuple) =
+    interior_to_global_index(halo, nothing, owned_idx)
 
 """
     fill_from_global_indices!(f, u)
@@ -294,8 +297,6 @@ _concat_leaf(::Tuple{}, k) = throw(BoundsError((), k))
     n = _leaf_count(first(fields))
     return k <= n ? _leaf_field(first(fields), k) : _concat_leaf(Base.tail(fields), k - n)
 end
-function global_to_storage_index end
-function is_root end
 
 # A non-tiled single array is a 1-tile decomposition: its sole "tile" is the
 # whole padded storage (for a distributed HaloArray, this rank's local block).
@@ -357,8 +358,6 @@ function validate_boundary_condition(topology::AbstractCartesianTopology, bounda
     N = ndims(topology)
     for d in 1:N
         left, right = boundary_condition[d]
-        (left isa AbstractBoundaryCondition && right isa AbstractBoundaryCondition) ||
-            error("boundary_condition[$d] must be a tuple of AbstractBoundaryCondition (got $(left), $(right))")
         # NoBoundaryCondition opts out of automatic BC; skip periodicity consistency check.
         (left isa NoBoundaryCondition || right isa NoBoundaryCondition) && continue
         topo_is_periodic = topology.periodic_boundary_condition[d]
@@ -374,15 +373,10 @@ function validate_boundary_condition(topology::AbstractCartesianTopology, bounda
 end
 
 # ---- AbstractSingleHaloArray defaults ---------------------------------
-# ThreadedHaloArray overrides fill!, copyto!,
-# and Base.foreach with tforeach variants.
 
 # `size` is the one primitive: `size(u, i)`, `axes`, `length` (and the
 # trailing-dimension rule `axes(u, ndims + 1) == OneTo(1)`) are Base's defaults.
 @inline Base.size(halo::AbstractSingleHaloArray) = _global_size(halo)
-
-# Scalar `*`/`/`, `norm`, `dot`, and the in-place BLAS-1 updates (the
-# vector-space / Hilbert-space interface) live in vector_space.jl.
 
 function Base.foreach(f, halo::AbstractSingleHaloArray)
     foreach(f, interior_view(halo))
@@ -442,7 +436,7 @@ end
 
 @inline function _check_same_interior(x, y, what::String)
     (size(x) == size(y) && tile_count(x) == tile_count(y) &&
-     map(length, interior_range(x)) == map(length, interior_range(y))) ||
+     map(length, _spatial_interior_range(x)) == map(length, _spatial_interior_range(y))) ||
         throw(DimensionMismatch(
             "$what requires matching interior geometry (global size and tile layout)"))
     return nothing
@@ -454,33 +448,15 @@ function Base.copyto!(dest::AbstractSingleHaloArray, src::AbstractSingleHaloArra
     return dest
 end
 
-function Base.copy(src::AbstractSingleHaloArray)
-    dest = similar(src)
-    copyto!(dest, src)
-    return dest
-end
-
-function Base.zero(halo::AbstractSingleHaloArray)
+function Base.zero(halo::HaloArrayField)
     z = similar(halo)
     fill!(z, zero(eltype(halo)))
     return z
 end
 
-
-@inline interior_axes(halo::AbstractSingleHaloArray)         = axes(interior_view(halo))
-@inline interior_axes(halo::AbstractSingleHaloArray, i::Int) = axes(interior_view(halo), i)
-
-@inline versors(::AbstractSingleHaloArray{<:Any,N}) where {N} = versors(Val(N))
-
 @inline Base.eachindex(halo::AbstractSingleHaloArray)             = eachindex(interior_view(halo))
 @inline Base.iterate(halo::AbstractSingleHaloArray)               = iterate(interior_view(halo))
 @inline Base.iterate(halo::AbstractSingleHaloArray, state)        = iterate(interior_view(halo), state)
-
-Base.similar(halo::AbstractSingleHaloArray)                    = similar(halo, eltype(halo), size(halo))
-Base.similar(halo::AbstractSingleHaloArray, ::Type{AA}) where {AA} = similar(halo, AA, size(halo))
-Base.similar(halo::AbstractSingleHaloArray, dims::Dims{M}) where {M} = similar(halo, eltype(halo), dims)
-Base.similar(halo::AbstractSingleHaloArray, dims::NTuple{M,<:Integer}) where {M} =
-    similar(halo, eltype(halo), dims)
 
 """
     vec(halo::AbstractHaloArray) -> halo
@@ -535,13 +511,25 @@ Base.reverse(::AbstractSingleHaloArray; dims=:) =
 Base.reverse!(::AbstractSingleHaloArray; dims=:) =
     throw(ArgumentError("reverse! " * _NO_AXES_REORDER_MSG))
 
-function Base.map!(f, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
-    # Base's map! zips the views and silently stops at the shortest — guard
-    # like the other multi-array kernels (interior check: halo widths may differ).
+# `map!` is one tile sweep (`_foreach_tile`), so it runs on a ThreadedHaloArray
+# and visits the fields of a collection inside each tile. Base's map! zips the
+# views and silently stops at the shortest: guard like the other multi-array
+# kernels (interior check: halo widths may differ).
+Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {F,Nsrc} =
+    _map!(f, dest, src)
+function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloCollection,Nsrc}) where {F,Nsrc}
+    foreach(s -> _check_same_fields(dest, s), src)
+    return _map!(f, dest, src)
+end
+function _map!(f::F, dest, src::Tuple) where {F}
     _check_interiors(dest, src, "map!")
-    @views map!(f, interior_view(dest), map(interior_view, src)...)
+    _foreach_tile(t -> _map_tile!(f, dest, src, t), dest)
     return dest
 end
+@inline _map_tile!(f::F, dest::AbstractSingleHaloArray, src::Tuple, t) where {F} =
+    (map!(f, interior_view(dest, t), map(s -> interior_view(s, t), src)...); nothing)
+@inline _map_tile!(f::F, dest::AbstractHaloCollection, src::Tuple, t) where {F} =
+    (_static_map((d, s...) -> _map_tile!(f, d, s, t), _fields(dest), map(_fields, src)...); nothing)
 
 function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
     dest = similar(src[1])
@@ -549,13 +537,9 @@ function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
     return dest
 end
 
-# ---- AbstractHaloCollection helpers (Group 3) -------------------------
-# _first_field: the reference field used for geometry queries
-# _fields:      all fields as an iterable (for operations like is_active)
-# Concrete methods are defined in multihaloarray.jl
-# (the type does not exist at this point in the load order).
-function _first_field end
-function _fields end
+# ---- AbstractHaloCollection helpers -----------------------------------
+# _first_field(c): the reference field used for geometry queries
+# _fields(c):      all fields as a tuple
 
 # ---- spatial geometry of the fields -----------------------------------
 # Uniform across single halo arrays and collections: `_geometry_field` picks
@@ -572,43 +556,29 @@ function _fields end
 @inline _spatial_global_size(x)    = _global_size(_geometry_field(x))
 @inline _spatial_storage_size(x)   = storage_size(_geometry_field(x))
 @inline _spatial_axes(x)           = axes(_geometry_field(x))
-@inline _spatial_interior_axes(x)     = interior_axes(_geometry_field(x))
 
 # ---- collection shape / axes -------------------------------------------
 # Every size/axes query on a collection is the field-axes prefix (field_shape:
 # (n_field,) for a flat collection, more axes for nested ones)
-# followed by the shared spatial geometry of the fields. interior_size falls back
-# to the generic interior_size = interior_size alias above.
+# followed by the shared spatial geometry of the fields.
 @inline n_field(c::AbstractHaloCollection) = prod(field_shape(c))
 @inline interior_size(c::AbstractHaloCollection) = (field_shape(c)..., _spatial_interior_size(c)...)
 @inline _global_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_global_size(c)...)
 @inline storage_size(c::AbstractHaloCollection)  = (field_shape(c)..., _spatial_storage_size(c)...)
-@inline storage_size(c::AbstractHaloCollection, i::Int) = storage_size(c)[i]
 @inline Base.size(c::AbstractHaloCollection) = _global_size(c)
 @inline Base.axes(c::AbstractHaloCollection) = (map(Base.OneTo, field_shape(c))..., _spatial_axes(c)...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
-@inline interior_axes(c::AbstractHaloCollection) = (map(Base.OneTo, field_shape(c))..., _spatial_interior_axes(c)...)
-@inline interior_axes(c::AbstractHaloCollection, i::Int) = interior_axes(c)[i]
 
 # ---- whole-collection data ops via the field container -------------------
 # _map_fields(g, c): apply g to every field and rebuild the same kind of
-# collection (concrete hooks live next to each type's constructor).
+# collection.
 # _check_same_fields(dest, src): layout compatibility for copyto!.
-function _map_fields end
-function _check_same_fields end
 
 Base.copy(c::AbstractHaloCollection)    = _map_fields(copy, c)
 Base.similar(c::AbstractHaloCollection) = _map_fields(similar, c)
 Base.similar(c::AbstractHaloCollection, ::Type{T}) where {T} = _map_fields(a -> similar(a, T), c)
 
-function Base.zero(c::AbstractHaloCollection)
-    z = similar(c)
-    fill!(z, zero(eltype(c)))
-    return z
-end
-
-# Any pair of collections (a Float32 copy of a Float64 state included): with
-# identical types required, a mixed pair fell to Base's cell-by-cell fallback.
+# Any pair of collections (a Float32 copy of a Float64 state included).
 function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)
     _check_same_fields(dest, src)
     for (d, s) in zip(_fields(dest), _fields(src))
@@ -656,8 +626,7 @@ end
 # code that visits the fields is ordinary code built on them.
 
 # The values of a field container as a tuple (`values(::NamedTuple)` splats,
-# which allocates above 32 fields); a tuple is returned as it is.
-@inline _field_tuple(fields::Tuple) = fields
+# which allocates above 32 fields).
 @generated function _field_tuple(nt::NamedTuple)
     N = fieldcount(nt)
     return :(Base.@_inline_meta; Base.Cartesian.@ntuple $N i -> getfield(nt, i))

@@ -203,10 +203,10 @@ _fill_global!(u, g) = (for I in CartesianIndices(axes(u)); u[Tuple(I)...] = g(Tu
     @testset "MaybeHaloArray accessor pass-through" begin
         lu = LocalHaloArray(Float64, (GX, GY), 1; boundary_condition=:periodic)
         fill_from_global_indices!(g, lu)
-        ma = HaloArrays.active(lu)
+        ma = MaybeHaloArray(lu, true)
         @test interior_view(ma) == interior_view(lu)
         @test interior_range(ma) == interior_range(lu)
-        mi = HaloArrays.inactive(lu)
+        mi = MaybeHaloArray(lu, false)
         @test_throws ErrorException interior_view(mi)
         @test_throws ErrorException interior_range(mi)   # guarded like interior_view
     end

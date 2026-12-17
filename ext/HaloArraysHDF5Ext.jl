@@ -16,9 +16,9 @@ using MPI
 
 import HaloArrays:
     AbstractHaloArray, AbstractSingleHaloArray, AbstractSerialHaloArray,
-    AbstractHaloCollection, HaloArray, MultiHaloArray,
+    HaloArray, MultiHaloArray,
     MaybeHaloArray, interior_size, interior_view,
-    communicator, _first_field, gather_haloarray, is_active, getdata,
+    communicator, gather_haloarray, is_active, getdata,
     append_haloarray!, CellGeometry
 
 const _Parent = Union{HDF5.File,HDF5.Group}
@@ -27,26 +27,13 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 
 # One dataset per single array: the global interior, chunked by the block a
 # rank (or the serial process) writes.
-@inline _dataset_dims(halo::AbstractSingleHaloArray) = size(halo)
-
 @inline _chunk_dims(halo::HaloArray) = interior_size(halo)
-@inline _chunk_dims(halo::AbstractSerialHaloArray) = _dataset_dims(halo)
-
-@inline _comm(halo::HaloArray) = communicator(halo)
-@inline _comm(::AbstractSerialHaloArray) = nothing
-@inline _comm(halo::AbstractHaloCollection) = _comm(_first_field(halo))
-@inline _comm(halo::MaybeHaloArray) = _comm(getdata(halo))
-
-_field_name(name) = string(name)
+@inline _chunk_dims(halo::AbstractSerialHaloArray) = size(halo)
 
 # The block a rank writes and where it lands in the global spatial axes.
 @inline _block(halo::HaloArray) = interior_view(halo)
 @inline _block(halo::AbstractSerialHaloArray) = gather_haloarray(halo)
-@inline function _block_slices(halo::HaloArray)
-    dims = interior_size(halo)
-    coords = halo.topology.cart_coords
-    return ntuple(d -> (coords[d] * dims[d] + 1):((coords[d] + 1) * dims[d]), length(dims))
-end
+@inline _block_slices(halo::HaloArray) = eachindex(halo).indices   # the global cells this rank owns
 @inline _block_slices(halo::AbstractSerialHaloArray) = ntuple(_ -> Colon(), ndims(halo))
 
 # ---- dataset creation and validation ------------------------------------------
@@ -74,7 +61,7 @@ end
 
 function _dataset(parent::_Parent, name::String, halo)
     T = eltype(halo)
-    global_dims = _dataset_dims(halo)
+    global_dims = size(halo)
     haskey(parent, name) && return _assert_appendable(parent[name], T, global_dims, name)
     dspace = dataspace((0, global_dims...); max_dims=(-1, global_dims...))
     return HDF5.create_dataset(parent, name, T, dspace; chunk=(1, _chunk_dims(halo)...))
@@ -102,7 +89,7 @@ end
 function _append!(parent::_Parent, name::String, halo::MultiHaloArray)
     group = _group(parent, name)
     for (field_name, field) in pairs(halo.arrays)
-        _append!(group, _field_name(field_name), field)
+        _append!(group, string(field_name), field)
     end
     return group
 end
@@ -124,7 +111,7 @@ append_haloarray!(filename::AbstractString, name::AbstractString, g::CellGeometr
     append_haloarray!(filename, name, Base.parent(g))
 
 function append_haloarray!(filename::AbstractString, name::AbstractString, halo::AbstractHaloArray)
-    comm = _comm(halo)
+    comm = communicator(halo)
     mode = isfile(filename) ? "r+" : "w"
     fid = comm === nothing ? h5open(filename, mode) : h5open(filename, mode, comm, MPI.Info())
     try

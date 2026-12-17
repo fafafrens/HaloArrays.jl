@@ -53,7 +53,6 @@ function ThreadedCartesianTopology(dims::NTuple{N,<:Integer}; periodic=ntuple(_ 
 end
 
 @inline is_active(::ThreadedCartesianTopology) = true
-# Base.ndims inherited from AbstractCartesianTopology{N}
 @inline is_root(::ThreadedCartesianTopology; root::Integer=0) = true
 @inline tile_count(topology::ThreadedCartesianTopology) = prod(topology.dims)
 @inline tile_coordinates(topology::ThreadedCartesianTopology, tile_id::Integer) = topology.tile_coords[tile_id]
@@ -68,8 +67,6 @@ array, or an array of fields sharing one topology.
 """
 @inline neighbor_tile_id(topology::ThreadedCartesianTopology, tile_id::Integer, dim::Integer, side::Integer) =
     topology.neighbors[tile_id][dim][side]
-
-# validate_boundary_condition is inherited from AbstractCartesianTopology (abstract_haloarray.jl)
 
 """
     ThreadedHaloArray(T, tile_size, halo; dims, boundary_condition=:repeating,
@@ -224,15 +221,9 @@ function ThreadedHaloArray(u::LocalHaloArray{T,N,A,Halo};
     return out
 end
 
-# eltype/ndims come from AbstractArray{T,N}; parent from AbstractSingleHaloArray.
 @inline interior_size(halo::ThreadedHaloArray) = ntuple(d -> halo.tile_size[d] * halo.topology.dims[d], Val(ndims(halo)))
-# size, axes, length inherited from AbstractSingleHaloArray
-# interior_axes uses interior_size (tiles have no single interior_view without tile_id)
-@inline interior_axes(halo::ThreadedHaloArray)         = map(Base.OneTo, interior_size(halo))
-@inline interior_axes(halo::ThreadedHaloArray, d::Int) = Base.OneTo(interior_size(halo, d))
-# eachindex/iterate use global CartesianIndices (interior_view without tile_id was removed).
-# iterate must yield the *values* at those indices, not the indices — the
-# AbstractSingleHaloArray fallback (interior_view-based) doesn't apply to tiles.
+# eachindex/iterate use global CartesianIndices: there is no interior view of
+# the whole array, only of a tile. iterate yields the values at those indices.
 @inline Base.eachindex(halo::ThreadedHaloArray) = CartesianIndices(axes(halo))
 @inline function Base.iterate(halo::ThreadedHaloArray,
         state = (eachindex(halo),))
@@ -265,34 +256,18 @@ and write inside a tile loop, indexed over the shared [`interior_range`](@ref)`(
 The Cartesian position of tile `tile_id` within the tile layout (`dims`)."""
 @inline tile_coordinates(halo::ThreadedHaloArray, tile_id::Integer) = tile_coordinates(halo.topology, tile_id)
 
-"""
-    interior_to_global_index(u::ThreadedHaloArray, tile_id, interior_idx) -> NTuple
-
-Map a tile-local interior index `interior_idx` — 1-based, excluding the
-halo — in tile `tile_id` to its global index in the full domain. Mirrors
-`interior_to_global_index` on [`HaloArray`](@ref) and [`LocalHaloArray`](@ref),
-with the extra `tile_id` since the interior region is per tile.
-"""
-@inline function interior_to_global_index(halo::ThreadedHaloArray{T,N},
-        tile_id::Integer, owned_idx::NTuple{N,<:Integer}) where {T,N}
-    coord = tile_coordinates(halo, tile_id)
-    ts    = tile_size(halo)
-    all(d -> 1 <= owned_idx[d] <= ts[d], 1:N) ||
-        throw(BoundsError(halo, owned_idx))
-    return ntuple(d -> (coord[d] - 1) * ts[d] + owned_idx[d], Val(N))
-end
-# ghost_origin(halo, side, dim, tile_id): the generic single-kind method
-# (haloarray.jl) over this per-tile block origin; the tile is required.
+# The global index of a tile's first interior cell; the tile is required
+# (`ghost_origin`, `interior_to_global_index`).
 @inline function _block_origin(halo::ThreadedHaloArray{T,N}, tile_id::Integer) where {T,N}
     coord = tile_coordinates(halo, tile_id)
     ts    = tile_size(halo)
     return ntuple(d -> (coord[d] - 1) * ts[d] + 1, Val(N))
 end
 _block_origin(::ThreadedHaloArray, ::Nothing) = throw(ArgumentError(
-    "ghost_origin on a ThreadedHaloArray needs a tile id: ghost_origin(u, side, dim, tile)"))
+    "a ThreadedHaloArray needs a tile id here: ghost_origin(u, side, dim, tile), " *
+    "interior_to_global_index(u, tile, I)"))
 @inline _global_size(halo::ThreadedHaloArray) = interior_size(halo)
 @inline is_root(halo::ThreadedHaloArray; root::Integer=0) = is_root(halo.topology; root=root)
-# is_active, communicator inherited from AbstractSerialHaloArray
 
 @inline function _threaded_global_to_tile_index(halo::ThreadedHaloArray{T,N}, I) where {T,N}
     idx = _check_global_scalar_indices(halo, I)
@@ -318,8 +293,6 @@ end
     return ntuple(d -> tile_size(halo)[d] + 2 * halo_width(halo, d), Val(ndims(halo)))
 end
 
-@inline storage_size(halo::ThreadedHaloArray, d::Int) = storage_size(halo)[d]
-
 @inline function interior_range(halo::ThreadedHaloArray)
     h = halo_width(halo)
     return ntuple(d -> (h[d] + 1):(h[d] + tile_size(halo)[d]), Val(ndims(halo)))
@@ -330,14 +303,6 @@ end
 @inline function interior_view(halo::ThreadedHaloArray, tile_id::Integer)
     ranges = interior_range(halo, tile_id)
     @views return tile_parent(halo, tile_id)[ranges...]
-end
-
-@inline function edge_view(halo::ThreadedHaloArray, s::Side, ::Dim{D}, tile_id::Int) where {D}
-    return edge_view(tile_parent(halo, tile_id), s, Dim(D), halo_width(halo))
-end
-
-@inline function ghost_view(halo::ThreadedHaloArray, s::Side, ::Dim{D}, tile_id::Int) where {D}
-    return ghost_view(tile_parent(halo, tile_id), s, Dim(D), halo_width(halo))
 end
 
 @inline function neighbor_tile_id(halo::ThreadedHaloArray, tile_id::Integer, dim::Integer, side::Integer)
@@ -422,20 +387,9 @@ synchronize_halo!(halo::ThreadedHaloArray; threads::Bool=false) =
 start_halo_exchange!(halo::ThreadedHaloArray) = halo_exchange!(halo)
 finish_halo_exchange!(halo::ThreadedHaloArray) = halo
 
-# interior-only, like the generic fill!; per-tile, in parallel
-# fill! is generic over the tile drivers (abstract_haloarray.jl).
-
-function _global_to_tile_dims(halo::ThreadedHaloArray{T,N}, dims::NTuple{M,<:Integer}) where {T,N,M}
-    M == N || throw(DimensionMismatch("ThreadedHaloArray similar dims must have $N dimensions"))
-    topo_dims = halo.topology.dims
-    all(d -> Int(dims[d]) % topo_dims[d] == 0, 1:N) ||
-        throw(DimensionMismatch("ThreadedHaloArray global similar dims $dims are not divisible by topology dims $topo_dims"))
-    return ntuple(d -> Int(dims[d]) ÷ topo_dims[d], Val(N))
-end
-
 function Base.similar(halo::ThreadedHaloArray{T,N,A,Halo,Topo,BCondition}, ::Type{AA},
         dims::Dims{M}) where {T,N,A,Halo,Topo,BCondition,AA,M}
-    tile_dims = _global_to_tile_dims(halo, dims)
+    tile_dims = _global_to_block_dims(halo, halo.topology.dims, dims)
     full_tile_size = ntuple(d -> tile_dims[d] + 2 * halo_width(halo, d), Val(N))
     data = [similar(tile_parent(halo, 1), AA, full_tile_size) for _ in 1:tile_count(halo)]
     return ThreadedHaloArray{AA,N,typeof(data[1]),Halo,typeof(halo.topology),typeof(halo.boundary_condition),typeof(halo.backend)}(
@@ -446,17 +400,12 @@ end
 # Non-Int dims are normalized to Dims by Base's generic similar fallbacks; a
 # direct NTuple{M,<:Integer} method here would be ambiguous against them.
 
-# Base.similar dispatchers and Base.zero inherited from AbstractSingleHaloArray
-
 function Base.foreach(f, halo::ThreadedHaloArray)
     for tile_id in 1:tile_count(halo)
         foreach(f, interior_view(halo, tile_id))
     end
     return nothing
 end
-
-# copyto! (incl. its shape guards) is generic over the tile drivers
-# (abstract_haloarray.jl).
 
 # ---- show -------------------------------------------------------------
 #
@@ -490,6 +439,4 @@ function Base.show(io::IO, mime::MIME"text/plain", obj::ThreadedHaloArray)
         print(io, "    ⋮ (", nt - maxtiles, " more tile(s))")
     end
 end
-
-# Base.copy inherited from AbstractSingleHaloArray
 
