@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-17
+
 ### Removed
 - **Breaking:** `ArrayOfHaloArray`, the collection that held its fields in an
   `AbstractArray` and addressed them by index, is removed. Write instead:
