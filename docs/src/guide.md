@@ -116,7 +116,7 @@ q .*= 3                     # the cell now contains 6.0
 ```
 
 A vector- or matrix-valued cell is one component; its contents are not flattened.
-Collections must be flat. `size(q) == field_shape(u)`; indexing and
+Collections must be flat. `length(q)` is the number of fields; indexing and
 `copyto!` follow the declaration order of the fields. Threaded arrays and
 collections require a final tile ID argument. The view is not contiguous memory.
 

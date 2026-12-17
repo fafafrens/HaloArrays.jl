@@ -59,6 +59,33 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CartesianTopology`). `gather_haloarray(u)` of an MPI `HaloArray` returns
   the `Array` on the root and `nothing` on the other ranks, as before.
   The benchmarks `reduction_plan.jl` and `reduce_save.jl` go with them.
+- **Breaking:** a nested `MultiHaloArray` has one layout. A collection, flat
+  or nested, has exactly one field axis over all its leaf fields in
+  declaration order: `size(u) == (n_leaves, spatial...)`, `u[k]` is leaf `k`
+  and `u[k, I...]` a cell of it. Before, a collection whose fields were
+  collections with the same number of fields got a second field axis (a state
+  `(c, w)` with 4 and 4 fields had size `(2, 4, nx, ny)`, with 4 and 6 fields
+  `(10, nx, ny)`), so `ndims` depended on two field counts being equal. What
+  changes, for a nested collection with equal field counts only:
+  - `size`, `axes`, `ndims`, `eachindex`, `interior_size` and `storage_size`
+    have one field axis (`(8, nx, ny)` above);
+  - `u[outer, inner, I...]` becomes `u[k, I...]` with `k` counting the leaves
+    in declaration order, and `u[k]` is leaf `k`, not the `k`-th
+    sub-collection (use `u.c`, `u.w`);
+  - `fill_from_global_indices!(f, u)` takes the values of `f(I)` in
+    declaration order (all of `c`, then all of `w`), not interleaved;
+  - `similar(u, T, dims)` takes `(n_leaves, spatial...)`.
+
+  Flat collections and nested ones with different field counts are unchanged,
+  and so are `u.c`, `similar`, `copy`, broadcast, `synchronize_halo!`,
+  reductions, `gather_haloarray` (nested `NamedTuple`s) and HDF5 output
+  (groups of groups) of a nested collection.
+- **Breaking:** `MultiHaloArray` has four type parameters,
+  `MultiHaloArray{T,D,S,C}`; the layout parameter and the unexported
+  `HaloArrays.Stacked` and `HaloArrays.LeafAxis` are removed.
+- **Breaking:** `field_shape` is removed: it is always `(n,)` now. The number
+  of leaf fields is `size(u, 1)`; `length(siteview(u, I))` is the number of
+  fields of a flat collection.
 - **Breaking:** `FieldCollection` is no longer a name: `MultiHaloArray` is the
   collection type itself, not an alias, so dispatch on `MultiHaloArray` (or on
   `AbstractHaloCollection`).

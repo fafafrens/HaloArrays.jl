@@ -229,42 +229,50 @@ end
     end
     q = MultiHaloArray((; q1=q_arrays[1], q2=q_arrays[2]))
 
-    # A leaf next to a collection, or collections of different field shapes:
-    # the collection gets one axis over its leaves.
+    # One layout: a collection has one field axis over all its leaves, whatever
+    # the nesting and whether or not the field counts happen to be equal.
     @test size(MultiHaloArray((; rho=u, q))) == (3, 3, 2)
     @test size(MultiHaloArray((; a=q, b=MultiHaloArray((; x=copy(u), y=copy(u), z=copy(u)))))) == (5, 3, 2)
 
-    # Nested collections of equal field shape: one array whose field axes are
-    # the outer collection's followed by the inner ones.
+    # Nested collections with equal field counts: still one field axis (this
+    # used to be a second, stacked layout of size (2, 2, 3, 2)).
     p = MultiHaloArray((; p1=copy(u), p2=2 .* u))
     nested_fields = MultiHaloArray((; q, p))
     @test nested_fields isa MultiHaloArray
     @test eltype(nested_fields) == Float64
-    @test ndims(nested_fields) == 4
-    @test size(nested_fields) == (2, 2, 3, 2)
-    @test size(nested_fields, 4) == 2 && length(nested_fields) == 24
-    @test field_shape(nested_fields) == (2, 2) && HaloArrays.n_field(nested_fields) == 4
-    @test interior_size(nested_fields) == (2, 2, 3, 2)
-    @test storage_size(nested_fields) == (2, 2, 5, 4)
-    @test axes(nested_fields) == (Base.OneTo(2), Base.OneTo(2), Base.OneTo(3), Base.OneTo(2))
+    @test typeof(nested_fields) === MultiHaloArray{Float64,3,2,typeof(parent(nested_fields))}
+    @test ndims(nested_fields) == 3
+    @test size(nested_fields) == (4, 3, 2)
+    @test size(nested_fields, 3) == 2 && size(nested_fields, 4) == 1 && length(nested_fields) == 24
+    @test HaloArrays.n_field(nested_fields) == 4 == size(nested_fields, 1)
+    @test interior_size(nested_fields) == (4, 3, 2)
+    @test storage_size(nested_fields) == (4, 5, 4)
+    @test axes(nested_fields) == (Base.OneTo(4), Base.OneTo(3), Base.OneTo(2))
+    @test length(eachindex(nested_fields)) == 24
     @test all(==(1), halo_width(nested_fields))
     @test nested_fields[:q] === q && nested_fields.p === p
-    # full indexing: outer, inner, spatial
-    @test nested_fields[1, 2, 3, 1] == q[2][3, 1] == 231
-    @test nested_fields[2, 1, 1, 2] == u[1, 2]
-    nested_fields[2, 2, 1, 1] = 7.5
+    # indexing: leaf in declaration order (q1, q2, p1, p2), then spatial
+    @test nested_fields[2, 3, 1] == q[2][3, 1] == 231
+    @test nested_fields[3, 1, 2] == u[1, 2]
+    @test nested_fields[CartesianIndex(3, 1, 2)] == u[1, 2]
+    @test nested_fields[1] === q[1] && nested_fields[2] === q[2] && nested_fields[3] === p[1] && nested_fields[4] === p[2]
+    nested_fields[4, 1, 1] = 7.5
     @test p[2][1, 1] == 7.5
+    @test_throws BoundsError nested_fields[5]
+    @test_throws BoundsError nested_fields[0, 1, 1]
+    @test_throws BoundsError nested_fields[1, 2, 3, 1]      # the old stacked form
+    @test_throws BoundsError nested_fields[2, 2, 1, 1] = 1.0
     # site access takes one level: the sub-collection first
     @test_throws ArgumentError siteview(nested_fields, CartesianIndex(2, 2))
     sv = siteview(nested_fields.q, CartesianIndex(2, 2))   # storage index of cell (1, 1)
     @test size(sv) == (2,)
-    @test sv == [nested_fields[1, j, 1, 1] for j in 1:2]
+    @test sv == [nested_fields[j, 1, 1] for j in 1:2]
     sv[1] = 42.0
     @test q[1][1, 1] == 42.0
-    # fill_from_global_indices!: one value per leaf, column-major field order
+    # fill_from_global_indices!: one value per leaf, in declaration order
     fill_from_global_indices!(I -> (1.0, 2.0, 3.0, 4.0), nested_fields)
-    @test all(==(1.0), interior_view(q[1])) && all(==(2.0), interior_view(p[1]))
-    @test all(==(3.0), interior_view(q[2])) && all(==(4), interior_view(p[2]))
+    @test all(==(1.0), interior_view(q[1])) && all(==(2.0), interior_view(q[2]))
+    @test all(==(3.0), interior_view(p[1])) && all(==(4), interior_view(p[2]))
     fill_from_global_indices!(I -> I[1] + 10 * I[2], nested_fields)
     @test p[2][3, 2] == 23 && q[2][3, 2] == 23
     @test sum(nested_fields) == 4 * sum(i + 10j for i in 1:3, j in 1:2)
@@ -289,11 +297,13 @@ end
     @test keys(g) == (:q, :p) && keys(g.q) == (:q1, :q2) && size(g.q.q2) == (3, 2)
     @test g.q.q2[3, 1] == q[2][3, 1] && g.p.p1[1, 2] == p[1][1, 2]
     @test HaloArrays._spatial_ndims(nested_fields) == 2
-    # similar with explicit dims: container axes first, then the field's own dims
-    @test size(similar(nested_fields, Float32, (2, 2, 3, 2))) == (2, 2, 3, 2)
-    @test size(similar(nested_fields, (2, 2, 6, 4))) == (2, 2, 6, 4)
-    @test_throws DimensionMismatch similar(nested_fields, (3, 2, 3, 2))   # the outer field set cannot grow
-    @test_throws DimensionMismatch similar(nested_fields, (2, 3, 3, 2))   # nor the inner ones
+    # similar with explicit dims: the leaf count, then the spatial dims
+    sim = similar(nested_fields, Float32, (4, 3, 2))
+    @test size(sim) == (4, 3, 2) && eltype(sim) === Float32 && propertynames(sim) == (:q, :p) && sim.q isa MultiHaloArray
+    @test size(similar(nested_fields, (4, 6, 4))) == (4, 6, 4)
+    @test_throws DimensionMismatch similar(nested_fields, (5, 3, 2))      # the leaf count is fixed by the fields
+    @test_throws DimensionMismatch similar(nested_fields, (2, 2, 3, 2))   # the old stacked form
+    @test size(similar(nested_fields)) == size(nested_fields) && size(copy(nested_fields)) == (4, 3, 2)
     # raw storages: nested containers down to the leaves
     fs = field_storages(nested_fields)
     @test keys(fs) == (:q, :p) && fs.q[2] === parent(q[2]) && fs.p[1] === parent(p[1])
@@ -332,7 +342,7 @@ end
     @test any(x -> x == 22, fields)
 end
 
-@testset "MultiHaloArray of fields with different field shapes (one leaf axis)" begin
+@testset "MultiHaloArray of fields with different field counts (one leaf axis)" begin
     _calls(f::F, n, args::Tuple) where {F} = (s = 0.0; for _ in 1:n; s += f(args...); end; s)
     _allocation_free(f::F, args...) where {F} =
         (a = args; _calls(f, 1, a); @allocated(_calls(f, 1, a)) == @allocated(_calls(f, 1000, a)))
@@ -352,7 +362,7 @@ end
         r = MultiHaloArray((; rho, v, w))       # 1 + 4 + 6 leaves
         @test r isa MultiHaloArray
         @test ndims(r) == 3 && size(r) == (11, 6, 4) && length(r) == 11 * 24
-        @test field_shape(r) == (11,) && HaloArrays.n_field(r) == 11
+        @test HaloArrays.n_field(r) == 11 && typeof(r) === MultiHaloArray{Float64,3,2,typeof(parent(r))}
         @test axes(r, 1) == Base.OneTo(11)
 
         # leaves in declaration order, each field's leaves in its own order

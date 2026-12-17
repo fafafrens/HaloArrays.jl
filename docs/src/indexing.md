@@ -242,9 +242,14 @@ A face is named by [`Side`](@ref) (`1` the low end, `2` the high end) and
 
 ## Collection coordinates
 
-A [`MultiHaloArray`](@ref) has the field axes
-**first**, then the spatial axes: `size(state) == (field_shape(state)...,
-size(field)...)`. `eachindex(state)` uses this order.
+A [`MultiHaloArray`](@ref) has one field axis **first**, then the spatial axes:
+`size(state) == (n, size(field)...)`, `state[k]` is field `k` and
+`state[k, I...]` a cell of it. A collection whose fields are themselves
+collections (`MultiHaloArray((; c, w))`) has the same single field axis, over
+all its leaf fields in declaration order: with 4 fields in `c` and 6 in `w`,
+`size(state) == (10, size(field)...)`, `state[5]` is the first field of `w`,
+and the sub-collections are reached by name, `state.c` and `state.w`.
+`eachindex(state)` uses this order.
 
 The per-cell accessors take **spatial** indices only: `siteview(state, I)` with
 `I` a storage index, `fill_from_global_indices!(f, state)` with `f(I)` receiving

@@ -129,6 +129,9 @@ s = MultiHaloArray(LocalHaloArray, Float64, (32, 32), 1;
                    fields=(:E, :Mx, :My, :D), boundary_condition=:periodic)
 s = MultiHaloArray((; rho, mom))                      # from existing arrays
 s[2] === s.mom                                        # a field by position
+# fields may be collections: one field axis over all leaves, in declaration order
+u = MultiHaloArray((; c, w))                          # 4 + 6 fields: size(u) == (10, nx, ny)
+u.c, u.w, u[5] === u.w[1]                             # sitevector(u.c, I): site access takes one level
 # components used together at a cell: one array with static cells
 U = LocalHaloArray(SVector{4,Float32}, (16, 16, 16), 1; boundary_condition=:periodic)
 # independent copies (replicas): one more dimension of halo width 0

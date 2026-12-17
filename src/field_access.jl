@@ -20,7 +20,7 @@ declaration order, and a single `LocalHaloArray` or `HaloArray` a one-element
 vector. Site access takes **one level of fields**: a collection whose fields
 are themselves collections is refused with an `ArgumentError`; take the
 sub-collection first, `siteview(state.c, I)`.
-`size(q) == field_shape(state)` for collections, and `q[k]` is field `k`.
+`length(q)` is the number of fields, and `q[k]` is field `k`.
 Array-valued cell elements are preserved as one component, not flattened.
 
 There are three forms, and they give the same vector:
@@ -94,7 +94,7 @@ _check_one_level(fields) = _throw_nested_site()
 Base.parent(q::SiteView) = q.state
 Base.size(q::SiteView) = _site_size(q.state)
 @inline _site_size(::AbstractSingleHaloArray) = (1,)
-@inline _site_size(state::AbstractHaloCollection) = field_shape(state)
+@inline _site_size(state::AbstractHaloCollection) = (n_field(state),)
 Base.IndexStyle(::Type{<:SiteView}) = IndexLinear()
 
 Base.@propagate_inbounds function Base.getindex(q::SiteView{T}, k::Int) where {T}
