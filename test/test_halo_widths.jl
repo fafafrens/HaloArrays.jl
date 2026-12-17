@@ -33,7 +33,7 @@ using StaticArrays
         for d in 1:N, s in 1:2
             @test all(I -> parent(u)[I] == parent(r)[I + shift], ghosts(sz, w, s, d))
         end
-        @test interior_view(u) == interior_view(r)
+        @test interior_view(u) == interior_view(r) == [f(Tuple(I)) for I in CartesianIndices(sz)]   # the refresh leaves the interior alone
         @test u[ntuple(_ -> 2, N)...] == f(ntuple(_ -> 2, N))
         @test (@allocated synchronize_halo!(u)) == 0
 
@@ -169,7 +169,11 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
     cases = (((6, 4), (2, 1), (2, 2)), ((6, 4), (1, 0), (2, 2)), ((6, 4), (0, 2), (3, 1)), ((6, 4), (0, 0), (2, 2)),
              ((4, 4, 6), (2, 0, 1), (2, 2, 1)), ((4, 4, 6), (0, 0, 2), (1, 2, 2)), ((4, 4, 6), (1, 2, 3), (2, 1, 2)))
 
-    @testset "$(nameof(typeof(tb))) $sz widths $w tiles $td" for tb in (SerialBackend(), ThreadsBackend()), (sz, w, td) in cases
+    # The widths enter the tile exchange and the boundary fill, the thread backend
+    # only chooses how the tiles are visited (`tile_foreach` / `tile_mapreduce`):
+    # every case runs on the serial backend, the most general one also on tasks.
+    @testset "$(nameof(typeof(tb))) $sz widths $w tiles $td" for (tb, (sz, w, td)) in
+            (map(c -> SerialBackend() => c, cases)..., ThreadsBackend() => cases[end])
         N = length(sz); bc = bcs[1:N]; ts = sz .÷ td
         u = ThreadedHaloArray(Float64, ts, w; dims=td, boundary_condition=bc, thread_backend=tb)
         r = LocalHaloArray(Float64, sz, w; boundary_condition=bc)

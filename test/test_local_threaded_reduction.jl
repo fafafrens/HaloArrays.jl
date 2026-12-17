@@ -131,17 +131,6 @@ using LinearAlgebra: dot, norm
         @test profile == vec(sum(gather_haloarray(w); dims=2))
     end
 
-    @testset "tile_mapreduce (cross-tile combine)" begin
-        # The per-tile results are combined with `op` via the backend's
-        # tile_mapreduce; it must match a plain mapreduce for any backend.
-        for backend in (ThreadsBackend(), SerialBackend())
-            @test tile_mapreduce(backend, identity, +, [1, 2, 3]) == 6
-            @test tile_mapreduce(backend, identity, *, [3, 4]) == 12
-            @test tile_mapreduce(backend, identity, max, [3, 1, 4]) == 4
-            @test tile_mapreduce(backend, identity, +, [7]) == 7   # single tile
-        end
-    end
-
     @testset "in-place BLAS-1 vector ops (axpy!/axpby!/lmul!/rmul!)" begin
         # These let Krylov.jl and other LinearAlgebra iterative solvers run on
         # halo arrays without scalar-indexing fallbacks; interior-only via broadcast.

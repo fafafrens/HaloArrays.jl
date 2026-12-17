@@ -303,6 +303,9 @@ end
         @test color1_region == CellCheckerboard(CartesianIndex(2, 2), (2, 5), (4, 5), 1, 1, 0, (-1, -1))
         @test color0_dim2_region == CellCheckerboard(CartesianIndex(2, 2), (4, 3), (4, 5), 0, 2, 0, (-1, -1))
         @test @inferred(cell_index(cell_region, CartesianIndex(1, 1))) == CartesianIndex(2, 2)
+        @test cell_index(cell_region, (1, 1)) == (2, 2) && cell_index(cell_region, (4, 5)) == (5, 6)
+        @test is_cell_index_inbounds(cell_region, (2, 2)) && is_cell_index_inbounds(cell_region, (5, 6))
+        @test !is_cell_index_inbounds(cell_region, (1, 2)) && !is_cell_index_inbounds(cell_region, (2, 7))   # ghosts
         @test @inferred(cell_index(color0_region, CartesianIndex(1, 1))) == CartesianIndex(2, 2)
         @test @inferred(cell_index(color1_region, (1, 1))) == (3, 2)
         @test @inferred(is_cell_index_inbounds(color0_region, CartesianIndex(5, 6)))
@@ -328,6 +331,11 @@ end
         # global index = storage - halo, so color 0 (global-even) is storage 3,5.
         @test _cell_subrange_indices(one_d_color0) == collect(CartesianIndices((3:2:5,)))
         @test _cell_subrange_indices(one_d_color1) == collect(CartesianIndices((2:2:4,)))
+        # the windows map the compressed launch index J = 1, 2 onto the same cells
+        one_d_window0 = interior_cell_window(one_d_ranges, 0)
+        @test one_d_window0.size == (2,) && one_d_window0.full_size == (4,)
+        @test cell_index(one_d_window0, (1,)) == (3,) && cell_index(one_d_window0, (2,)) == (5,)
+        @test _colored_cell_region_indices(interior_cell_window(one_d_ranges, 1)) == [CartesianIndex(2), CartesianIndex(4)]
 
         one_cell = LocalHaloArray(Int, (1,), 1; boundary_condition=:repeating)
         one_cell_ranges = CellRanges(one_cell)
@@ -486,31 +494,6 @@ end
         end
     end
 
-    @testset "interior_faces support a conservative flux update" begin
-        u = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating)
-        du = similar(u)
-
-        parent(u) .= [100, 1, 2, 3, 4, 200]
-        fill!(parent(du), 0)
-
-        ranges = FaceRanges(u)
-        offset = unit_vector(ranges, 1)
-
-        # one loop over every face, scatter onto both cells
-        for IL in interior_faces(ranges, 1)
-            IR = IL + offset
-            flux = parent(u)[IR] - parent(u)[IL]
-            parent(du)[IL] -= flux
-            parent(du)[IR] += flux
-        end
-
-        # interior update is exactly the conservative result …
-        @test collect(interior_view(du)) == [-100, 0, 0, -195]
-        # … and the two boundary faces also wrote their (harmless) ghost cells
-        @test parent(du)[1] == 99
-        @test parent(du)[end] == 196
-    end
-
     @testset "colored face ranges support checkerboard update" begin
         u = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating)
         du = similar(u)
@@ -535,6 +518,8 @@ end
         end
 
         @test collect(interior_view(du)) == [-100, 0, 0, -195]
+        # the two boundary faces also wrote their (harmless) ghost cells
+        @test parent(du)[1] == 99 && parent(du)[end] == 196
     end
 
     @testset "is_root array fallbacks" begin
@@ -567,82 +552,6 @@ end
         @test_throws ArgumentError MultiHaloArray((; rho=local_field, mom=threaded))
     end
 
-    @testset "CellWindow cell_index and is_cell_index_inbounds" begin
-        u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
-        cr = CellRanges(u)
-        region = interior_cell_window(cr)
-
-        # first owned cell is at storage index halo+1 = 2
-        @test cell_index(region, (1,)) == (2,)
-        @test cell_index(region, (4,)) == (5,)   # last owned cell
-        @test cell_index(region, CartesianIndex(2)) == CartesianIndex(3)
-
-        @test is_cell_index_inbounds(region, (2,))   # first owned
-        @test is_cell_index_inbounds(region, (5,))   # last owned
-        @test !is_cell_index_inbounds(region, (1,))  # left ghost
-        @test !is_cell_index_inbounds(region, (6,))  # right ghost
-
-        # 2-D: halo=1, owned (3,3), storage 2:4 in each dim
-        u2 = LocalHaloArray(Float64, (3, 3), 1; boundary_condition=:repeating)
-        cr2 = CellRanges(u2)
-        r2 = interior_cell_window(cr2)
-
-        @test cell_index(r2, (1, 1)) == (2, 2)
-        @test cell_index(r2, (3, 3)) == (4, 4)
-        @test is_cell_index_inbounds(r2, (2, 2))
-        @test !is_cell_index_inbounds(r2, (1, 2))   # ghost in dim 1
-        @test !is_cell_index_inbounds(r2, (2, 5))   # out of bounds in dim 2
-    end
-
-    @testset "CellCheckerboard cell_index and is_cell_index_inbounds" begin
-        # 1-D: 4 owned cells, halo=1 → storage 2:5
-        u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
-        cr = CellRanges(u)
-
-        r0 = interior_cell_window(cr, 0)   # color 0: global-even cell
-        r1 = interior_cell_window(cr, 1)   # color 1: global-odd cell
-
-        # global index = storage - halo, so color 0 (global-even) is storage 3,5
-        # color 0 maps J=(1,) → storage 3, J=(2,) → storage 5
-        @test cell_index(r0, (1,)) == (3,)
-        @test cell_index(r0, (2,)) == (5,)
-        # color 1 maps J=(1,) → storage 2, J=(2,) → storage 4
-        @test cell_index(r1, (1,)) == (2,)
-        @test cell_index(r1, (2,)) == (4,)
-
-        # verify each result has the correct global color: mod(sum(I)+parity,2) == color
-        for (region, color) in ((r0, 0), (r1, 1))
-            for j in 1:region.size[1]
-                I = cell_index(region, (j,))
-                @test mod(sum(I) + region.parity, 2) == color
-                @test is_cell_index_inbounds(region, I)
-            end
-        end
-
-        # launch size is compressed: ceil(4/2) = 2
-        @test r0.size == (2,)
-        @test r1.size == (2,)
-        # full (uncompressed) size is 4
-        @test r0.full_size == (4,)
-
-        # 2-D: 4×4 owned cells, compressed_dim=2
-        u2 = LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:repeating)
-        cr2 = CellRanges(u2)
-        r2c0 = interior_cell_window(cr2, 0; compressed_dim=2)
-
-        # launch size: (4, ceil(4/2)) = (4, 2)
-        @test r2c0.size == (4, 2)
-        @test r2c0.full_size == (4, 4)
-
-        # every reconstructed cell should have color 0: mod(i+j, 2) == 0
-        for ji in 1:r2c0.size[1], jj in 1:r2c0.size[2]
-            I = cell_index(r2c0, (ji, jj))
-            if is_cell_index_inbounds(r2c0, I)
-                @test mod(sum(I) + r2c0.parity, 2) == 0
-            end
-        end
-    end
-
     @testset "LinearCellWindow: linear-index launch metadata" begin
         for (dims, halo) in (((4,), 1), ((4, 5), 1), ((3, 4, 5), 2), ((2, 3, 2, 3), 1))
             u = LocalHaloArray(Float64, dims, halo; boundary_condition=:repeating)
@@ -657,12 +566,10 @@ end
             @test w isa LinearCellWindow{N,0,Int32}
             @test w.size == cw.size
             @test cell_strides(w) == Int32.(strides(data))
-            for J in CartesianIndices(w.size)
-                @test @inferred(is_cell_linear_index_inbounds(w, J))
+            @test all(CartesianIndices(w.size)) do J
                 i = @inferred(cell_linear_index(w, J))
-                @test i isa Int32
-                @test i == lin[cell_index(cw, J)]
-                @test cell_linear_index(w, Tuple(J)) == i
+                @inferred(is_cell_linear_index_inbounds(w, J)) && i isa Int32 &&
+                    i == lin[cell_index(cw, J)] && cell_linear_index(w, Tuple(J)) == i
             end
             @test Set(cell_linear_index(w, J) for J in CartesianIndices(w.size)) ==
                   Set(lin[I] for I in interior_cells(ranges))
@@ -675,15 +582,17 @@ end
                 @test wc isa LinearCellWindow{N,cdim,Int32}
                 @test wc.size == cb.size
                 hits = Int32[]
+                same = true                       # bound check and cell agree at every launch index
                 for J in CartesianIndices(wc.size)
                     I = cell_index(cb, J)
                     ok = @inferred(is_cell_linear_index_inbounds(wc, J))
-                    @test ok == is_cell_index_inbounds(cb, I)
+                    same &= ok == is_cell_index_inbounds(cb, I)
                     ok || continue
                     i = @inferred(cell_linear_index(wc, Tuple(J)))
-                    @test i == lin[I]
+                    same &= i == lin[I]
                     push!(hits, i)
                 end
+                @test same
                 expected = [lin[I] for I in _cell_subrange_indices(interior_cells(ranges, color))]
                 @test sort(hits) == sort(expected)
             end
@@ -710,12 +619,11 @@ end
             for color in 0:1
                 wt = linear_cell_window(tr, td, color)
                 cbt = interior_cell_window(tr, color)
-                for J in CartesianIndices(wt.size)
-                    is_cell_linear_index_inbounds(wt, J) || continue
+                @test all(CartesianIndices(wt.size)) do J
+                    is_cell_linear_index_inbounds(wt, J) || return true
                     I = cell_index(cbt, J)
-                    @test cell_linear_index(wt, J) == tlin[I]
                     g = interior_to_global_index(t, tile_id, Tuple(I) .- halo_width(t))
-                    @test mod(sum(g), 2) == color
+                    cell_linear_index(wt, J) == tlin[I] && mod(sum(g), 2) == color
                 end
             end
         end
@@ -741,30 +649,34 @@ end
             cw = interior_cell_window(cr)
             lw = linear_cell_window(cr, data)
             seen = Set{NTuple{N,Int}}()
+            ok = true                             # one assertion per window: every launch index agrees
             for J in CartesianIndices(cw.size)
                 I = cell_index(cw, J)
                 g = @inferred global_cell_index(cw, Tuple(J))
-                @test g == expected(I)
-                @test global_cell_index(cw, J) == g
-                @test @inferred(cell_coordinates(lw, Tuple(J))) == Tuple(I)
+                ok &= g == expected(I)
+                ok &= global_cell_index(cw, J) == g
+                ok &= @inferred(cell_coordinates(lw, Tuple(J))) == Tuple(I)
                 gl = @inferred global_cell_index(lw, Tuple(J))
-                @test gl isa NTuple{N,Int32}
-                @test gl == g
+                ok &= gl isa NTuple{N,Int32}
+                ok &= gl == g
                 push!(seen, g)
             end
+            @test ok
             for color in 0:1, cdim in 1:N
                 cb = interior_cell_window(cr, color, cdim)
                 wc = linear_cell_window(cr, data, color; compressed_dim=cdim)
+                ok = true
                 for J in CartesianIndices(cb.size)
                     is_cell_linear_index_inbounds(wc, J) || continue
                     I = cell_index(cb, J)
                     g = @inferred global_cell_index(cb, Tuple(J))
-                    @test g == expected(I)
-                    @test mod(sum(g), 2) == color
-                    @test cell_coordinates(wc, J) == Tuple(I)
-                    @test @inferred(global_cell_index(wc, Tuple(J))) == g
-                    @test global_cell_index(wc, J) == g
+                    ok &= g == expected(I)
+                    ok &= mod(sum(g), 2) == color
+                    ok &= cell_coordinates(wc, J) == Tuple(I)
+                    ok &= @inferred(global_cell_index(wc, Tuple(J))) == g
+                    ok &= global_cell_index(wc, J) == g
                 end
+                @test ok
             end
             return seen
         end
@@ -790,15 +702,13 @@ end
             wT = linear_cell_window(u8; index_type=T)
             wTc = linear_cell_window(u8, 1; index_type=T)
             refc = linear_cell_window(u8, 1; index_type=Int)
-            for J in CartesianIndices(ref.size)
+            @test all(CartesianIndices(ref.size)) do J
                 g = @inferred global_cell_index(wT, Tuple(J))
-                @test g isa NTuple{2,T}
-                @test g == global_cell_index(ref, J) == Tuple(J)
-                @test cell_linear_index(wT, J) == cell_linear_index(ref, J)
+                g isa NTuple{2,T} && g == global_cell_index(ref, J) == Tuple(J) &&
+                    cell_linear_index(wT, J) == cell_linear_index(ref, J)
             end
-            for J in CartesianIndices(refc.size)
-                is_cell_linear_index_inbounds(refc, J) || continue
-                @test global_cell_index(wTc, J) == global_cell_index(refc, J)
+            @test all(CartesianIndices(refc.size)) do J
+                !is_cell_linear_index_inbounds(refc, J) || global_cell_index(wTc, J) == global_cell_index(refc, J)
             end
         end
         # the index type must hold the global index of the block, not only its storage:

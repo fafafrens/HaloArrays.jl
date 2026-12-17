@@ -4,6 +4,8 @@ using LinearSolve
 using OrdinaryDiffEq
 using LinearAlgebra
 using LinearSolve.SciMLOperators: FunctionOperator
+using StaticArrays: SVector
+using DiffEqBase: NonNumberEltypeError
 using HaloArrays: Krylov
 
 # Matrix-free -∇² (SPD, homogeneous Dirichlet) on a 2-D halo array, as a
@@ -400,4 +402,27 @@ end
             @test_skip isempty(LinearSolve.algorithm_interface_issues(alg))
         end
     end
+end
+
+# A struct cell that is not a Number (the vector-space contract is not needed:
+# the solve is refused before the state is used).
+struct _NonNumberCell
+    a::Float64
+end
+Base.zero(::Type{_NonNumberCell}) = _NonNumberCell(0.0)
+
+@testset "OrdinaryDiffEq refuses non-Number cells with SciML's own error" begin
+    # DiffEqBase applies this check only to a plain Array state; without the
+    # extension's guard a halo array of SVector cells failed deep in the
+    # solver's initialization instead.
+    decay!(du, u, p, t) = (du .= -u; nothing)
+    v = LocalHaloArray(SVector{3,Float64}, (4,), 1; boundary_condition=:periodic)
+    fill!(v, SVector(1.0, 2.0, 3.0))
+    @test_throws NonNumberEltypeError solve(ODEProblem(decay!, v, (0.0, 1.0)), Tsit5())
+    c = LocalHaloArray(_NonNumberCell, (4,), 1; boundary_condition=:periodic)
+    @test_throws NonNumberEltypeError solve(ODEProblem(decay!, c, (0.0, 1.0)), Tsit5())
+    w = LocalHaloArray(Float64, (4,), 1; boundary_condition=:periodic)
+    fill!(w, 2.0)
+    sol = solve(ODEProblem(decay!, w, (0.0, 1.0)), Tsit5(); reltol=1e-8, abstol=1e-10)
+    @test norm(sol.u[end]) ≈ exp(-1.0) * norm(w) rtol=1e-6
 end

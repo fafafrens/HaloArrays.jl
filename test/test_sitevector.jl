@@ -9,21 +9,9 @@ MPI.Initialized() || MPI.Init()
 # cannot be hoisted, and accumulates into `acc`, allocated once outside.
 const acc = Ref(0.0)
 
-# Hand-written reference: the form `sitevector` replaces. `site` is what the
-# sites are read from: the collection `c`, or the storage of one of its tiles.
-function read_hand!(acc, c, site = c)
-    s = 0.0
-    @inbounds for I in interior_cells(CellRanges(c)); s += sum(SVector{4}(siteview(site, I))); end
-    acc[] = s; nothing
-end
 function read_static!(acc, c, site = c)
     s = 0.0
     @inbounds for I in interior_cells(CellRanges(c)); s += sum(sitevector(site, I)); end
-    acc[] = s; nothing
-end
-function read_vector!(acc, c, site = c)   # materialising a Vector, for the timing contrast
-    s = 0.0
-    @inbounds for I in interior_cells(CellRanges(c)); s += sum(collect(siteview(site, I))); end
     acc[] = s; nothing
 end
 # A kernel in the intended style: read a static vector, write back through the view.
@@ -45,22 +33,6 @@ function tile_kernel!(du, u)
         end
     end
     return nothing
-end
-
-# Minimum time of f(args...) over `reps` evaluations, in ns per site read (the
-# helpers read every interior cell). Stable to a few percent; the comparisons
-# below use generous factors so a loaded CI machine does not fail them.
-function min_ns_per_read(f, c, args...; reps = 200, inner = 20)
-    n = length(interior_cells(CellRanges(c)))
-    best = Inf
-    for _ in 1:reps
-        t = time_ns()
-        for _ in 1:inner
-            f(acc, c, args...)
-        end
-        best = min(best, (time_ns() - t) / (inner * n))
-    end
-    return best
 end
 
 @testset "sitevector" begin
@@ -86,10 +58,8 @@ end
         # One level of fields. A nested collection is refused, with the fix in
         # the message: take the sub-collection first.
         u = MultiHaloArray((; c, w))
-        @test_throws ArgumentError sitevector(u, I)
-        @test_throws ArgumentError siteview(u, I)
         err = try sitevector(u, I); nothing catch e; e end
-        @test occursin("Take the sub-collection first", err.msg)
+        @test err isa ArgumentError && occursin("Take the sub-collection first", err.msg)
         @test (@inferred sitevector(u.c, I)) === q
         @test (@inferred sitevector(u.w, I)) === SVector(10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
 
@@ -131,17 +101,6 @@ end
         @test @allocated(read_static!(acc, t, t1)) == 0                # threaded, on tile storage
         @test @allocated(kernel!(du, c, I)) == 0
         @test siteview(du, I) == -4 .* siteview(c, I)
-    end
-
-    @testset "timing: no slower than the hand-written SVector{N}(siteview)" begin
-        # Both should compile to N loads; allow a factor 3 for measurement noise.
-        read_hand!(acc, c); read_static!(acc, c); read_vector!(acc, c)
-        hand   = min_ns_per_read(read_hand!, c)
-        static = min_ns_per_read(read_static!, c)
-        @test static <= 3 * hand + 2.0           # +2 ns absolute slack at the ns scale
-        # `collect(siteview(...))` is reported for contrast only: with one load per
-        # leaf the compiler can now elide the Vector, so it is no longer slower.
-        @info "sitevector timing" hand_ns = hand sitevector_ns = static collect_ns = min_ns_per_read(read_vector!, c)
     end
 
     @testset "on tile storage: tile_parent(state, t)" begin

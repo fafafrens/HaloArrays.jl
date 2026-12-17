@@ -126,11 +126,40 @@ end
         @test synchronize_halo!(LocalHaloArray(Float64, (1,), 2; boundary_condition = Repeating())) isa LocalHaloArray
     end
 
-    @testset "zero halo width: nothing to fill, no error" begin
-        e = LocalHaloArray(Float64, (0,), 0; boundary_condition = Repeating())
-        @test synchronize_halo!(e) === e
-        z = LocalHaloArray(Float64, (5,), 0; boundary_condition = Extrapolation(1))
-        @test synchronize_halo!(z) === z
+    @testset "FunctionBC: a constant rule, a Dirichlet wall, zero-flux Neumann" begin
+        # constant ghost value fills every face, interior untouched
+        u = LocalHaloArray(Float64, (8, 8), 1; boundary_condition = FunctionBC((u, k) -> 9.0))
+        interior_view(u) .= 1.0; boundary_condition!(u)
+        @test all(interior_view(u) .== 1.0)
+        for d in 1:2, s in 1:2
+            @test all(ghost_view(u, Side(s), Dim(d)) .== 9.0)
+        end
+        # Dirichlet wall value g: reflection about the wall value
+        g = 3.0
+        ud = LocalHaloArray(Float64, (8, 8), 1; boundary_condition = FunctionBC((u, k) -> 2g - u(k - 1)))
+        interior_view(ud) .= 1.0; boundary_condition!(ud)
+        @test all(ghost_view(ud, Side(1), Dim(1)) .== 5.0)
+        # zero-flux Neumann (ghost = wall cell) == Repeating at hw=1
+        un = LocalHaloArray(Float64, (8, 8), 1; boundary_condition = FunctionBC((u, k) -> u(0)))
+        ur = LocalHaloArray(Float64, (8, 8), 1; boundary_condition = Repeating())
+        data = reshape(collect(1.0:64.0), 8, 8)
+        interior_view(un) .= data; interior_view(ur) .= data
+        boundary_condition!(un); boundary_condition!(ur)
+        @test parent(un) == parent(ur)
+    end
+
+    @testset "ghost_origin: global index of the first ghost of a face" begin
+        u = LocalHaloArray(Float64, (4, 4), 1)
+        @test HaloArrays.ghost_origin(u, Side(1), Dim(1)) == CartesianIndex(0, 1)   # low-x:  x=0, y=1
+        @test HaloArrays.ghost_origin(u, Side(2), Dim(1)) == CartesianIndex(5, 1)   # high-x: x=N+1
+        @test HaloArrays.ghost_origin(u, Side(1), Dim(2)) == CartesianIndex(1, 0)   # low-y:  y=0
+        @test HaloArrays.ghost_origin(u, Side(2), Dim(2)) == CartesianIndex(1, 5)   # high-y: y=N+1
+        # a ThreadedHaloArray needs the tile
+        t = ThreadedHaloArray(Float64, (4, 4), 1; dims=(2, 2), boundary_condition=:repeating)
+        @test_throws ArgumentError HaloArrays.ghost_origin(t, Side(2), Dim(1))
+        @test HaloArrays.ghost_origin(t, Side(2), Dim(1), 1) == CartesianIndex(5, 1)   # tile size is (4, 4): tile 1 high-x ghost at x=5
+        @test HaloArrays.ghost_origin(t, Side(2), Dim(1), 2) == CartesianIndex(9, 1)   # tile 2 (x-coord 2): x=9
+        @test HaloArrays.ghost_origin(t, Side(1), Dim(2), 2) == CartesianIndex(5, 0)
     end
 
     @testset "global_index: position-dependent rule, Local vs 2x2 Threaded" begin

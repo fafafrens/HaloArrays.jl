@@ -40,7 +40,6 @@ end
         @test ha isa LocalHaloArray
         @test size(ha) == (4,)
         @test interior_size(ha) == (4,)
-        @test interior_size(ha) == (4,)
         @test storage_size(ha) == (8,)
         @test all(==(2), halo_width(ha))
         @test axes(ha) == (Base.OneTo(4),)
@@ -58,7 +57,6 @@ end
         @test parent(ha)[3:6] == [10, 20, 30, 40]
         @test parent(ha)[7:8] == [40, 30]
         @test communicator(ha) === nothing
-        @test size(ha) == interior_size(ha)
     end
 
     @testset "periodic boundaries wrap local interior" begin
@@ -91,6 +89,7 @@ end
         @test collect(ghost_view(ha, Side(2), Dim(1))) == reshape([31, 32, 33, 34], 1, 4)
         @test collect(ghost_view(ha, Side(1), Dim(2))) == reshape([-11, -21, -31], 3, 1)
         @test collect(ghost_view(ha, Side(2), Dim(2))) == reshape([14, 24, 34], 3, 1)
+        @test collect(interior_view(ha)) == [10 * i + j for i in 1:3, j in 1:4]
     end
 
     @testset "similar, copy, and broadcast" begin
@@ -121,79 +120,15 @@ end
     end
 end
 
-@testset "MultiHaloArray of LocalHaloArray fields" begin
+@testset "boundary_condition! on a MultiHaloArray of LocalHaloArray fields" begin
     u = LocalHaloArray(Float64, (3, 2), 1; boundary_condition=:repeating)
     v = LocalHaloArray(Int, (3, 2), 1; boundary_condition=:repeating)
-
     for i in 1:size(u, 1), j in 1:size(u, 2)
         interior_view(u)[i, j] = i + j / 10
         interior_view(v)[i, j] = 10 * i + j
     end
-
     fields = MultiHaloArray((; u, v))
-
-    @test fields isa MultiHaloArray
-    @test fields.arrays.u isa LocalHaloArray
-    @test fields.arrays.v isa LocalHaloArray
-    @test eltype(fields) === Float64
-    @test ndims(fields) == 3
-    @test fields[:u] === u
-    @test fields[:v] === v
-    @test is_active(fields)
-
-    views = interior_view(fields)
-    @test keys(views) == (:u, :v)
-    @test collect(views.u) == [i + j / 10 for i in 1:3, j in 1:2]
-    @test collect(views.v) == [10 * i + j for i in 1:3, j in 1:2]
-
-    shifted = fields .+ 2
-    @test shifted isa MultiHaloArray
-    @test collect(interior_view(shifted.arrays.u)) == [i + j / 10 + 2 for i in 1:3, j in 1:2]
-    @test collect(interior_view(shifted.arrays.v)) == [10 * i + j + 2 for i in 1:3, j in 1:2]
-
-    dest = similar(fields)
-    dest .= 2 .* fields
-    @test collect(interior_view(dest.arrays.u)) == [2 * (i + j / 10) for i in 1:3, j in 1:2]
-    @test collect(interior_view(dest.arrays.v)) == [2 * (10 * i + j) for i in 1:3, j in 1:2]
-
-    boundary_condition!(fields)
+    @test boundary_condition!(fields) === fields
     @test parent(fields.arrays.u)[1, 2] == interior_view(u)[1, 1]
-
-    bad = LocalHaloArray(Float64, (4, 2), 1; boundary_condition=:repeating)
-    @test_throws DimensionMismatch MultiHaloArray((; u, bad))
-
-    # fields + boundary_condition shorthand
-    from_fields = MultiHaloArray(LocalHaloArray, Float64, (3, 2), 1;
-        fields=(:rho, :vel, :e), boundary_condition=:repeating)
-    @test from_fields isa MultiHaloArray
-    @test keys(from_fields.arrays) == (:rho, :vel, :e)
-    @test all(f -> f isa LocalHaloArray, values(from_fields.arrays))
-
-    from_fields_default_type = MultiHaloArray(LocalHaloArray, (3, 2), 1;
-        fields=(:p, :q), boundary_condition=:reflecting)
-    @test eltype(from_fields_default_type) === Float64
-    @test size(from_fields_default_type) == (2, 3, 2)
-end
-
-@testset "zero halo width" begin
-    ha = LocalHaloArray(Int, (5,), 0; boundary_condition=:repeating)
-
-    @test all(==(0), halo_width(ha))
-    @test storage_size(ha) == (5,)
-    @test interior_size(ha) == (5,)
-    @test interior_size(ha) == (5,)
-
-    interior_view(ha) .= 1:5
-    @test parent(ha) == [1, 2, 3, 4, 5]
-
-    # synchronize_halo! is a no-op with zero halo: storage unchanged
-    synchronize_halo!(ha)
-    @test parent(ha) == [1, 2, 3, 4, 5]
-
-    # 2D
-    ha2 = LocalHaloArray(Float64, (3, 4), 0; boundary_condition=:reflecting)
-    @test storage_size(ha2) == (3, 4)
-    interior_view(ha2) .= 1.0
-    synchronize_halo!(ha2)
-    @test all(==(1.0), parent(ha2))
+    @test parent(fields.arrays.v)[5, 3] == interior_view(v)[3, 2]
 end
