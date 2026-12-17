@@ -55,10 +55,12 @@ CellRanges(b::HaloBlock) = _cells(b)
 # The element type of the cells: of the one array, or the common type of the
 # fields of a collection. Computed from the storage type while the method is
 # generated, so it is a constant for any number of fields.
-Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
-@generated _block_eltype(::Type{S}) where {S} = _storage_eltype(S)
+# (`_storage_eltype` is called by the generator, so it is defined first: a
+# generator only sees the methods that exist when the generated function is defined.)
 _storage_eltype(::Type{A}) where {A<:DenseArray} = eltype(A)
 _storage_eltype(::Type{F}) where {F<:_TileFields} = promote_type(map(_storage_eltype, fieldtypes(F))...)
+@generated _block_eltype(::Type{S}) where {S} = _storage_eltype(S)
+Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
 
 # The faces of a block follow from its cells: along `dim` the lower cells run
 # from one before the first owned cell to the last one.

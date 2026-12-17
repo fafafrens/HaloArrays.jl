@@ -296,15 +296,20 @@ using StaticArrays
         other = cell_geometry(LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic), axes2)
         @test_throws DimensionMismatch foreach_block((s, gb) -> nothing, u, other)
 
-        # no allocation, with the geometry in the kernel
-        content(u, g) = mapreduce_block(+, u, g) do s, gb
-            acc = zero(eltype(s))
-            @inbounds for I in interior_cells(s)
-                acc += s[I] * cell_volume(gb, I) * face_area(gb, Dim(1), I)
+        # no allocation, with the geometry in the kernel. The measured call
+        # returns nothing: `@allocated` of a call returning a Float64 counts its
+        # box on Julia 1.10.
+        function weighted!(out, u, g)
+            out[] = mapreduce_block(+, u, g) do s, gb
+                acc = zero(eltype(s))
+                @inbounds for I in interior_cells(s)
+                    acc += s[I] * cell_volume(gb, I) * face_area(gb, Dim(1), I)
+                end
+                acc
             end
-            acc
+            return nothing
         end
-        content_alloc(u, g) = (content(u, g); @allocated content(u, g))
+        content_alloc(u, g) = (out = Ref(0.0); weighted!(out, u, g); @allocated weighted!(out, u, g))
         g = cell_geometry(u, axes2; system=Polar())
         @test content_alloc(u, g) == 0
         ts = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend())
