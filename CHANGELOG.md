@@ -140,6 +140,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is always a vector, `SiteView{T,C,I} <: AbstractVector{T}`.
 
 ### Changed
+- `benchmark/README.md`: every reference number is measured again
+  (2026-12-17, Apple M4 Max, the state that becomes 0.19.0) and no longer
+  includes the trailing barrier of the old MPI timer. New references: the HDF5
+  append to an existing file, the coloured sweeps of the GPU linear cell
+  window. The README's performance table follows.
 - Examples are written with block loops: one `foreach_block` /
   `mapreduce_block` kernel per stencil, flux loop and diagnostic, the same on
   `LocalHaloArray`, `ThreadedHaloArray` and MPI `HaloArray`, in place of
