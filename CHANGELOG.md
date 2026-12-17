@@ -14,6 +14,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tiles (threading goes through the array's thread backend). Initial
   conditions use `fill_from_global_indices!`. `burgers_mpi_1d.jl` reuses the
   kernels of `burgers_1d.jl`. Results are unchanged.
+- No example uses `ArrayOfHaloArray`. An SU(2) link is one `SVector{4,Float32}`
+  cell and the two link directions are the fields of a `MultiHaloArray` (CPU
+  and Metal; same output, the Metal sweep 1.6 to 1.9 times faster); the scalar
+  heat bath stores its replicas along a third dimension of halo width 0; the
+  acoustics state is a `MultiHaloArray` with fields `p` and `u`; the tutorials
+  show static cells for vector and tensor fields.
 
 ### Fixed
 - Benchmarks (`benchmark/`): the MPI timer stops its clock before the trailing

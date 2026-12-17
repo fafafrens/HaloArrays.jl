@@ -13,7 +13,7 @@
 # the interior) and sets the INCOMING one to zero — a rule that mixes BOTH fields,
 # so it cannot be expressed as an independent per-field boundary condition.
 #
-# We store (p, u) as an ArrayOfHaloArray, mark the x-boundaries `:noboundary`
+# We store (p, u) as a MultiHaloArray with fields `p` and `u`, mark the x-boundaries `:noboundary`
 # (so synchronize_halo! leaves them alone), and fill them with a coupled BC.
 # ============================================================
 
@@ -72,9 +72,9 @@ function run_acoustics(; nx=400, ρ=1.0, c=1.0, cfl=0.8, nt=900)
     bc = AcousticOutflow(ρ, c)
 
     # both x-ends opt out of the per-field BC; we fill them with the coupled BC
-    state = ArrayOfHaloArray(LocalHaloArray, Float64, (2,), (nx,), 1;
-        boundary_condition=((:noboundary, :noboundary),))
-    p, u = eachfield(state)
+    state = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1;
+        fields=(:p, :u), boundary_condition=((:noboundary, :noboundary),))
+    p, u = state.p, state.u
 
     # a right-moving Gaussian pulse: set u = p/(ρc) so w⁻ = p − ρc·u = 0
     for i in 1:nx

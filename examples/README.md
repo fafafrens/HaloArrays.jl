@@ -199,8 +199,9 @@ backend spreads the tiles over the threads there are.
 ## Lattice field theory (`lattice/`)
 
 A 2-D free scalar field heat-bath update with checkerboard sweeps and periodic
-halos. The local/threaded version also shows named (`MultiHaloArray`) and indexed
-(`ArrayOfHaloArray`) field collections:
+halos, one kernel for the local, threaded and MPI arrays. Both versions also run
+two named fields (`MultiHaloArray`) and four independent replicas stored along
+a third dimension of halo width 0:
 
 ```bash
 julia --project=examples examples/lattice/scalar_local_threaded_2d.jl
@@ -218,9 +219,10 @@ julia --project=examples examples/lattice/su2_wilson_metal_2d.jl
 ```
 
 2-D pure SU(2) Wilson plaquette Metropolis on the CPU with both `LocalHaloArray`
-and `ThreadedHaloArray`. Gauge links are an `ArrayOfHaloArray` of field shape
-`(4, 2)` (quaternion component × link direction). Choose a lattice size divisible
-by the number of threads:
+and `ThreadedHaloArray`. A gauge link is one cell of type `SVector{4,Float32}`
+(a unit quaternion), and the two link directions are the fields `x` and `y` of a
+`MultiHaloArray`; the Metal version uses the same layout. Choose a lattice size
+divisible by the tile grid:
 
 ```bash
 julia --project=examples examples/lattice/su2_wilson_local_threaded_2d.jl
