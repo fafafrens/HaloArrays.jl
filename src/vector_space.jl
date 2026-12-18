@@ -163,22 +163,22 @@ end
 @inline _interior_map!(f::F, dest::AbstractArray, rng::Tuple, src::AbstractArray) where {F} =
     (@views dest[rng...] .= f.(dest[rng...], src[rng...]); nothing)
 
-# Per-tile driving goes through `_foreach_tile` (abstract_haloarray.jl, next to
-# the one-tile decomposition trait it is built on). The two-array kernels index
+# One kernel per block (`foreach_block`): the storage and the
+# interior range come from the block. The two-array kernels index
 # BOTH parents with x's range under @inbounds, so they must pass the shared
 # geometry guard first (an unchecked mismatch is an out-of-bounds read/write).
 LinearAlgebra.rmul!(x::AbstractSingleHaloArray, s::Number) =
-    (_foreach_tile(t -> _interior_map!(v -> v * s, tile_parent(x, t), interior_range(x, t)), x); x)
+    (foreach_block(b -> _interior_map!(v -> v * s, parent(b), _interior_range(b)), x); x)
 LinearAlgebra.lmul!(s::Number, x::AbstractSingleHaloArray) =           # s on the left: not `rmul!` for a non-commutative cell type
-    (_foreach_tile(t -> _interior_map!(v -> s * v, tile_parent(x, t), interior_range(x, t)), x); x)
+    (foreach_block(b -> _interior_map!(v -> s * v, parent(b), _interior_range(b)), x); x)
 function LinearAlgebra.axpy!(s::Number, x::AbstractSingleHaloArray, y::AbstractSingleHaloArray)
     _check_same_geometry(x, y, "axpy!")
-    _foreach_tile(t -> _interior_map!((yv, xv) -> yv + s * xv, tile_parent(y, t), interior_range(x, t), tile_parent(x, t)), x)
+    foreach_block((bx, by) -> _interior_map!((yv, xv) -> yv + s * xv, parent(by), _interior_range(bx), parent(bx)), x, y)
     return y
 end
 function LinearAlgebra.axpby!(s::Number, x::AbstractSingleHaloArray, t::Number, y::AbstractSingleHaloArray)
     _check_same_geometry(x, y, "axpby!")
-    _foreach_tile(tt -> _interior_map!((yv, xv) -> s * xv + t * yv, tile_parent(y, tt), interior_range(x, tt), tile_parent(x, tt)), x)
+    foreach_block((bx, by) -> _interior_map!((yv, xv) -> s * xv + t * yv, parent(by), _interior_range(bx), parent(bx)), x, y)
     return y
 end
 

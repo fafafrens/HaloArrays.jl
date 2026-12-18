@@ -78,6 +78,11 @@ interior_faces(b::HaloBlock, ::Dim{D}) where {D} = interior_faces(b, D)
 interior_faces(b::HaloBlock, dim::Int, color::Integer) = interior_faces(FaceRanges(b), dim, color)
 interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_faces(b, D, color)
 
+# The interior of a single-array block as one array: for work that is not cell
+# by cell (a broadcast, a BLAS call, a reduction of Base).
+@inline _interior_range(b::HaloBlock) = _cells(b).owned_cells.indices
+@inline interior_view(b::HaloBlock{<:AbstractArray}) = view(_storage(b), _interior_range(b)...)
+
 # Kernel windows and checkerboards of the block: the same launch metadata the
 # ranges give, so one object hands out every kind of loop region.
 @inline interior_cell_window(b::HaloBlock, args...; kwargs...) = interior_cell_window(_cells(b), args...; kwargs...)
@@ -111,6 +116,12 @@ Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_s
 
 # The block of one field of a collection.
 @inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> HaloBlock(s, _cells(b)), _storage(b))
+# The same as a plain tuple, unrolled for any number of fields: for the package's own field walks.
+struct _FieldBlock{C}
+    cells::C
+end
+@inline (fb::_FieldBlock)(storage) = HaloBlock(storage, fb.cells)
+@inline _field_blocks(b::HaloBlock{<:_TileFields}) = _static_map(_FieldBlock(_cells(b)), _field_tuple(_storage(b)))
 @inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = HaloBlock(getproperty(_storage(b), name), _cells(b))
 Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
 
@@ -225,6 +236,68 @@ function Base.show(io::IO, g::_GeometryBlock)
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
 end
 
+# ---- block loops inside the package -------------------------------------------
+# The bulk operations (BLAS-1, `fill!`, `copyto!`, `map!`, the local part of the
+# reductions) are block loops too: one kernel per block, on the storage and the
+# ranges the block carries, so nothing below the drivers names a tile.
+
+# `foreach_block` gives every array the ranges of the first one, because a
+# stencil uses one index in all of them, and so refuses different halo widths.
+# `map!`, the reductions over several arrays and `==` match arrays by their
+# INTERIORS only and accept different widths: there each array gets a block
+# with its own ranges (the callers check the interiors, `_check_interiors`).
+@inline _interior_blocks(arrays::Tuple, t) = map(a -> _block(a, CellRanges(a, t), t), arrays)
+@inline _foreach_interior_block(f::F, arrays::Tuple) where {F} =
+    (_foreach_tile(t -> (f(_interior_blocks(arrays, t)...); nothing), first(arrays)); nothing)
+@inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
+    _mapreduce_tile(t -> f(_interior_blocks(arrays, t)...), op, first(arrays))
+
+# The fields of a block, one after the other: `f` gets the single-array block of
+# each field from every argument. A plain array is its own only field; a field
+# that is a collection contributes its own fields, in declaration order, so `f`
+# always receives single arrays.
+@inline _foreach_field(f::F, b::HaloBlock, others::Vararg{HaloBlock,N}) where {F,N} =
+    (_static_map(f, _leaf_blocks(b), map(_leaf_blocks, others)...); nothing)
+@inline _leaf_blocks(b::HaloBlock{<:AbstractArray}) = (b,)
+@inline _leaf_blocks(b::HaloBlock) = _static_map(_FieldBlock(_cells(b)), _leaf_storages(_storage(b)))
+
+# The arrays of a block's storage as one flat tuple, whatever the nesting. The
+# walk over the nesting is done on the TYPE, while the method is generated, and
+# leaves one `getfield` chain per array: a walk that recurses at run time (a
+# collection calling itself on its sub-collections) is not inferred with two or
+# more arguments in step, and allocated.
+_leaf_paths(::Type, path) = Any[path]
+function _leaf_paths(::Type{S}, path) where {S<:_TileFields}
+    paths = Any[]
+    for i in 1:fieldcount(S)
+        append!(paths, _leaf_paths(fieldtype(S, i), :(getfield($path, $i))))
+    end
+    return paths
+end
+@generated function _leaf_storages(storage::_TileFields)
+    return :(Base.@_inline_meta; tuple($(_leaf_paths(storage, :storage)...)))
+end
+
+# The field walk as the kernel of a block loop: `foreach_block(_EachField(f), arrays...)`.
+# A callable type, not a closure around `_foreach_field`: that closure was
+# inlined or not depending on what had been compiled before (352 B per block
+# when not). The kernel `f` itself may be a closure.
+struct _EachField{F}
+    f::F
+end
+@inline (each::_EachField)(b, others::Vararg{Any,N}) where {N} = _foreach_field(each.f, b, others...)
+
+# The kernels of `fill!` and `map!` on the interior of one field (callable types
+# for the same reason).
+struct _FillInterior{V}
+    value::V
+end
+@inline (k::_FillInterior)(b) = (fill!(interior_view(b), k.value); nothing)
+struct _MapInterior{F}
+    f::F
+end
+@inline (k::_MapInterior)(dest, src::Vararg{Any,N}) where {N} = (map!(k.f, interior_view(dest), map(interior_view, src)...); nothing)
+
 """
     foreach_block(f, arrays...)
 
@@ -307,8 +380,13 @@ end
 ```
 """
 function mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
+    return _global(_local_mapreduce_block(f, op, u, others...), op, communicator(_block_fields(u)))
+end
+
+# The part of the reduction this process does: over its blocks, not over the
+# ranks. The reductions of the package (`sum`, `dot`, ...) end in `_global` themselves.
+@inline function _local_mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
     arrays = (u, others...)
     ref = _checked_block_reference(arrays)
-    r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
-    return _global(r, op, communicator(ref))
+    return _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
 end

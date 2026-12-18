@@ -21,6 +21,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with one method for every backend where there were two; timings unchanged.
 
 ### Added
+- `interior_view(block)`: the interior of a single-array block as one array,
+  for work that is not cell by cell (a broadcast, a BLAS call, a reduction of
+  Base) inside `foreach_block` / `mapreduce_block`.
 - `PerBlock`: one value for each block of a block loop, for the state a kernel
   must not share with the blocks running beside it (a random number generator,
   a scratch buffer). `PerBlock(f, u)` builds one value per block of `u`;
@@ -52,6 +55,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- The bulk operations (`fill!`, `copyto!`, `map!`, `rmul!`, `lmul!`, `axpy!`,
+  `axpby!`, `fill_from_global_indices!`) and the local part of every reduction
+  (`sum`, `mapreduce`, `dot`, `norm`, `any`, `all`, `==`) are block loops inside
+  the package: each kernel takes its storage and its interior from a `HaloBlock`
+  instead of a tile number, and all but `map!`, `==` and the reductions over
+  several arrays (which accept arrays of different halo width) run through
+  `foreach_block` itself. Results and speed are unchanged; on a task-threaded
+  array a call allocates about 190 B more (0 B on single-block and serial
+  arrays, as before). Broadcast still has its own path.
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
   applies `f` to every block and reduces the results over the tiles and, on an
   MPI `HaloArray`, over the ranks. It used to stop at the process. On MPI every
@@ -62,6 +74,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helpers.
 
 ### Fixed
+- A collection whose fields are collections no longer allocates in `map!` with
+  two or more sources (about 1 kB per call before), nor, on Julia 1.10 and
+  depending on what had been compiled earlier, in `foreach_block` and the bulk
+  operations built on it: `tile_parent` of a collection and the field walk of
+  the bulk operations resolve the nesting from the type instead of calling
+  themselves on the sub-collections.
 - A reduction with a combining function of your own (`mapreduce(f, op, u)`
   with an `op` other than `+`, `*`, `min`, `max`, `&`, `|`, `xor`, for example
   one that combines tuples) threw on an MPI `HaloArray` on ARM and PowerPC
