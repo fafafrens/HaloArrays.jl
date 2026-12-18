@@ -47,6 +47,8 @@ common API isn't buried among the advanced kernel and threading internals.
   same on every backend, no tile number; start every loop here
 - [`mapreduce_block`](@ref) — the same with a result, reduced over the whole
   domain (tiles and MPI ranks)
+- [`PerBlock`](@ref) — one value per block (a random number generator, a
+  scratch buffer), handed to the kernel of that block
 - [`interior_cells`](@ref) — the cells a block owns, all or one checkerboard
   colour, for stencils, source terms and in-place sweeps
 - [`face_pairs`](@ref) — the faces along one direction as pairs of cells, for

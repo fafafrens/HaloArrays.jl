@@ -256,6 +256,37 @@ also gives the loop regions of its block (`interior_cells(gb)`,
 `face_pairs(gb, d)`, `unit_vector(gb, d)`, `global_index(gb, I)`), so a kernel
 that needs only the geometry takes only the geometry.
 
+## State of a block
+
+Blocks of a threaded array run at the same time, so a kernel must not share a
+random number generator or a scratch buffer with the kernels of the other
+blocks. A [`PerBlock`](@ref) holds one value for each block; pass it after
+the arrays and the kernel receives the value of its block:
+
+```julia
+rngs = PerBlock(b -> MersenneTwister(seed + b), phi)     # f(b) once per block, b = 1, 2, …
+work = PerBlock(b -> zeros(16), phi)                     # one buffer per block
+
+for color in (0, 1)
+    foreach_block(phi, rngs, work) do s, rng, w          # the generator and the buffer of this block
+        e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+        @inbounds for cells in interior_cells(s, color), I in cells
+            mean = kappa * (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2]) / denom
+            s[I] = mean + sigma * randn(rng)
+        end
+    end
+    synchronize_halo!(phi)
+end
+```
+
+The values are built once, outside the loop, so a buffer costs no allocation
+per sweep. A `LocalHaloArray` and each MPI rank are one block (seed by rank
+yourself, `seed + MPI.Comm_rank(comm)`); a `ThreadedHaloArray` has one per
+tile. The random stream therefore follows the decomposition: for numbers that
+do not depend on it, key a counter-based generator on
+[`global_index`](@ref)`(s, I)`, as in [Global position in a kernel](@ref).
+[`mapreduce_block`](@ref) takes a `PerBlock` in the same way.
+
 ## On a GPU
 
 On device storage the block is launched, not looped. The blocks go into a
@@ -403,6 +434,7 @@ and the check returns `true`.
 | the same with a parallel scatter and no atomics | `face_pairs(s, d, color)`; `interior_face_window(s, d, color)` on a GPU |
 | all fields of a collection at one cell | `sitevector(s, I)` to read, `siteview(s, I)` to write |
 | a sum, norm or profile that reads neighbours or several fields | `mapreduce_block` |
+| a generator or a scratch buffer of the block | `PerBlock(f, u)`, passed after the arrays |
 | metric factors | pass the `CellGeometry` to the same call: `cell_volume(gb, I)`, `face_area(gb, d, I)` |
 | nearest-neighbour stencil on a GPU | `linear_cell_window(s)` with `cell_strides` |
 

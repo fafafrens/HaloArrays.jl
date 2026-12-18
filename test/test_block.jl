@@ -2,6 +2,7 @@ using Test
 using MPI
 using HaloArrays
 using StaticArrays
+using Random
 
 @testset "block loops" begin
     flux(UL, UR) = 0.5 * (UL + UR) - 0.5 * (UR - UL)
@@ -343,6 +344,79 @@ using StaticArrays
         @test content_alloc(u, g) == 0
         ts = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend())
         @test content_alloc(ts, cell_geometry(ts, axes2; system=Polar())) == 0
+    end
+
+    @testset "one value per block" begin
+        makers = (("Local", () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)),
+                  ("Threaded 2×2", () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic)),
+                  ("Threaded serial", () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic,
+                                                              thread_backend=SerialBackend())))
+        function noise_block!(u, rngs)
+            foreach_block(u, rngs) do s, rng
+                @inbounds for I in interior_cells(s)
+                    s[I] = randn(rng)
+                end
+            end
+        end
+        function noise_peel!(u, rngs)
+            for t in 1:tile_count(u)
+                s = tile_parent(u, t)
+                @inbounds for I in interior_cells(CellRanges(u, t))
+                    s[I] = randn(rngs[t])
+                end
+            end
+        end
+        # a scratch buffer per block: the row sums of the block, written back
+        function with_buffer!(d, u, work)
+            foreach_block(d, u, work) do out, s, w
+                fill!(w, 0)
+                @inbounds for I in interior_cells(s)
+                    w[1] += s[I]
+                end
+                @inbounds for I in interior_cells(s)
+                    out[I] = w[1]
+                end
+            end
+        end
+        @testset "$name" for (name, mk) in makers
+            u, v = mk(), mk()
+            rngs = PerBlock(b -> MersenneTwister(100 + b), u)
+            @test length(rngs) == tile_count(u) == length(parent(rngs))
+            @test occursin("PerBlock", repr(rngs))
+            noise_block!(u, rngs)
+            noise_peel!(v, [MersenneTwister(100 + t) for t in 1:tile_count(v)])
+            @test gather_haloarray(u) == gather_haloarray(v)       # the kernel got the value of ITS block
+
+            d = mk()
+            with_buffer!(d, u, PerBlock(b -> zeros(1), u))
+            sums = [sum(interior_view(u, t)) for t in 1:tile_count(u)]
+            @test all(t -> all(==(sums[t]), interior_view(d, t)), 1:tile_count(u))
+
+            # in a reduction, and built from values or from a collection or a geometry
+            weights = PerBlock(collect(1.0:tile_count(u)))
+            total = mapreduce_block(+, u, weights) do s, w
+                acc = 0.0
+                for I in interior_cells(s)
+                    acc += w * s[I]
+                end
+                acc
+            end
+            @test total ≈ sum(t * sums[t] for t in 1:tile_count(u))
+            m = MultiHaloArray((; a = u, b = v))
+            @test length(PerBlock(identity, m)) == tile_count(u)
+            g = cell_geometry(u, UniformAxis(0, 1), UniformAxis(0, 1))
+            @test parent(PerBlock(identity, g)) == 1:tile_count(u)
+
+            # a count that does not match the blocks of the loop is refused
+            @test_throws DimensionMismatch foreach_block((s, x) -> nothing, u, PerBlock(zeros(tile_count(u) + 1)))
+            @test_throws DimensionMismatch mapreduce_block((s, x) -> 0.0, +, u, PerBlock(zeros(tile_count(u) + 1)))
+        end
+        # a PerBlock cannot lead: the first argument gives the blocks
+        @test_throws MethodError foreach_block(identity, PerBlock([1]))
+
+        noise_alloc(u, rngs) = (noise_block!(u, rngs); @allocated noise_block!(u, rngs))
+        ul = makers[1][2](); @test noise_alloc(ul, PerBlock(b -> MersenneTwister(b), ul)) == 0
+        us = makers[3][2](); @test noise_alloc(us, PerBlock(b -> MersenneTwister(b), us)) == 0
     end
 
     @testset "no allocation on single-block and serial-threaded arrays" begin

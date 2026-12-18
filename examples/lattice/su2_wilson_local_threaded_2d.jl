@@ -110,18 +110,17 @@ Base.@propagate_inbounds function metropolis_link!(Uμ, Uν, I, eμ, eν, params
     return nothing
 end
 
-# One colour of the links along μ, every tile with its own random stream. The
-# colour is the parity of the global index, so tiles agree at their seams and
+# One colour of the links along μ, every block with its own random stream. The
+# colour is the parity of the global index, so blocks agree at their seams and
 # links of one colour and direction do not enter each other's staples.
-function update_links!(U, rngs, params, μ::Int, color::Int)
+function update_links!(U, rngs::PerBlock, params, μ::Int, color::Int)
     ν = 3 - μ
-    eμ, eν = unit_vector(U, μ), unit_vector(U, ν)
 
-    tile_foreach(U) do t
-        links = values(tile_parent(U, t))                 # (x, y): indexed by direction
+    foreach_block(U, rngs) do s, rng                      # the generator of this block
+        links = eachfield(s)                              # (x, y): indexed by direction
         Uμ, Uν = links[μ], links[ν]
-        rng = rngs[t]
-        for cells in interior_cells(CellRanges(U, t), color)
+        eμ, eν = unit_vector(s, μ), unit_vector(s, ν)
+        for cells in interior_cells(s, color)
             @inbounds for I in cells
                 metropolis_link!(Uμ, Uν, I, eμ, eν, params, rng)
             end
@@ -131,7 +130,7 @@ function update_links!(U, rngs, params, μ::Int, color::Int)
     return U
 end
 
-# `rngs` holds one generator per tile (one in all for a LocalHaloArray).
+# `rngs` holds one generator per block (one in all for a LocalHaloArray).
 function su2_wilson_sweep!(U, rngs, params)
     for μ in 1:2, color in 0:1
         update_links!(U, rngs, params, μ, color)
@@ -174,7 +173,7 @@ end
 function run_local_su2_wilson_2d(; n=(32, 32), nsweeps=100, measure_every=20,
         beta=2.0f0, proposal_eps=0.35f0, seed=1234)
     U = initialize_su2_links_2d(LocalHaloArray, n, 1)
-    rngs = [MersenneTwister(seed)]
+    rngs = PerBlock(_ -> MersenneTwister(seed), U)
     params = SU2WilsonCPUParams(beta=Float32(beta), proposal_eps=Float32(proposal_eps))
 
     @printf("2D pure SU(2) Wilson Metropolis with LocalHaloArray\n")
@@ -191,7 +190,7 @@ function run_threaded_su2_wilson_2d(; n=(32, 32), nsweeps=100, measure_every=20,
         beta=2.0f0, proposal_eps=0.35f0, seed=1234,
         tile_dims=(1, Base.Threads.nthreads()))
     U = initialize_su2_links_2d(ThreadedHaloArray, n, 1; tile_dims)
-    rngs = [MersenneTwister(seed + t) for t in 1:tile_count(U)]
+    rngs = PerBlock(t -> MersenneTwister(seed + t), U)
     params = SU2WilsonCPUParams(beta=Float32(beta), proposal_eps=Float32(proposal_eps))
 
     @printf("2D pure SU(2) Wilson Metropolis with ThreadedHaloArray\n")

@@ -21,6 +21,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with one method for every backend where there were two; timings unchanged.
 
 ### Added
+- `PerBlock`: one value for each block of a block loop, for the state a kernel
+  must not share with the blocks running beside it (a random number generator,
+  a scratch buffer). `PerBlock(f, u)` builds one value per block of `u`;
+  passed to `foreach_block` or `mapreduce_block` after the arrays, the kernel
+  receives the value of its block, so such kernels need no tile number. The
+  values persist between loops. `lattice/scalar_common.jl` and
+  `lattice/su2_wilson_local_threaded_2d.jl` are written this way.
 - `foreach_block` and `mapreduce_block` take a `CellGeometry` among their
   arguments and hand the kernel the geometry of the block: the same type, read
   with the storage index of the loop and no tile number

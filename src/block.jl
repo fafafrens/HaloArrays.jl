@@ -150,21 +150,59 @@ function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
 end
 
 # What a block loop accepts: arrays, collections, and the geometry of their grid.
-# One value per block (a random generator, a scratch buffer): the kernel gets
-# the value of its block.
+"""
+    PerBlock(f, u)
+    PerBlock(values::AbstractVector)
+
+One value for each block of a block loop: the state a kernel must not share
+with the kernels of the other blocks, which run at the same time. A random
+number generator and a scratch buffer are the two usual cases.
+
+`PerBlock(f, u)` calls `f(b)` once for each block `b = 1, 2, …` of `u` (an
+array, a collection or a [`CellGeometry`](@ref)) and keeps the results;
+`PerBlock(values)` wraps values you built. Pass it to [`foreach_block`](@ref)
+or [`mapreduce_block`](@ref) after the arrays, and the kernel receives the
+value of its block in that position:
+
+```julia
+rngs = PerBlock(b -> MersenneTwister(seed + b), phi)
+work = PerBlock(b -> zeros(16), phi)
+
+foreach_block(phi, rngs, work) do s, rng, w       # the generator and the buffer of this block
+    for I in interior_cells(s)
+        s[I] += randn(rng)
+    end
+end
+```
+
+A `LocalHaloArray` and each rank of an MPI `HaloArray` are one block, a
+`ThreadedHaloArray` has one per tile; the count must match the arrays of the
+loop, else the loop is refused before the kernel runs. The kernel gets the
+value itself, so state it replaces (a counter, not a buffer it fills) goes in
+a `Ref`. The values live as long as the `PerBlock`: build it once and a
+generator continues its stream, a buffer keeps its memory, from one loop to
+the next. `parent(p)` is the vector of values.
+"""
 struct PerBlock{V<:AbstractVector}
     values::V
 end
-PerBlock(f, u::HaloArrayField) = PerBlock([f(t) for t in 1:tile_count(u)])
+Base.parent(p::PerBlock) = p.values
+Base.length(p::PerBlock) = length(p.values)
+Base.show(io::IO, p::PerBlock) = print(io, "PerBlock of ", length(p), " ", eltype(p.values))
 @inline _block(p::PerBlock, cells::CellRanges, t) = @inbounds p.values[t]
 
-_check_one_block_argument(ref, p::PerBlock, k) = length(p.values) == tile_count(ref) ||
-    throw(DimensionMismatch("block loop: argument $k holds $(length(p.values)) values, the first argument has $(tile_count(ref)) blocks"))
+# What a block loop accepts: arrays, collections and the geometry of their
+# grid, which give blocks, and per-block values after the first of them.
 const _BlockArgument = Union{HaloArrayField,CellGeometry}
-const _BlockExtra = Union{_BlockArgument,PerBlock}
+const _LoopArgument = Union{_BlockArgument,PerBlock}
 @inline _block_fields(a::HaloArrayField) = a
 @inline _block_fields(g::CellGeometry) = parent(g)
 @inline _block(a::HaloArrayField, cells::CellRanges, t) = HaloBlock(tile_parent(a, t), cells)
+# The number of blocks a loop over `u` runs: the one place that says a block is a tile.
+@inline _block_count(u) = tile_count(_block_fields(u))
+PerBlock(f, u::_BlockArgument) = PerBlock(map(f, 1:_block_count(u)))
+_check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) || throw(DimensionMismatch(
+    "block loop: argument $k holds $(length(p)) values, the first argument has $(_block_count(ref)) blocks"))
 # The geometry of one block: the same type and the same metric helpers, on the
 # storage of the block, so a kernel writes `cell_volume(g, I)` on every backend.
 @inline _block(g::CellGeometry, cells::CellRanges, t) =
@@ -222,8 +260,12 @@ The arrays must lay out their cells alike (same block size and halo width, and
 on threaded arrays the same tiling and thread backend), since one storage index
 addresses all of them; anything else is refused. Fill the ghost cells with
 [`synchronize_halo!`](@ref) before the loop, as always.
+
+State that each block needs for itself, a random number generator or a scratch
+buffer, goes in a [`PerBlock`](@ref) after the arrays; a
+[`CellGeometry`](@ref) among the arguments arrives as the geometry of the block.
 """
-function foreach_block(f::F, u::_BlockArgument, others::Vararg{_BlockExtra,N}) where {F,N}
+function foreach_block(f::F, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,N}
     arrays = (u, others...)
     ref = _checked_block_reference(arrays)
     _foreach_tile(t -> (f(_blocks(arrays, CellRanges(ref, t), t)...); nothing), ref)
@@ -264,7 +306,7 @@ total = mapreduce_block(+, u) do b
 end
 ```
 """
-function mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_BlockArgument,N}) where {F,OP,N}
+function mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
     arrays = (u, others...)
     ref = _checked_block_reference(arrays)
     r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
