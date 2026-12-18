@@ -1,9 +1,9 @@
 using Base.Broadcast: Broadcasted, broadcastable, BroadcastStyle, AbstractArrayStyle, DefaultArrayStyle
 
-# Broadcasting over a MultiHaloArray: the
-# style and its shared precedence rules live in interior_broadcast.jl; each
-# field is broadcast on its own, with collection operands replaced by their
-# i-th field and single-block arrays by their interior views.
+# Broadcasting over a MultiHaloArray: the style, its shared precedence rules
+# and the execution (`_broadcast!`) live in interior_broadcast.jl. This file
+# adds what a collection needs: the walk over its arrays and the selection of
+# the matching field of every collection operand.
 
 Broadcast.BroadcastStyle(::Type{<:MultiHaloArray{T,D}}) where {T,D} = MultiHaloArrayStyle{D}()
 # A single halo array mixed with a collection: the single-array style wins
@@ -16,78 +16,40 @@ Broadcast.BroadcastStyle(::ThreadedHaloArrayStyle{M}, ::MultiHaloArrayStyle{Ndim
 
 Broadcast.broadcastable(x::MultiHaloArray) = x
 
-_field_leaf(x::MultiHaloArray, ::Val{i}) where {i} = _fields(x)[i]   # static index: a field tuple of mixed types
-_field_leaf(x::_SingleBlock, i) = interior_view(x)
-_field_leaf(x, i) = x
+# One step into a collection: field `i` out of `n`, both in the type.
+struct _FieldAt{i,n} end
 
-# Every collection operand must have the destination's number of fields.
-function _check_field_count(x::MultiHaloArray, n)
-    nf = length(_fields(x))
-    nf == n || throw(DimensionMismatch("collection broadcast: operand has $nf fields, destination has $n"))
-    return nothing
-end
-_check_field_count(x, n) = nothing
-
-# The broadcast for field `i`: every collection operand replaced by its field.
-@inline _field_broadcast(bc_flat::Broadcasted, i) =
-    _map_operands(x -> _field_leaf(x, i), bc_flat, MultiHaloArrayStyle)
-
-# `g(field, broadcast_for_that_field)` for every field. A field tuple pairs each
-# field with its position as a type (`Val(1)`, `Val(2)`, ...), so every field
-# and its operands are picked statically: fields of different types (boundary
-# conditions are type parameters) stay inferred, and the walk is allocation-free
-# for any number of fields.
-@inline _field_positions(::Tuple{Vararg{Any,N}}) where {N} = ntuple(Val, Val(N))
-@inline function _each_field_broadcast(g::G, out::Tuple, bc_flat::Broadcasted) where {G}
-    _static_map((field, position) -> (g(field, _field_broadcast(bc_flat, position)); nothing), out, _field_positions(out))
-    return nothing
+# Every array of a collection, with the path of steps that leads to it: the
+# nesting is read from the type (`_leaves`), so the walk is one call per array
+# for any number of fields, any mix of field types and any depth.
+@generated function _foreach_leaf(f::F, c::MultiHaloArray) where {F}
+    calls = [:(f($array, ($((:(_FieldAt{$i,$n}()) for (i, n) in path)...),))) for (array, path) in _leaves(c, :c, ())]
+    return quote
+        Base.@_inline_meta
+        $(calls...)
+        nothing
+    end
 end
 
-# Run `op!(field, broadcast_for_that_field)` for every field of `dest`; the
-# backend of the fields decides the order of the two loops.
-@inline function _each_field!(op!::F, dest::MultiHaloArray, bc::Broadcasted) where {F}
-    _run_fields!(halo_backend(dest), op!, dest, Broadcast.flatten(bc))
-    return dest
+# The broadcast for the array at `path`: every collection operand follows the
+# path as far as it is a collection (so a collection of plain fields pairs
+# with the sub-collections of a nested destination, and a single halo array,
+# a plain array or a scalar applies to every array), and must have the
+# destination's number of fields at each step.
+@inline _leaf_tree(bc_flat::Broadcasted, path::Tuple{_FieldAt,Vararg{_FieldAt}}) =
+    _map_operands(x -> _operand_at(x, path), bc_flat, MultiHaloArrayStyle)
+@inline _operand_at(x, path) = x
+@inline _operand_at(x::MultiHaloArray, ::Tuple{}) = x
+@inline function _operand_at(x::MultiHaloArray, path::Tuple{_FieldAt{i,n},Vararg{_FieldAt}}) where {i,n}
+    fields = _fields(x)
+    length(fields) == n || throw(DimensionMismatch(
+        "collection broadcast: operand has $(length(fields)) fields, destination has $n"))
+    return _operand_at(fields[i], Base.tail(path))
 end
 
-# Single-block fields have one tile each: field by field. A nested field checks
-# its own operands when `op!` reaches it.
-@inline function _run_fields!(::AbstractHaloBackend, op!::F, dest::MultiHaloArray, bc_flat::Broadcasted) where {F}
-    out = _fields(dest)
-    foreach(x -> _check_field_count(x, length(out)), bc_flat.args)
-    _each_field_broadcast(op!, out, bc_flat)
-    return nothing
-end
-# Threaded fields: ONE tile sweep with the fields inside each tile, so a state
-# of n fields starts the thread backend once per broadcast instead of n times.
-# The tiles run in tasks, so every nesting level is checked before the sweep.
-@inline function _run_fields!(::ThreadedHaloBackend, op!::F, dest::MultiHaloArray, bc_flat::Broadcasted) where {F}
-    _check_field_counts(dest, bc_flat)
-    _foreach_tile(t -> _tile_fields!(op!, dest, bc_flat, t), dest)
-    return nothing
-end
-
-function _check_field_counts(dest::MultiHaloArray, bc_flat::Broadcasted)
-    out = _fields(dest)
-    foreach(x -> _check_field_count(x, length(out)), bc_flat.args)
-    _check_nested_counts(out, bc_flat)
-    return nothing
-end
-_check_field_counts(dest, bc) = nothing
-# Only fields that are collections have operands of their own to count.
-_check_nested_counts(out, bc_flat) = _each_field_broadcast(_check_field_counts, out, bc_flat)
-_check_nested_counts(::Tuple{Vararg{AbstractSingleHaloArray}}, bc_flat) = nothing
-
-@inline _tile_fields!(op!::F, dest::MultiHaloArray, bc_flat::Broadcasted, t) where {F} =
-    _each_field_broadcast((field, bc) -> _tile_fields!(op!, field, bc, t), _fields(dest), bc_flat)
-@inline _tile_fields!(op!::F, dest::ThreadedHaloArray, bc_flat::Broadcasted, t) where {F} =
-    (op!(interior_view(dest, t), unpack_ha_tile(bc_flat, t, dest)); nothing)
-
-@inline Base.copyto!(dest::MultiHaloArray, bc::Broadcasted{<:MultiHaloArrayStyle}) =
-    _each_field!(copyto!, dest, bc)
-@inline Base.copy(bc::Broadcasted{<:MultiHaloArrayStyle}) = _each_field!(copyto!, similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
-Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) =
-    _each_field!(Broadcast.materialize!, dest, bc)
+@inline Base.copyto!(dest::MultiHaloArray, bc::Broadcasted{<:MultiHaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
+@inline Base.copy(bc::Broadcasted{<:MultiHaloArrayStyle}) = copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
+Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) = _broadcast!(Broadcast.materialize!, dest, bc)
 
 Base.similar(bc::Broadcasted{<:MultiHaloArrayStyle}, ::Type{T}) where {T} =
     similar(_find_operand(MultiHaloArray, bc), T)

@@ -246,11 +246,13 @@ end
 # `map!`, the reductions over several arrays and `==` match arrays by their
 # INTERIORS only and accept different widths: there each array gets a block
 # with its own ranges (the callers check the interiors, `_check_interiors`).
+# The kernel gets the blocks as ONE tuple: the number of arrays is open here,
+# and a closure with a splatted argument (`do d, s...`) allocates.
 @inline _interior_blocks(arrays::Tuple, t) = map(a -> _block(a, CellRanges(a, t), t), arrays)
 @inline _foreach_interior_block(f::F, arrays::Tuple) where {F} =
-    (_foreach_tile(t -> (f(_interior_blocks(arrays, t)...); nothing), first(arrays)); nothing)
+    (_foreach_tile(t -> (f(_interior_blocks(arrays, t)); nothing), first(arrays)); nothing)
 @inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
-    _mapreduce_tile(t -> f(_interior_blocks(arrays, t)...), op, first(arrays))
+    _mapreduce_tile(t -> f(_interior_blocks(arrays, t)), op, first(arrays))
 
 # The fields of a block, one after the other: `f` gets the single-array block of
 # each field from every argument. A plain array is its own only field; a field
@@ -258,45 +260,20 @@ end
 # always receives single arrays.
 @inline _foreach_field(f::F, b::HaloBlock, others::Vararg{HaloBlock,N}) where {F,N} =
     (_static_map(f, _leaf_blocks(b), map(_leaf_blocks, others)...); nothing)
+# The same for a tuple of blocks: `f` gets the tuple of their matching fields.
+@inline _foreach_field(f::F, blocks::Tuple{Vararg{HaloBlock}}) where {F} =
+    (_static_map(_AsTuple(f), map(_leaf_blocks, blocks)...); nothing)
+struct _AsTuple{F}
+    f::F
+end
+@inline (g::_AsTuple)(xs::Vararg{Any,N}) where {N} = g.f(xs)
 @inline _leaf_blocks(b::HaloBlock{<:AbstractArray}) = (b,)
-@inline _leaf_blocks(b::HaloBlock) = _static_map(_FieldBlock(_cells(b)), _leaf_storages(_storage(b)))
+@inline _leaf_blocks(b::HaloBlock) = _static_map(_FieldBlock(_cells(b)), _flat_storages(_storage(b)))
 
-# The arrays of a block's storage as one flat tuple, whatever the nesting. The
-# walk over the nesting is done on the TYPE, while the method is generated, and
-# leaves one `getfield` chain per array: a walk that recurses at run time (a
-# collection calling itself on its sub-collections) is not inferred with two or
-# more arguments in step, and allocated.
-_leaf_paths(::Type, path) = Any[path]
-function _leaf_paths(::Type{S}, path) where {S<:_TileFields}
-    paths = Any[]
-    for i in 1:fieldcount(S)
-        append!(paths, _leaf_paths(fieldtype(S, i), :(getfield($path, $i))))
-    end
-    return paths
+# The arrays of a block's storage as one flat tuple, whatever the nesting (`_leaves`).
+@generated function _flat_storages(storage::_TileFields)
+    return :(Base.@_inline_meta; tuple($(first.(_leaves(storage, :storage, ()))...)))
 end
-@generated function _leaf_storages(storage::_TileFields)
-    return :(Base.@_inline_meta; tuple($(_leaf_paths(storage, :storage)...)))
-end
-
-# The field walk as the kernel of a block loop: `foreach_block(_EachField(f), arrays...)`.
-# A callable type, not a closure around `_foreach_field`: that closure was
-# inlined or not depending on what had been compiled before (352 B per block
-# when not). The kernel `f` itself may be a closure.
-struct _EachField{F}
-    f::F
-end
-@inline (each::_EachField)(b, others::Vararg{Any,N}) where {N} = _foreach_field(each.f, b, others...)
-
-# The kernels of `fill!` and `map!` on the interior of one field (callable types
-# for the same reason).
-struct _FillInterior{V}
-    value::V
-end
-@inline (k::_FillInterior)(b) = (fill!(interior_view(b), k.value); nothing)
-struct _MapInterior{F}
-    f::F
-end
-@inline (k::_MapInterior)(dest, src::Vararg{Any,N}) where {N} = (map!(k.f, interior_view(dest), map(interior_view, src)...); nothing)
 
 """
     foreach_block(f, arrays...)

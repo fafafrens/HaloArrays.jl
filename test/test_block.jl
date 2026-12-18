@@ -457,6 +457,7 @@ using Random
         map_alloc(d, a, b) = (map!(+, d, a, b); @allocated map!(+, d, a, b))
         axpy_alloc(a, b) = (HaloArrays.axpy!(2.0, a, b); @allocated HaloArrays.axpy!(2.0, a, b))
         fill_alloc(a) = (fill!(a, 1.0); @allocated fill!(a, 1.0))
+        broadcast_alloc(d, a, b) = (d .= a .+ 2 .* b; @allocated(d .= a .+ 2 .* b))
         bulk_single() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
         bulk_fields() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
         bulk_tiled() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
@@ -469,11 +470,14 @@ using Random
             @test map!(*, d, a, b) === d
             @test all(==(6.0), interior_view(d.z.a)) && all(==(15.0), interior_view(d.a.w.c)) && all(==(6.0), interior_view(d.a.w.d))
             @test sum(d) == 48 * (11 * 6.0 + 15.0)
+            d .= a .- 2 .* b                     # one broadcast path for every destination, nested too
+            @test all(==(-4.0), interior_view(d.z.a)) && all(==(-1.0), interior_view(d.a.w.c))
         end
         for make in (bulk_single, bulk_fields, bulk_tiled, bulk_nested, bulk_deep)
             @test map_alloc(make(), make(), make()) == 0
             @test axpy_alloc(make(), make()) == 0
             @test fill_alloc(make()) == 0
+            @test broadcast_alloc(make(), make(), make()) == 0
         end
     end
 end

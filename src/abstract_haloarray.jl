@@ -376,7 +376,11 @@ call [`synchronize_halo!`](@ref) before a stencil reads them. Use
 `fill!(parent(u), value)` to overwrite the raw storage including ghosts.
 """
 function Base.fill!(halo::HaloArrayField, value)
-    foreach_block(_EachField(_FillInterior(value)), halo)
+    foreach_block(halo) do b
+        _foreach_field(b) do field
+            fill!(interior_view(field), value)
+        end
+    end
     return halo
 end
 # One block of the fill: an array fills its interior, a collection each of its
@@ -503,7 +507,11 @@ function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloC
 end
 function _map!(f::F, dest, src::Tuple) where {F}
     _check_interiors(dest, src, "map!")
-    _foreach_interior_block(_EachField(_MapInterior(f)), (dest, src...))    # halo widths may differ
+    _foreach_interior_block((dest, src...)) do blocks                    # halo widths may differ
+        _foreach_field(blocks) do fields                                 # (dest, sources...) of one field
+            map!(f, map(interior_view, fields)...)
+        end
+    end
     return dest
 end
 
@@ -632,6 +640,25 @@ end
         Base.Cartesian.@nexprs $(N - 1) i -> acc = op(acc, f(t[i + 1]))
         return acc
     end
+end
+
+# The arrays of a nested field container, found on its TYPE: one entry
+# `(expression, path)` per array, in declaration order, where the expression
+# reaches the array from `x` and the path lists, level by level, which field was
+# taken and out of how many. The generated walkers (the storage of a block, the
+# leaves of a collection) are built from it, so nothing walks the nesting at run
+# time: a method that calls itself on its sub-collections is inferred or not
+# depending on what was compiled before, and allocates when it is not.
+# Containers add a method (tuples of fields here, `MultiHaloArray` in its file);
+# it must exist before a generated function that uses it is defined.
+_leaves(::Type, x, path::Tuple) = Any[(x, path)]
+function _leaves(::Type{S}, x, path::Tuple) where {S<:Union{Tuple,NamedTuple}}
+    n = fieldcount(S)
+    leaves = Any[]
+    for i in 1:n
+        append!(leaves, _leaves(fieldtype(S, i), :(getfield($x, $i)), (path..., (i, n))))
+    end
+    return leaves
 end
 
 @inline function _check_global_scalar_indices(halo::AbstractHaloArray{T,N}, I::Tuple) where {T,N}
