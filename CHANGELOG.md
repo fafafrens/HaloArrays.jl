@@ -13,6 +13,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tile storage underneath are one closing section, *Ranges and storage by
   hand*. The guide, *Index spaces*, *Good habits* and the essentials list
   follow. No code change.
+- The GPU examples (`heat/cpu_vs_gpu_2d.jl`, `heat/multigpu_mpi_2d.jl`, the
+  three Metal lattice examples, `tutorials/gpu.jl`) launch their kernels from
+  `foreach_block`: the block goes into the kernel and its window is the
+  launch. The benchmarks `bench_cylindrical_threaded.jl`,
+  `bench_relhydro_mu0_2d.jl` and the heat solver harness use block loops,
+  with one method for every backend where there were two; timings unchanged.
 
 ### Added
 - `foreach_block` and `mapreduce_block` take a `CellGeometry` among their

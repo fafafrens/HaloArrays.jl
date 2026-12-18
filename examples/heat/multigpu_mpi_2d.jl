@@ -119,9 +119,10 @@ end
 
 function step!(unew, u, kernel!, backend; dx2inv)
     synchronize_halo!(u)                              # GPU↔GPU (or rank↔rank) exchange
-    region = interior_cell_window(CellRanges(u))
-    any(==(0), region.size) && return nothing
-    kernel!(parent(unew), parent(u), dx2inv, region; ndrange = region.size)
+    foreach_block(unew, u) do out, s                  # this rank's block of each array
+        region = interior_cell_window(s)
+        any(==(0), region.size) || kernel!(out, s, dx2inv, region; ndrange = region.size)
+    end
     KA.synchronize(backend)
     return nothing
 end

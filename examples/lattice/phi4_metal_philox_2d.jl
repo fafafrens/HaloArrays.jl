@@ -167,29 +167,18 @@ end
 # ----------------------------
 
 function phi4_sweep!(kernel!, backend, phi, params, key::UInt64, sweep::Integer)
-    ranges = CellRanges(phi)
-
     for color in 0:1
         # Before updating one color, halos must reflect the current opposite color.
         # The ghost-fill broadcasts and the kernel share the backend queue, so
         # they execute in order — no host sync needed inside the sweep.
         synchronize_halo!(phi)
 
-        region = interior_cell_window(ranges, color; compressed_dim = 2)
-
-        if any(iszero, region.size)
-            continue
+        # The block goes into the kernel as it is; its window is the launch.
+        foreach_block(phi) do s
+            region = interior_cell_window(s, color; compressed_dim = 2)
+            any(iszero, region.size) ||
+                kernel!(s, region, params, key, UInt32(sweep), UInt32(color); ndrange = region.size)
         end
-
-        kernel!(
-            parent(phi),
-            region,
-            params,
-            key,
-            UInt32(sweep),
-            UInt32(color);
-            ndrange = region.size,
-        )
     end
 
     # No sync at the end of the sweep: the next sweep refreshes halos itself, and
