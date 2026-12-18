@@ -214,7 +214,8 @@ On a block `s`: `interior_cells(s[, color])`, `face_pairs(s, dim[, color])`,
 `siteview(d, I)`, `s.field`, `global_index(s, I)`, `eltype(s)`,
 `interior_cell_window(s)`. `mapreduce_block(f, op, arrays...)` is the global
 reduction; a `CellGeometry` argument arrives as the geometry of the block
-(`cell_volume(gb, I)`).
+(`cell_volume(gb, I)`); a `PerBlock(b -> MersenneTwister(seed + b), u)` after
+the arrays gives each kernel the value of its block (generators, scratch buffers).
 
 Finite volume: `for (IL, IR) in face_pairs(s, dim)`, reading and scattering
 all fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F`. GPU and coloured
