@@ -134,6 +134,12 @@ end
     _check_block_tiling(_geometry_field(a), _geometry_field(u), k)
     return _check_block_layout(u, Base.tail(others), k + 1)
 end
+@inline _check_block_argument(ref, ::Tuple{}, k) = nothing
+@inline function _check_block_argument(ref, others::Tuple, k)
+    _check_one_block_argument(ref, first(others), k)
+    return _check_block_argument(ref, Base.tail(others), k + 1)
+end
+@inline _check_one_block_argument(ref, a, k) = _check_block_layout(ref, (_block_fields(a),), k)
 @inline _check_block_tiling(a, ref, k) = nothing
 function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
     a.topology.dims == ref.topology.dims || throw(DimensionMismatch(
@@ -144,7 +150,18 @@ function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
 end
 
 # What a block loop accepts: arrays, collections, and the geometry of their grid.
+# One value per block (a random generator, a scratch buffer): the kernel gets
+# the value of its block.
+struct PerBlock{V<:AbstractVector}
+    values::V
+end
+PerBlock(f, u::HaloArrayField) = PerBlock([f(t) for t in 1:tile_count(u)])
+@inline _block(p::PerBlock, cells::CellRanges, t) = @inbounds p.values[t]
+
+_check_one_block_argument(ref, p::PerBlock, k) = length(p.values) == tile_count(ref) ||
+    throw(DimensionMismatch("block loop: argument $k holds $(length(p.values)) values, the first argument has $(tile_count(ref)) blocks"))
 const _BlockArgument = Union{HaloArrayField,CellGeometry}
+const _BlockExtra = Union{_BlockArgument,PerBlock}
 @inline _block_fields(a::HaloArrayField) = a
 @inline _block_fields(g::CellGeometry) = parent(g)
 @inline _block(a::HaloArrayField, cells::CellRanges, t) = HaloBlock(tile_parent(a, t), cells)
@@ -206,7 +223,7 @@ on threaded arrays the same tiling and thread backend), since one storage index
 addresses all of them; anything else is refused. Fill the ghost cells with
 [`synchronize_halo!`](@ref) before the loop, as always.
 """
-function foreach_block(f::F, u::_BlockArgument, others::Vararg{_BlockArgument,N}) where {F,N}
+function foreach_block(f::F, u::_BlockArgument, others::Vararg{_BlockExtra,N}) where {F,N}
     arrays = (u, others...)
     ref = _checked_block_reference(arrays)
     _foreach_tile(t -> (f(_blocks(arrays, CellRanges(ref, t), t)...); nothing), ref)
@@ -216,9 +233,9 @@ end
 # The array whose layout the loop follows (the first argument), after checking
 # that the others lay out their cells like it.
 @inline function _checked_block_reference(arrays::Tuple)
-    fields = map(_block_fields, arrays)
-    _check_block_layout(first(fields), Base.tail(fields), 2)
-    return first(fields)
+    ref = _block_fields(first(arrays))
+    _check_block_argument(ref, Base.tail(arrays), 2)
+    return ref
 end
 
 """
