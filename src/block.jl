@@ -84,7 +84,9 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 @inline _first_array(a::DenseArray) = a
 @inline _first_array(fields::_TileFields) = _first_array(first(fields))
 
-@inline _block_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = Val(N)
+# The number of spatial dimensions is in the type of the block's ranges.
+@inline _geo_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = N
+@inline _block_ndims(b::HaloBlock) = Val(_geo_ndims(b))
 @inline unit_vector(b::HaloBlock) = unit_vector(_block_ndims(b))
 @inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(_block_ndims(b), dim)
 @inline unit_vector(b::HaloBlock, ::Dim{D}) where {D} = unit_vector(b, D)
@@ -146,13 +148,9 @@ const _BlockArgument = Union{HaloArrayField,CellGeometry}
 # The geometry of one block: the same type and the same metric helpers, on the
 # storage of the block, so a kernel writes `cell_volume(g, I)` on every backend.
 @inline _block(g::CellGeometry, cells::CellRanges, t) =
-    CellGeometry(coordinate_system(g), HaloBlock(tile_parent(g, t), cells))
+    CellGeometry(coordinate_system(g), _block(parent(g), cells, t))
 @inline _blocks(arrays::Tuple, cells::CellRanges, t) = map(a -> _block(a, cells, t), arrays)
 
-CellGeometry(::Sys, fields::HaloBlock) where {Sys<:CoordinateSystem} = CellGeometry{Sys,typeof(fields)}(fields)
-@inline _geo_ndims(b::HaloBlock) = _val(_block_ndims(b))
-@inline _val(::Val{N}) where {N} = N
-@inline _site(b::HaloBlock, I, ::Nothing) = siteview(b, I)
 Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
 function Base.show(io::IO, g::CellGeometry{<:CoordinateSystem,<:HaloBlock})
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
