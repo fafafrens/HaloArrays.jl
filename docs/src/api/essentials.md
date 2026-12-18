@@ -44,18 +44,23 @@ common API isn't buried among the advanced kernel and threading internals.
 
 - [`foreach_block`](@ref) — run a kernel once per block, with one
   [`HaloBlock`](@ref) per array: the storage and the ranges of that block, the
-  same on every backend, no tile number
+  same on every backend, no tile number; start every loop here
+- [`mapreduce_block`](@ref) — the same with a result, reduced over the whole
+  domain (tiles and MPI ranks)
+- [`interior_cells`](@ref) — the cells a block owns, all or one checkerboard
+  colour, for stencils, source terms and in-place sweeps
 - [`face_pairs`](@ref) — the faces along one direction as pairs of cells, for
   the conservative face-flux update; [`interior_faces`](@ref) and
   [`FaceRanges`](@ref) underneath
-- [`CellRanges`](@ref) — owned-cell iteration for source terms and updates
+- [`CellRanges`](@ref) — the cell ranges a block carries, for code that
+  handles tiles itself
 - [`siteview`](@ref) — a lazy, writable vector of all fields at a local storage
   index; use `copyto!` and broadcasting to read, overwrite, or accumulate
 - [`sitevector`](@ref) — the same fields as an `SVector{N}`, `N` from the
   type of the state; for static-array kernels that read a cell and write back
   through `siteview`
-  (in a tile loop, both also take the storage of one tile:
-  `sitevector(tile_parent(u, t), I)`)
+  (both take a block, `sitevector(s, I)`; in a hand-written tile loop also
+  the storage of one tile, `sitevector(tile_parent(u, t), I)`)
 
 ## Distributed (MPI)
 

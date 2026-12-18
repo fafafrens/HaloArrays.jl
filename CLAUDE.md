@@ -194,14 +194,14 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 `u[i, j]` takes global coordinates, checks ownership and is local-only on MPI:
 setup and printing only. Linear indexing and slicing of a halo array are refused.
 
-The portable loop (one function for all three backends):
+The portable loop (one function for all three backends) is a kernel on one
+block; `foreach_block` hands it one `HaloBlock` per array and never a tile:
 
 ```julia
 function laplacian!(du, u, inv_h2)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)
-        e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
-        @inbounds for I in interior_cells(CellRanges(u, t))
+    foreach_block(du, u) do d, s
+        e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+        @inbounds for I in interior_cells(s)
             d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
         end
     end
@@ -209,16 +209,19 @@ function laplacian!(du, u, inv_h2)
 end
 ```
 
-The same without tiles, storage or ranges in user code: `foreach_block(du, u) do d, s`
-hands the kernel one `HaloBlock` per array (`interior_cells(s)`,
-`face_pairs(s, dim)`, `interior_faces(s, dim)`, `unit_vector(s, dim)`, `s[I]`, `sitevector(s, I)`,
-`siteview(d, I)`, `s.field`, `global_index(s, I)`, `interior_cell_window(s)`).
+On a block `s`: `interior_cells(s[, color])`, `face_pairs(s, dim[, color])`,
+`interior_faces(s, dim)`, `unit_vector(s, dim)`, `s[I]`, `sitevector(s, I)`,
+`siteview(d, I)`, `s.field`, `global_index(s, I)`, `eltype(s)`,
+`interior_cell_window(s)`. `mapreduce_block(f, op, arrays...)` is the global
+reduction; a `CellGeometry` argument arrives as the geometry of the block
+(`cell_volume(gb, I)`).
 
-Finite volume: `FaceRanges` + `interior_faces`, reading and scattering all
-fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F` on
-`s, d = tile_parent(u, t), tile_parent(du, t)`. GPU and coloured
+Finite volume: `for (IL, IR) in face_pairs(s, dim)`, reading and scattering
+all fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F`. GPU and coloured
 sweeps: `CellWindow`, `CellCheckerboard`, `FaceWindow`, `FaceCheckerboard`,
 `LinearCellWindow` / `linear_cell_window` (see `docs/src/loops.md`).
+The layer underneath (`tile_foreach`, `tile_parent(u, t)`, `CellRanges(u, t)`,
+`FaceRanges`) still exists; new code does not start there.
 Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 `UniformAxis`/`EdgeAxis`, `cell_center`, `cell_volume`, `face_area`.
 
