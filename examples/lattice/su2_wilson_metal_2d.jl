@@ -161,29 +161,27 @@ function su2_wilson_sweep!(
         key::UInt64,
         sweep::Integer,
     )
-    ranges = CellRanges(U)
-    links = (parent(U.x), parent(U.y))                            # indexed by direction
-
     # Ghost-fill broadcasts and kernels share the backend queue, so each color's
     # halo refresh is ordered before its kernel without a host sync in between.
     for μ in 1:2, color in 0:1
         synchronize_halo!(U)
 
-        region = interior_cell_window(ranges, color; compressed_dim = 2)
-        any(iszero, region.size) && continue
-
         ν = 3 - μ
-        kernel!(
-            links[μ], links[ν],
-            region,
-            unit_vector(U, μ), unit_vector(U, ν),
-            params,
-            key,
-            UInt32(sweep),
-            UInt32(color),
-            UInt32(μ);
-            ndrange = region.size,
-        )
+        foreach_block(U) do s
+            links = (s.x, s.y)                                    # blocks, indexed by direction
+            region = interior_cell_window(s, color; compressed_dim = 2)
+            any(iszero, region.size) || kernel!(
+                links[μ], links[ν],
+                region,
+                unit_vector(s, μ), unit_vector(s, ν),
+                params,
+                key,
+                UInt32(sweep),
+                UInt32(color),
+                UInt32(μ);
+                ndrange = region.size,
+            )
+        end
     end
 
     # No sync at the end of the sweep: the next sweep refreshes halos itself, and
@@ -200,9 +198,9 @@ Base.@propagate_inbounds plaquette(Ux, Uy, I, e1, e2) =
 function average_plaquette(U)
     synchronize_halo!(U)
 
-    Ux, Uy = Array(parent(U.x)), Array(parent(U.y))
+    Ux, Uy = Array(parent(U.x)), Array(parent(U.y))               # the padded links, on the host
     e1, e2 = unit_vector(U, 1), unit_vector(U, 2)
-    cells = interior_cells(CellRanges(U))
+    cells = CartesianIndices(interior_range(U.x))
 
     s = 0.0
     @inbounds for I in cells

@@ -9,7 +9,7 @@
 # square. Conserved variables are the raw stress-energy components (Mx, My, E);
 # conserved→primitive is closed form (M²=Mx²+My²). One SSP-RK2 step = two RHS
 # evals, each a Rusanov flux divergence in x and y: an explicit face loop over
-# `sitevector` / `siteview` on the storage of one tile.
+# `sitevector` / `siteview` on the blocks `foreach_block` hands out.
 # Prints serial vs the parallel backend with the speedup at this rank/thread count.
 # ============================================================
 
@@ -51,18 +51,14 @@ end
     return 0.5 * (physical_flux(UL, dim) + physical_flux(UR, dim)) - 0.5 * s * (UR - UL)
 end
 
-# ── RHS: one explicit face loop per direction, the same code on every backend
-# (a Local or MPI state has one tile). The tile storage is looked up once.
+# ── RHS: one explicit face loop per direction, the same kernel on every
+# backend (a Local or MPI state is one block, a threaded one a block per tile).
 function rhs!(du, u, dx, dy)
     fill!(du, 0.0)
     synchronize_halo!(u)
-    fr = FaceRanges(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)
+    foreach_block(du, u) do d, s
         for (dim, scale) in ((1, inv(dx)), (2, inv(dy)))
-            e = unit_vector(fr, dim)
-            @inbounds for IL in interior_faces(fr, dim)
-                IR = IL + e
+            @inbounds for (IL, IR) in face_pairs(s, dim)
                 F  = scale * rusanov(sitevector(s, IL), sitevector(s, IR), dim)
                 siteview(d, IL) .-= F
                 siteview(d, IR) .+= F

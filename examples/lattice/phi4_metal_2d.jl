@@ -147,27 +147,26 @@ end
 # ----------------------------
 
 function phi4_sweep!(kernel!, backend, phi, params, buffers::RandomBuffers)
-    ranges = CellRanges(phi)
-
     for color in 0:1
         # Before updating one color, halos must reflect the current opposite color.
         # Ghost-fill broadcasts, Metal.rand! and the kernel all share the backend
         # queue, so they execute in order — no host sync needed inside the sweep.
         synchronize_halo!(phi)
 
-        region = interior_cell_window(ranges, color; compressed_dim = 2)
-        #any(==(0), region.size) && continue
-
         refill_random_buffers!(buffers)
 
-        kernel!(
-            parent(phi),
-            buffers.proposal,
-            buffers.accept,
-            region,
-            params;
-            ndrange = region.size,
-        )
+        # The block goes into the kernel as it is; its window is the launch.
+        foreach_block(phi) do s
+            region = interior_cell_window(s, color; compressed_dim = 2)
+            kernel!(
+                s,
+                buffers.proposal,
+                buffers.accept,
+                region,
+                params;
+                ndrange = region.size,
+            )
+        end
     end
 
     # No sync at the end of the sweep: the next sweep refreshes halos itself, and

@@ -68,23 +68,19 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ── RHS: geometric source, then the Rusanov flux divergence. One function for
-# the serial and the threaded state (a LocalHaloArray has one tile); the tile
-# storage is looked up once and read/written through sitevector / siteview.
+# ── RHS: geometric source, then the Rusanov flux divergence. One kernel per
+# block for the serial and the threaded state (a LocalHaloArray is one block),
+# reading and writing all fields through sitevector / siteview.
 function rel_rhs!(du, u, eos, r_min, dr)
     synchronize_halo!(u)
-    fr = FaceRanges(u); cells = interior_cells(CellRanges(u)); h = halo_width(u.N, 1)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)
-        offset = interior_to_global_index(u.N, t, (1,))[1] - 1
-        @inbounds for I in cells                                  # du = S(U, r)
+    foreach_block(du, u) do d, s
+        @inbounds for I in interior_cells(s)                      # du = S(U, r)
             U = sitevector(s, I); _, _, v = prim_from_cons(eos, U)
-            r = r_min + (offset + (I[1] - h) - 0.5) * dr
+            r = r_min + (global_index(s, I)[1] - 0.5) * dr
             siteview(d, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
         end
-        e, scale = unit_vector(fr, 1), inv(dr)
-        @inbounds for IL in interior_faces(fr, 1)                 # du += -∂_r F
-            IR = IL + e
+        scale = inv(dr)
+        @inbounds for (IL, IR) in face_pairs(s, 1)                # du += -∂_r F
             F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
             siteview(d, IL) .-= F
             siteview(d, IR) .+= F
@@ -98,6 +94,17 @@ function step!(rhs!, u, u1, du, eos, r_min, dr, dt)
     @. u1 = u + dt * du
     rhs!(du, u1, eos, r_min, dr)
     @. u = 0.5 * u + 0.5 * (u1 + dt * du)
+    return u
+end
+
+# The initial state from a function of the global cell index, on any backend.
+function fill_ic!(u, ic)
+    foreach_block(u) do s
+        for I in interior_cells(s)
+            siteview(s, I) .= ic(global_index(s, I)[1])
+        end
+    end
+    synchronize_halo!(u)
     return u
 end
 
@@ -128,26 +135,14 @@ function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, 
     us = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; boundary_conditions=(
         N=((:reflecting, :repeating),), M=((:antireflecting, :repeating),),
         E=((:reflecting, :repeating),)))
-    for i in 1:nx
-        U = ic(i)
-        interior_view(us.N)[i] = U[1]; interior_view(us.M)[i] = U[2]; interior_view(us.E)[i] = U[3]
-    end
-    synchronize_halo!(us)
+    fill_ic!(us, ic)
     serial_ms = 1e3 * time_steps(rel_rhs!, us, similar(us), similar(us), eos, r_min, dr, dt, nsteps)
 
     # threaded state (nt tiles)
     ut = MultiHaloArray(ThreadedHaloArray, Float64, (nx ÷ nt,), 1; dims=(nt,), boundary_conditions=(
         N=((:reflecting, :repeating),), M=((:antireflecting, :repeating),),
         E=((:reflecting, :repeating),)))
-    h = halo_width(ut.N, 1)
-    for tile_id in 1:tile_count(ut)
-        dN = tile_parent(ut.N, tile_id); dM = tile_parent(ut.M, tile_id); dE = tile_parent(ut.E, tile_id)
-        for oi in 1:tile_size(ut)[1]
-            U = ic(interior_to_global_index(ut.N, tile_id, (oi,))[1])
-            dN[oi + h] = U[1]; dM[oi + h] = U[2]; dE[oi + h] = U[3]
-        end
-    end
-    synchronize_halo!(ut)
+    fill_ic!(ut, ic)
     threaded_ms = 1e3 * time_steps(rel_rhs!, ut, similar(ut), similar(ut), eos, r_min, dr, dt, nsteps)
 
     @printf("threads=%-2d  nx=%-6d  serial=%7.3f ms/step  threaded=%7.3f ms/step  speedup=%.2fx\n",

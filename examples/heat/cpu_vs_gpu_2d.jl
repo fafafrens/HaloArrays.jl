@@ -76,24 +76,27 @@ end
 
 function heat_step!(kernels, u_next, du, u, alpha, dt, dx)
     backend, zero!, flux!, update! = kernels
-    cell_region = interior_cell_window(CellRanges(u))
-    ranges = FaceRanges(u)
 
-    # Launches on the same backend queue execute in order, so the zero → flux
-    # colors → update dependency chain needs no host sync in between; one
-    # synchronize at the end of the step is enough (measured 2x on Metal, where
-    # a per-launch sync costs more than the kernel itself at these sizes).
-    launch_cell_kernel!(zero!, parent(du), cell_region)
+    # The blocks go into the kernels as they are, and the launch windows come
+    # from the block. Launches on the same backend queue execute in order, so
+    # the zero → flux colors → update dependency chain needs no host sync in
+    # between; one synchronize at the end of the step is enough (measured 2x on
+    # Metal, where a per-launch sync costs more than the kernel itself at these
+    # sizes).
+    foreach_block(u_next, du, u) do next, d, s
+        cells = interior_cell_window(s)
+        launch_cell_kernel!(zero!, d, cells)
 
-    for dim in 1:2
-        scale = Float32(alpha / dx[dim]^2)
-        for color in 0:1
-            region = interior_face_window(ranges, dim, color)
-            launch_face_kernel!(flux!, parent(du), parent(u), region, scale)
+        for dim in 1:2
+            scale = Float32(alpha / dx[dim]^2)
+            for color in 0:1
+                region = interior_face_window(s, dim, color)
+                launch_face_kernel!(flux!, d, s, region, scale)
+            end
         end
-    end
 
-    launch_cell_kernel!(update!, parent(u_next), parent(u), parent(du), Float32(dt), cell_region)
+        launch_cell_kernel!(update!, next, s, d, Float32(dt), cells)
+    end
     KA.synchronize(backend)
     return u_next
 end

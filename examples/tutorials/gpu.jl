@@ -123,11 +123,14 @@ println("max |Δu|  : ", maximum(abs, du_cpu))   # near 0 for constant field
 # (1-based, includes ghost padding).
 #
 # Workflow:
-#   1.  region = interior_cell_window(CellRanges(u))
-#   2.  Launch with ndrange = region.size
-#   3.  Inside kernel: I = cell_index(region, J)
+#   1.  foreach_block(u) do s … end hands you the block of the array:
+#       its padded storage and its loop regions.
+#   2.  region = interior_cell_window(s)
+#   3.  Launch with ndrange = region.size; the block goes into the kernel
+#       as it is.
+#   4.  Inside kernel: I = cell_index(region, J)
 #                      where J = @index(Global, NTuple)
-#   4.  is_cell_index_inbounds(region, I) guards boundary threads.
+#   5.  is_cell_index_inbounds(region, I) guards boundary threads.
 
 println()
 println("=" ^ 60)
@@ -142,12 +145,13 @@ println("=" ^ 60)
     end
 end
 
-region = interior_cell_window(CellRanges(u_gpu))
-println("launch size (interior)  : ", region.size)
-println("first interior cell     : ", region.first)   # storage coords, = (halo+1, halo+1)
-
 kernel2! = fill_index_kernel!(backend, (16, 16))
-kernel2!(parent(u_gpu), region; ndrange=region.size)
+foreach_block(u_gpu) do s
+    region = interior_cell_window(s)
+    println("launch size (interior)  : ", region.size)
+    println("first interior cell     : ", region.first)   # storage coords, = (halo+1, halo+1)
+    kernel2!(s, region; ndrange=region.size)
+end
 KA.synchronize(backend)
 
 corner_val = Array(parent(u_gpu))[halo+1, halo+1]
@@ -187,18 +191,18 @@ println("=" ^ 60)
     end
 end
 
-ranges    = CellRanges(u_gpu)
 kern_cb!  = checkerboard_kernel!(backend, (16, 16))
 
+# The colour loop is outside the block loop: the ghosts are refreshed between
+# the two colours.
 for color in 0:1
     synchronize_halo!(u_gpu)   # ghost broadcasts share the queue: ordered, no sync
 
-    region_c = interior_cell_window(ranges, color; compressed_dim=2)
-    println("color=$color  launch size : ", region_c.size)
-
-    any(==(0), region_c.size) && continue
-
-    kern_cb!(parent(u_gpu), region_c; ndrange=region_c.size)
+    foreach_block(u_gpu) do s
+        region_c = interior_cell_window(s, color; compressed_dim=2)
+        println("color=$color  launch size : ", region_c.size)
+        any(==(0), region_c.size) || kern_cb!(s, region_c; ndrange=region_c.size)
+    end
 end
 KA.synchronize(backend)        # once, after both colors
 
@@ -210,12 +214,13 @@ KA.synchronize(backend)        # once, after both colors
 # a compact 1-D (per face type) launch index to a storage index.
 #
 # One region per dimension:
-#   interior_face_window(fr, dim[, color]) — every face touching the interior
+#   interior_face_window(s, dim[, color]) — every face touching the interior
 #       (the two boundary faces + the internal faces); pass a color (0/1) for the
 #       race-free checkerboard used by parallel scatter.
 #
 # Inside the kernel use cell_index(region, J) to get IL (lower cell).
-# The upper cell is IL shifted by region.offset; scatter each face's flux onto both.
+# The upper cell is IL shifted by region.offset (face_pair(region, J) returns
+# both); scatter each face's flux onto both.
 # Two faces of the same color share no cell, so one launch per color is
 # race-free; an uncolored FaceWindow is for kernels that write one cell only.
 
@@ -240,22 +245,21 @@ println("=" ^ 60)
     end
 end
 
-fr = FaceRanges(u_gpu)
 dim = 1
-face_region = interior_face_window(fr, dim)
-
-println("dim=1  face launch size      : ", face_region.size)
-println("dim=1  checkerboard color 0  : ", interior_face_window(fr, dim, 0).size)
-println("dim=1  checkerboard color 1  : ", interior_face_window(fr, dim, 1).size)
 
 # Launch the scatter once per color, after a halo refresh (the faces on the
 # block boundary read a ghost cell).
 synchronize_halo!(u_gpu)
 fill!(du_gpu, 0.0f0)
 flux_k! = flux_accumulate_kernel!(backend, (16, 16))
-for color in 0:1
-    region_f = interior_face_window(fr, dim, color)
-    flux_k!(parent(du_gpu), parent(u_gpu), region_f, Float32(nx); ndrange=region_f.size)
+foreach_block(du_gpu, u_gpu) do d, s
+    println("dim=1  face launch size      : ", interior_face_window(s, dim).size)
+    println("dim=1  checkerboard color 0  : ", interior_face_window(s, dim, 0).size)
+    println("dim=1  checkerboard color 1  : ", interior_face_window(s, dim, 1).size)
+    for color in 0:1
+        region_f = interior_face_window(s, dim, color)
+        flux_k!(d, s, region_f, Float32(nx); ndrange=region_f.size)
+    end
 end
 KA.synchronize(backend)
 println("dim=1  flux divergence, max |du| : ", maximum(abs, Array(interior_view(du_gpu))))
@@ -316,9 +320,6 @@ function run_heat_gpu(; n=(128,128), alpha=1.0f0, nt=200, cfl=0.4f0, groupsize=(
     inv_dx2 = alpha / dx^2
     inv_dy2 = alpha / dy^2
 
-    cr      = CellRanges(u)
-    region  = interior_cell_window(cr)
-
     rhs_k!  = heat_rhs_kernel!(bk, groupsize)
     step_k! = euler_update_kernel!(bk, groupsize)
 
@@ -329,8 +330,11 @@ function run_heat_gpu(; n=(128,128), alpha=1.0f0, nt=200, cfl=0.4f0, groupsize=(
         # halo refresh, rhs and update are chained on the backend queue — no
         # host sync inside the time loop.
         synchronize_halo!(cur)
-        rhs_k!(parent(du), parent(cur), region, inv_dx2, inv_dy2; ndrange=region.size)
-        step_k!(parent(nxt), parent(cur), parent(du), region, dt; ndrange=region.size)
+        foreach_block(nxt, du, cur) do out, d, s
+            region = interior_cell_window(s)
+            rhs_k!(d, s, region, inv_dx2, inv_dy2; ndrange=region.size)
+            step_k!(out, s, d, region, dt; ndrange=region.size)
+        end
         cur, nxt = nxt, cur
     end
     synchronize_halo!(cur)

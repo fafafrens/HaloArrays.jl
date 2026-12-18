@@ -1,5 +1,3 @@
-using Base.Threads: @threads
-
 _as_tuple(x::Number, n::Int) = ntuple(_ -> x, n)
 _as_tuple(x, ::Int) = Tuple(x)
 
@@ -19,20 +17,22 @@ function heat_initial_value(I, problem_size)
     return exp(-exponent)
 end
 
-@inline function _heat_step_data!(dest_data, src_data, alpha, dt, dxs, offsets, range, ::Val{N}) where {N}
-    @inbounds for I in CartesianIndices(range)
-        laplacian = zero(eltype(src_data))
+# One kernel for every backend: `foreach_block` hands it the block of `dest` and
+# of `src` (one per tile on a threaded array, run on its thread backend).
+@inline function _heat_step_block!(d, s, alpha, dt, dxs, ::Val{N}) where {N}
+    offsets = unit_vector(s)
+    @inbounds for I in interior_cells(s)
+        laplacian = zero(eltype(s))
         for dim in 1:N
             offset = offsets[dim]
-            laplacian += (src_data[I + offset] - 2 * src_data[I] + src_data[I - offset]) / dxs[dim]^2
+            laplacian += (s[I + offset] - 2 * s[I] + s[I - offset]) / dxs[dim]^2
         end
-        dest_data[I] = src_data[I] + alpha * dt * laplacian
+        d[I] = s[I] + alpha * dt * laplacian
     end
-    return dest_data
+    return d
 end
 
-function fill_heat_initial!(halo::Union{HaloArray,LocalHaloArray}, problem_size)
-    fill!(parent(halo), 0.0)
+function fill_heat_initial!(halo, problem_size)
     fill_from_global_indices!(halo) do I
         heat_initial_value(I, problem_size)
     end
@@ -40,61 +40,18 @@ function fill_heat_initial!(halo::Union{HaloArray,LocalHaloArray}, problem_size)
     return halo
 end
 
-function fill_heat_initial!(halo::ThreadedHaloArray{T,N}, problem_size) where {T,N}
-    fill!(halo, 0.0)
-    h = halo_width(halo)
-    tile_dims = tile_size(halo)
-
-    @threads :static for tile_id in 1:tile_count(halo)
-        coords = tile_coordinates(halo, tile_id)
-        tile_offset = ntuple(d -> (coords[d] - 1) * tile_dims[d], Val(N))
-        data = tile_parent(halo, tile_id)
-
-        @inbounds for I in CartesianIndices(interior_range(halo, tile_id))
-            global_I = ntuple(d -> tile_offset[d] + I[d] - h[d], Val(N))
-            data[I] = heat_initial_value(global_I, problem_size)
-        end
-    end
-
-    synchronize_halo!(halo)
-    return halo
-end
-
-function heat_step!(dest::Union{HaloArray{T,N},LocalHaloArray{T,N}},
-        src::Union{HaloArray{S,N},LocalHaloArray{S,N}}, alpha, dt, dx) where {T,S,N}
+function heat_step!(dest, src, alpha, dt, dx)
+    N = ndims(src)
     dxs = _as_tuple(dx, N)
-    offsets = unit_vector(Val(N))
-    src_data = parent(src)
-    dest_data = parent(dest)
-    _heat_step_data!(dest_data, src_data, alpha, dt, dxs, offsets, interior_range(src), Val(N))
-
-    return dest
-end
-
-function heat_step!(dest::ThreadedHaloArray{T,N}, src::ThreadedHaloArray{S,N}, alpha, dt, dx) where {T,S,N}
-    dxs = _as_tuple(dx, N)
-    offsets = unit_vector(Val(N))
-    range = interior_range(src)
-    src_tiles = parent(src)
-    dest_tiles = parent(dest)
-
-    @threads :static for tile_id in eachindex(src_tiles)
-        src_data = src_tiles[tile_id]
-        dest_data = dest_tiles[tile_id]
-        _heat_step_data!(dest_data, src_data, alpha, dt, dxs, offsets, range, Val(N))
+    foreach_block(dest, src) do d, s
+        _heat_step_block!(d, s, alpha, dt, dxs, Val(N))
     end
-
     return dest
 end
 
-function copy_halo_storage!(dest::Union{HaloArray,LocalHaloArray}, src::Union{HaloArray,LocalHaloArray})
-    copyto!(parent(dest), parent(src))
-    return dest
-end
-
-function copy_halo_storage!(dest::ThreadedHaloArray, src::ThreadedHaloArray)
-    @threads :static for tile_id in 1:tile_count(dest)
-        copyto!(tile_parent(dest, tile_id), tile_parent(src, tile_id))
+function copy_halo_storage!(dest, src)
+    foreach_block(dest, src) do d, s
+        copyto!(parent(d), parent(s))
     end
     return dest
 end
@@ -123,26 +80,7 @@ function heat_single_step!(scratch, u; alpha, dt, dx)
     return scratch
 end
 
-function snapshot_interior(halo::LocalHaloArray)
-    return Array(interior_view(halo))
-end
-
-function snapshot_interior(halo::ThreadedHaloArray{T,N}) where {T,N}
-    data = Array{T}(undef, size(halo))
-    tile_dims = tile_size(halo)
-
-    for tile_id in 1:tile_count(halo)
-        coords = tile_coordinates(halo, tile_id)
-        inds = ntuple(Val(N)) do d
-            first_owned = (coords[d] - 1) * tile_dims[d] + 1
-            last_owned = coords[d] * tile_dims[d]
-            first_owned:last_owned
-        end
-        data[inds...] .= interior_view(halo, tile_id)
-    end
-
-    return data
-end
+snapshot_interior(halo) = gather_haloarray(halo)
 
 function benchmark_case!(rows, benchmark, name, f, samples, warmups, metadata; comm=nothing, rank=0)
     times = benchmark_times!(f, samples, warmups; comm=comm)
