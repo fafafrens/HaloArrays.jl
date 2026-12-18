@@ -239,17 +239,18 @@ end
 # ---- block loops inside the package -------------------------------------------
 # The bulk operations (BLAS-1, `fill!`, `copyto!`, `map!`, the local part of the
 # reductions) are block loops too: one kernel per block, on the storage and the
-# ranges the block carries, so nothing below the drivers names a tile. Unlike
-# `foreach_block` each array gets the block of ITS OWN ranges: operations that
-# only touch interiors accept arrays whose halo widths differ, and every
-# caller has already checked what it needs (`_check_same_geometry`,
-# `_check_interiors`).
-@inline _own_block(a, t) = _block(a, CellRanges(a, t), t)
-@inline _own_blocks(arrays::Tuple, t) = map(a -> _own_block(a, t), arrays)
-@inline _foreach_own_block(f::F, arrays::Tuple) where {F} =
-    (_foreach_tile(t -> (f(_own_blocks(arrays, t)...); nothing), first(arrays)); nothing)
-@inline _mapreduce_own_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
-    _mapreduce_tile(t -> f(_own_blocks(arrays, t)...), op, first(arrays))
+# ranges the block carries, so nothing below the drivers names a tile.
+# `foreach_block` gives every array the ranges of the first one, because a
+# stencil uses one index in all of them. These operations match arrays by their
+# INTERIORS only, so each array gets a block with its own ranges and the halo
+# widths may differ; every caller has already checked what it needs
+# (`_check_same_geometry`, `_check_interiors`).
+@inline _interior_block(a, t) = _block(a, CellRanges(a, t), t)
+@inline _interior_blocks(arrays::Tuple, t) = map(a -> _interior_block(a, t), arrays)
+@inline _foreach_interior_block(f::F, arrays::Tuple) where {F} =
+    (_foreach_tile(t -> (f(_interior_blocks(arrays, t)...); nothing), first(arrays)); nothing)
+@inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
+    _mapreduce_tile(t -> f(_interior_blocks(arrays, t)...), op, first(arrays))
 
 # One block of `fill!` and of `map!`: an array works on its interior, a collection
 # on each of its fields (which may be collections).

@@ -247,7 +247,7 @@ fill_from_global_indices!(I -> (1.0, 0.0, 2.5), state)   # ρ, ρu, E of a (3,) 
 """
 function fill_from_global_indices!(f, halo::AbstractSingleHaloArray{T,N}) where {T,N}
     for t in 1:tile_count(halo)         # one block after the other: `f` need not be thread-safe
-        b = _own_block(halo, t)
+        b = _interior_block(halo, t)
         for I in interior_cells(b)
             b[I] = f(Tuple(global_index(b, I)))
         end
@@ -376,7 +376,7 @@ call [`synchronize_halo!`](@ref) before a stencil reads them. Use
 `fill!(parent(u), value)` to overwrite the raw storage including ghosts.
 """
 function Base.fill!(halo::HaloArrayField, value)
-    _foreach_own_block(_FillBlock(value), (halo,))
+    _foreach_interior_block(_FillBlock(value), (halo,))
     return halo
 end
 # One block of the fill: an array fills its interior, a collection each of its
@@ -424,7 +424,7 @@ end
 
 function Base.copyto!(dest::AbstractSingleHaloArray, src::AbstractSingleHaloArray)
     _check_same_geometry(dest, src, "copyto!")
-    _foreach_own_block((d, s) -> copyto!(parent(d), parent(s)), (dest, src))    # the padded storage, ghosts included
+    _foreach_interior_block((d, s) -> copyto!(parent(d), parent(s)), (dest, src))    # the padded storage, ghosts included
     return dest
 end
 
@@ -503,7 +503,7 @@ function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloC
 end
 function _map!(f::F, dest, src::Tuple) where {F}
     _check_interiors(dest, src, "map!")
-    _foreach_own_block(_MapBlock(f), (dest, src...))
+    _foreach_interior_block(_MapBlock(f), (dest, src...))
     return dest
 end
 
