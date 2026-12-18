@@ -165,7 +165,7 @@ const _GeometryBlock = CellGeometry{<:CoordinateSystem,<:HaloBlock}
 @inline unit_vector(g::_GeometryBlock, dim::Int) = unit_vector(parent(g), dim)
 @inline unit_vector(g::_GeometryBlock, dim::Dim) = unit_vector(parent(g), dim)
 @inline global_index(g::_GeometryBlock, I::CartesianIndex) = global_index(parent(g), I)
-function Base.show(io::IO, g::CellGeometry{<:CoordinateSystem,<:HaloBlock})
+function Base.show(io::IO, g::_GeometryBlock)
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
 end
 
