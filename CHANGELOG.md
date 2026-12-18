@@ -6,6 +6,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `foreach_block` and `mapreduce_block` take a `CellGeometry` among their
+  arguments and hand the kernel the geometry of the block: the same type, read
+  with the storage index of the loop and no tile number
+  (`cell_volume(g, I)`, `face_area(g, Dim(1), I)`, `cell_center(g, I)`,
+  `g.r[I]`), on Local, threaded and MPI arrays alike. `examples/heat/geometry.jl`
+  is written this way and no longer needs OhMyThreads.
+- `eltype` of a `HaloBlock`: the element type of its cells, for a collection the
+  common type of its fields, so a kernel can start an accumulator with
+  `zero(eltype(b))`.
+
 ### Changed
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
   applies `f` to every block and reduces the results over the tiles and, on an

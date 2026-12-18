@@ -187,6 +187,110 @@ using StaticArrays
         @test all(==(4.0), interior_view(u))
     end
 
+    @testset "element type of a block" begin
+        mk(T) = LocalHaloArray(T, (4, 4), 1; boundary_condition=:periodic)
+        mixed = MultiHaloArray((; a=mk(Float32), b=mk(Float64)))
+        many = MultiHaloArray(LocalHaloArray, Float32, (4, 4), 1; fields=ntuple(i -> Symbol(:f, i), 40), boundary_condition=:periodic)
+        nested = MultiHaloArray((; c=mixed, w=mk(Int)))
+        tiles = ThreadedHaloArray(ComplexF64, (2, 2), 1; dims=(2, 2), boundary_condition=:periodic)
+        foreach_block(mk(Float32), mixed, many, nested, mk(SVector{3,Float32})) do bu, bm, bb, bn, bs
+            @test eltype(bu) === Float32
+            @test eltype(bm) === Float64 && eltype(bm.a) === Float32      # the common type of the fields
+            @test (@inferred eltype(bb)) === Float32                      # above the 32-field tuple limit
+            @test eltype(bn) === Float64 && eltype(bn.c) === Float64
+            @test eltype(bs) === SVector{3,Float32}
+            @test eltype(typeof(bu)) === Float32
+        end
+        foreach_block(b -> (@test eltype(b) === ComplexF64), tiles)
+        # what it is for: an accumulator of the right type, without naming it
+        total(u) = mapreduce_block(+, u) do b
+            acc = zero(eltype(b))
+            for I in interior_cells(b)
+                acc += b[I]
+            end
+            acc
+        end
+        u32 = mk(Float32); fill!(u32, 1.5f0)
+        @test (@inferred total(u32)) === 24.0f0
+    end
+
+    @testset "the geometry of a block" begin
+        axes2 = (UniformAxis(1.0, 2.0), UniformAxis(0.0, 1.0))
+        arrays = (
+            "local" => () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic),
+            "threaded" => () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic),
+        )
+        tile_of(::ThreadedHaloArray, t) = t
+        tile_of(u, t) = nothing
+        @testset "$name, $(nameof(typeof(sys)))" for (name, mk) in arrays, sys in (Cartesian(), Polar())
+            u, du = mk(), mk()
+            g = cell_geometry(u, axes2; system=sys)
+            fill_from_global_indices!(I -> 1.0 * I[1] + 0.1I[2], u); synchronize_halo!(u)
+
+            # every metric helper, against the form that takes the tile number
+            same = Ref(true)
+            for t in 1:tile_count(u)
+                tile = tile_of(u, t)
+                gb = HaloArrays._block(g, CellRanges(u, t), t)
+                for I in interior_cells(CellRanges(u, t))
+                    same[] &= cell_center(gb, I) == cell_center(g, I, tile) && cell_width(gb, I) == cell_width(g, I, tile) &&
+                              cell_volume(gb, I) == cell_volume(g, I, tile)
+                    for D in (Dim(1), Dim(2))
+                        same[] &= face_area(gb, D, I) == face_area(g, D, I, tile) && face_center(gb, D, I) == face_center(g, D, I, tile) &&
+                                  face_distance(gb, D, I) == face_distance(g, D, I, tile) && face_normal(gb, D, I) == face_normal(g, D, I, tile)
+                    end
+                end
+            end
+            @test same[]
+
+            # in a loop: the arrays and the geometry share the storage index
+            content = mapreduce_block(+, u, g) do s, gb
+                @test gb isa CellGeometry{typeof(sys)} && coordinate_system(gb) === sys
+                @test eltype(gb) === Float64
+                sum(I -> s[I] * cell_volume(gb, I), interior_cells(s))
+            end
+            widths = eachfield(parent(g))[3:4]
+            V = gather_haloarray(u) .* gather_haloarray(widths[1]) .* gather_haloarray(widths[2]) .*
+                (sys isa Polar ? gather_haloarray(g.r) : 1.0)
+            @test content ≈ sum(V)
+            foreach_block(du, u, g) do d, s, gb
+                for I in interior_cells(s)
+                    d[I] = s[I] * cell_volume(gb, I)
+                end
+            end
+            @test sum(du) ≈ content
+            # a field of the geometry by name, and the geometry alone
+            first_name = first(propertynames(g))
+            @test mapreduce_block(gb -> sum(I -> getproperty(gb, first_name)[I], interior_cells(parent(gb))), +, g) ≈
+                  sum(getproperty(g, first_name))
+            @test occursin("of one block", sprint(show, HaloArrays._block(g, CellRanges(u, 1), 1)))
+        end
+
+        # the geometry must lie on the layout of the arrays
+        u = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
+        other = cell_geometry(LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic), axes2)
+        @test_throws DimensionMismatch foreach_block((s, gb) -> nothing, u, other)
+
+        # no allocation, with the geometry in the kernel. The measured call
+        # returns nothing: `@allocated` of a call returning a Float64 counts its
+        # box on Julia 1.10.
+        function weighted!(out, u, g)
+            out[] = mapreduce_block(+, u, g) do s, gb
+                acc = zero(eltype(s))
+                @inbounds for I in interior_cells(s)
+                    acc += s[I] * cell_volume(gb, I) * face_area(gb, Dim(1), I)
+                end
+                acc
+            end
+            return nothing
+        end
+        content_alloc(u, g) = (out = Ref(0.0); weighted!(out, u, g); @allocated weighted!(out, u, g))
+        g = cell_geometry(u, axes2; system=Polar())
+        @test content_alloc(u, g) == 0
+        ts = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend())
+        @test content_alloc(ts, cell_geometry(ts, axes2; system=Polar())) == 0
+    end
+
     @testset "no allocation on single-block and serial-threaded arrays" begin
         lap_alloc(du, u) = (lap_block!(du, u); @allocated lap_block!(du, u))
         fv_alloc(du, u) = (fv_block!(du, u); @allocated fv_block!(du, u))

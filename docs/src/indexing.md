@@ -161,7 +161,9 @@ The loop helpers all speak storage coordinates:
 - [`siteview`](@ref)`(state, I)`, [`sitevector`](@ref): all fields at
   storage cell `I` (on threaded storage, of `tile_parent(state, t)`).
 - [`cell_center`](@ref), [`cell_width`](@ref), [`cell_volume`](@ref) and the
-  other geometry functions: the cell at storage index `I`.
+  other geometry functions: the cell at storage index `I`, of the geometry
+  block that [`foreach_block`](@ref) passes when the geometry is one of its
+  arguments.
 
 [`edge_view`](@ref)`(u, side, dim[, tile])` and [`ghost_view`](@ref) are views
 of the `halo`-wide bands next to one wall. Like any view they carry their own

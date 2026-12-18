@@ -27,12 +27,17 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | `sitevector(b, I)`, `siteview(b, I)` | all fields at one cell |
 | `b.name`, `eachfield(b)` | the block of one field of a collection |
 | `global_index(b, I)` | the global position of a cell |
+| `eltype(b)` | the element type of the cells (the common type of the fields of a collection) |
 | `parent(b)` | the storage itself |
 | `interior_cell_window(b[, color])`, `interior_face_window(b, dim[, color])`, `linear_cell_window(b[, color])` | launch regions for GPU kernels: [`CellWindow`](@ref), [`CellCheckerboard`](@ref), [`FaceWindow`](@ref), [`FaceCheckerboard`](@ref), [`LinearCellWindow`](@ref) |
 | `CellRanges(b)`, `FaceRanges(b)` | the ranges themselves |
 
 Blocks of the arrays passed to one `foreach_block` call share their ranges, so
 an index taken from one block addresses the same cell in the others.
+
+A [`CellGeometry`](@ref) passed with the arrays arrives as the geometry of the
+block: `cell_volume(g, I)`, `face_area(g, Dim(d), I)`, `cell_center(g, I)`,
+`g.x[I]`, with the same storage index and no tile number.
 """
 struct HaloBlock{S,C<:CellRanges}
     storage::S
@@ -44,6 +49,16 @@ end
 
 Base.parent(b::HaloBlock) = _storage(b)
 CellRanges(b::HaloBlock) = _cells(b)
+
+# The element type of the cells: of the one array, or the common type of the
+# fields of a collection. Computed from the storage type while the method is
+# generated, so it is a constant for any number of fields.
+# (`_storage_eltype` is called by the generator, so it is defined first: a
+# generator only sees the methods that exist when the generated function is defined.)
+_storage_eltype(::Type{A}) where {A<:DenseArray} = eltype(A)
+_storage_eltype(::Type{F}) where {F<:_TileFields} = promote_type(map(_storage_eltype, fieldtypes(F))...)
+@generated _block_eltype(::Type{S}) where {S} = _storage_eltype(S)
+Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
 
 # The faces of a block follow from its cells: along `dim` the lower cells run
 # from one before the first owned cell to the last one.
@@ -69,7 +84,9 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 @inline _first_array(a::DenseArray) = a
 @inline _first_array(fields::_TileFields) = _first_array(first(fields))
 
-@inline _block_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = Val(N)
+# The number of spatial dimensions is in the type of the block's ranges.
+@inline _geo_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = N
+@inline _block_ndims(b::HaloBlock) = Val(_geo_ndims(b))
 @inline unit_vector(b::HaloBlock) = unit_vector(_block_ndims(b))
 @inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(_block_ndims(b), dim)
 @inline unit_vector(b::HaloBlock, ::Dim{D}) where {D} = unit_vector(b, D)
@@ -123,7 +140,21 @@ function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
     return nothing
 end
 
-@inline _blocks(arrays::Tuple, cells::CellRanges, t) = map(a -> HaloBlock(tile_parent(a, t), cells), arrays)
+# What a block loop accepts: arrays, collections, and the geometry of their grid.
+const _BlockArgument = Union{HaloArrayField,CellGeometry}
+@inline _block_fields(a::HaloArrayField) = a
+@inline _block_fields(g::CellGeometry) = parent(g)
+@inline _block(a::HaloArrayField, cells::CellRanges, t) = HaloBlock(tile_parent(a, t), cells)
+# The geometry of one block: the same type and the same metric helpers, on the
+# storage of the block, so a kernel writes `cell_volume(g, I)` on every backend.
+@inline _block(g::CellGeometry, cells::CellRanges, t) =
+    CellGeometry(coordinate_system(g), _block(parent(g), cells, t))
+@inline _blocks(arrays::Tuple, cells::CellRanges, t) = map(a -> _block(a, cells, t), arrays)
+
+Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
+function Base.show(io::IO, g::CellGeometry{<:CoordinateSystem,<:HaloBlock})
+    print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
+end
 
 """
     foreach_block(f, arrays...)
@@ -163,11 +194,19 @@ on threaded arrays the same tiling and thread backend), since one storage index
 addresses all of them; anything else is refused. Fill the ghost cells with
 [`synchronize_halo!`](@ref) before the loop, as always.
 """
-function foreach_block(f::F, u::HaloArrayField, others::Vararg{HaloArrayField,N}) where {F,N}
-    _check_block_layout(u, others, 2)
+function foreach_block(f::F, u::_BlockArgument, others::Vararg{_BlockArgument,N}) where {F,N}
     arrays = (u, others...)
-    _foreach_tile(t -> (f(_blocks(arrays, CellRanges(u, t), t)...); nothing), u)
+    ref = _checked_block_reference(arrays)
+    _foreach_tile(t -> (f(_blocks(arrays, CellRanges(ref, t), t)...); nothing), ref)
     return nothing
+end
+
+# The array whose layout the loop follows (the first argument), after checking
+# that the others lay out their cells like it.
+@inline function _checked_block_reference(arrays::Tuple)
+    fields = map(_block_fields, arrays)
+    _check_block_layout(first(fields), Base.tail(fields), 2)
+    return first(fields)
 end
 
 """
@@ -196,9 +235,9 @@ total = mapreduce_block(+, u) do b
 end
 ```
 """
-function mapreduce_block(f::F, op::OP, u::HaloArrayField, others::Vararg{HaloArrayField,N}) where {F,OP,N}
-    _check_block_layout(u, others, 2)
+function mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_BlockArgument,N}) where {F,OP,N}
     arrays = (u, others...)
-    r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(u, t), t)...), op, u)
-    return _global(r, op, communicator(u))
+    ref = _checked_block_reference(arrays)
+    r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
+    return _global(r, op, communicator(ref))
 end
