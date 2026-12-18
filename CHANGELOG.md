@@ -63,7 +63,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   several arrays (which accept arrays of different halo width) run through
   `foreach_block` itself. Results and speed are unchanged; on a task-threaded
   array a call allocates about 190 B more (0 B on single-block and serial
-  arrays, as before). Broadcast still has its own path.
+  arrays, as before).
+- Broadcast has one execution path for every destination (a single-block
+  array, a threaded array, a collection): for each tile, for each array of the
+  destination, Base's broadcast on the interior view. The three separate routes
+  and the collection's own field walk are gone. Results are unchanged.
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
   applies `f` to every block and reduces the results over the tiles and, on an
   MPI `HaloArray`, over the ranks. It used to stop at the process. On MPI every
@@ -74,6 +78,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helpers.
 
 ### Fixed
+- Broadcast into a collection whose fields are collections no longer allocates
+  (176 B to 6 kB per call before, depending on the backend).
 - A collection whose fields are collections no longer allocates in `map!` with
   two or more sources (about 1 kB per call before), nor, on Julia 1.10 and
   depending on what had been compiled earlier, in `foreach_block` and the bulk

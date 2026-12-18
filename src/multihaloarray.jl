@@ -123,6 +123,9 @@ end
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
         throw(DimensionMismatch("collection copyto! requires matching field layout"))
 
+# The fields of a collection for the type-level walk (`_leaves`): those of its named tuple.
+_leaves(::Type{<:MultiHaloArray{T,D,S,C}}, x, path::Tuple) where {T,D,S,C} = _leaves(C, :(getfield($x, :arrays)), path)
+
 # The tile storage of every field, under the field names; a field that is a
 # collection gives the named tuple of its own fields. The nesting is walked on
 # the TYPE, while the method is generated: a method that calls itself on its

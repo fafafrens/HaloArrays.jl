@@ -97,7 +97,7 @@ function _local_mapreduce(reducer::R, f::F, op::OP, arrays::Tuple; kws...) where
     # INTERIOR check: this path never touches the padding, so equal interiors
     # with different halo widths are fine.
     _check_interiors(first(arrays), Base.tail(arrays), "multi-array reduction")
-    return _mapreduce_interior_block((blocks...) -> _reduce_views(reducer, f, op,
+    return _mapreduce_interior_block(blocks -> _reduce_views(reducer, f, op,
         map(interior_view, blocks); kws...), op, arrays)
 end
 
@@ -124,7 +124,7 @@ _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
 _local_any(f::F, u) where {F} = _local_mapreduce_block(b -> any(f, interior_view(b)), |, u)
 _local_all(f::F, u) where {F} = _local_mapreduce_block(b -> all(f, interior_view(b)), &, u)
-_local_equal(x, y) = _mapreduce_interior_block((bx, by) -> interior_view(bx) == interior_view(by), &, (x, y))
+_local_equal(x, y) = _mapreduce_interior_block(((bx, by),) -> interior_view(bx) == interior_view(by), &, (x, y))
 
 # ---- the global combine: one seam for every backend -----------------------
 # A reduction is the local part (per tile, contiguous-aware, above) followed by

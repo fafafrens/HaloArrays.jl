@@ -125,33 +125,35 @@ unpack_ha_tile(x, tile_id, ref) = x                            # scalars, Ref, t
 # ------------------------------------------------------------------------------
 # Broadcast execution
 # ------------------------------------------------------------------------------
-# In place: a single-block destination runs the rewritten tree on its interior
-# view; a threaded one runs it tile by tile. `copyto!` arrives with our style,
-# `materialize!` with whatever style the operands combined to (the destination
-# decides how to run it).
-
-@inline function Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle})
-    copyto!(interior_view(dest), unpack_ha(Broadcast.flatten(bc)))
-    return dest
-end
-function Broadcast.materialize!(dest::_SingleBlock, bc::Broadcasted)
-    Broadcast.materialize!(interior_view(dest), unpack_ha(Broadcast.flatten(bc)))
-    return dest
-end
-
-# Tile by tile. The operation is written out in each closure rather than
-# passed in: a closure that also captures the operation costs one more
-# allocation per call on the task path.
-@inline function Base.copyto!(dest::ThreadedHaloArray, bc::Broadcasted{<:ThreadedHaloArrayStyle})
+# In place, one path for every destination: for each tile, for each array of
+# the destination (one for a single array, every leaf of a collection), the
+# tree is rewritten for that array and that tile and handed to Base on the
+# interior view. `copyto!` arrives with our style, `materialize!` with whatever
+# style the operands combined to (the destination decides how to run it).
+function _broadcast!(op!::F, dest, bc::Broadcasted) where {F}
     bc_flat = Broadcast.flatten(bc)
-    _foreach_tile(tile_id -> (copyto!(interior_view(dest, tile_id), unpack_ha_tile(bc_flat, tile_id, dest)); nothing), dest)
+    _foreach_leaf((array, path) -> _leaf_tree(bc_flat, path), dest)      # field counts, before any tile runs in a task
+    _foreach_tile(dest) do tile_id
+        _foreach_leaf(dest) do array, path
+            op!(interior_view(array, tile_id), _tile_tree(_leaf_tree(bc_flat, path), tile_id, array))
+        end
+    end
     return dest
 end
-function Broadcast.materialize!(dest::ThreadedHaloArray, bc::Broadcasted)
-    bc_flat = Broadcast.flatten(bc)
-    _foreach_tile(tile_id -> (Broadcast.materialize!(interior_view(dest, tile_id), unpack_ha_tile(bc_flat, tile_id, dest)); nothing), dest)
-    return dest
-end
+
+# The tree for one tile of the array `ref`: a single block sees whole interiors,
+# a threaded array the window of this tile.
+@inline _tile_tree(bc, tile_id, ref::_SingleBlock) = unpack_ha(bc)
+@inline _tile_tree(bc, tile_id, ref::ThreadedHaloArray) = unpack_ha_tile(bc, tile_id, ref)
+
+# A single array is its own only leaf; a collection walks its arrays
+# (interior_broadcast_marray.jl). Nothing to select in the tree.
+@inline _foreach_leaf(f::F, array::AbstractSingleHaloArray) where {F} = (f(array, ()); nothing)
+@inline _leaf_tree(bc, ::Tuple{}) = bc
+
+@inline Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
+@inline Base.copyto!(dest::ThreadedHaloArray, bc::Broadcasted{<:ThreadedHaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
+Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadcast!(Broadcast.materialize!, dest, bc)
 
 # Out of place: allocate, then run in place. The destination has the result
 # element type combined from `f` and the operands, as in Base (`Float32.(u)`,
