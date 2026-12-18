@@ -86,6 +86,48 @@ function interior_faces(ranges::FaceRanges, dim::Int)
 end
 interior_faces(ranges::FaceRanges, ::Dim{D}) where {D} = interior_faces(ranges, D)
 """
+    face_pairs(x, dim)
+    face_pairs(x, dim, color)
+
+The faces along `dim` as pairs of cells: iterating yields `(IL, IR)`, the cell
+below and the cell above each face, with `IR = IL + unit_vector(x, dim)`. The
+faces and their order are those of [`interior_faces`](@ref), which gives `IL`
+alone; `color` selects one checkerboard colour in the same way. `x` is a block
+of a block loop (a [`HaloBlock`](@ref) or the geometry of one) or a
+[`FaceRanges`](@ref); `dim` is a number or a [`Dim`](@ref).
+
+```julia
+foreach_block(dstate, state) do d, s
+    @inbounds for (IL, IR) in face_pairs(s, dim)
+        F = scale * flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
+end
+```
+
+A face is still named by its lower cell, so the geometry of a face is
+`face_area(g, dim, IL)`. In a launch-style kernel, which has no loop, use
+[`face_pair`](@ref) on the face window.
+"""
+@inline face_pairs(x, dim, color...) = FacePairs(interior_faces(x, dim, color...), unit_vector(x, dim))
+
+struct FacePairs{R<:CartesianIndices,E<:CartesianIndex}
+    lower::R       # the lower cell of every face
+    step::E        # from the lower cell to the upper one
+end
+@inline function Base.iterate(p::FacePairs, state...)
+    next = iterate(p.lower, state...)
+    next === nothing && return nothing
+    IL, state = next
+    return (IL, IL + p.step), state
+end
+Base.IteratorSize(::Type{<:FacePairs{R}}) where {R} = Base.IteratorSize(R)
+Base.length(p::FacePairs) = length(p.lower)
+Base.size(p::FacePairs) = size(p.lower)
+Base.eltype(::Type{<:FacePairs{R,E}}) where {R,E} = Tuple{E,E}
+
+"""
     unit_vector(x[, dim])
 
 The `CartesianIndex` unit step along dimension `dim` (with no `dim`, the tuple

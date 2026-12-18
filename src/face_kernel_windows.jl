@@ -87,6 +87,24 @@ end
                    J::CartesianIndex{N}) where {N} =
     CartesianIndex(cell_index(region, Tuple(J)))
 
+"""
+    face_pair(region::FaceWindow, J) -> (IL, IR)
+    face_pair(region::FaceCheckerboard, J) -> (IL, IR)
+
+The two cells of the face at launch index `J`: the lower cell
+[`cell_index`](@ref)`(region, J)` and the upper one, `IL + region.offset`. It is
+what [`face_pairs`](@ref) yields in a loop, for a kernel that is launched once
+per face. `J` is a `CartesianIndex` or a tuple; the result has the same form.
+"""
+@inline function face_pair(region::Union{FaceWindow{N},FaceCheckerboard{N}}, J::CartesianIndex{N}) where {N}
+    IL = cell_index(region, J)
+    return IL, IL + region.offset
+end
+@inline function face_pair(region::Union{FaceWindow{N},FaceCheckerboard{N}}, J::NTuple{N,<:Integer}) where {N}
+    IL = cell_index(region, J)
+    return IL, map(+, IL, Tuple(region.offset))
+end
+
 @inline _face_region_stride(::FaceWindow{N}) where {N} = ntuple(_ -> 1, Val(N))
 @inline _face_region_stride(region::FaceCheckerboard) = Tuple(region.stride)
 

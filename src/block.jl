@@ -22,7 +22,8 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | call | meaning |
 |---|---|
 | `interior_cells(b)`, `interior_cells(b, color)` | the cells this block owns |
-| `interior_faces(b, dim)`, `unit_vector(b, dim)` | the faces along `dim`, and the step across one |
+| `face_pairs(b, dim)` | the faces along `dim`, as the two cells on either side |
+| `interior_faces(b, dim)`, `unit_vector(b, dim)` | the same faces by their lower cell, and the step across one |
 | `b[I]`, `b[I] = v` | one cell of a single-field block |
 | `sitevector(b, I)`, `siteview(b, I)` | all fields at one cell |
 | `b.name`, `eachfield(b)` | the block of one field of a collection |
@@ -192,10 +193,8 @@ and for a multi-field state, a conservative face update:
 
 ```julia
 foreach_block(dstate, state) do d, s
-    e = unit_vector(s, dim)
-    @inbounds for IL in interior_faces(s, dim)
-        IR = IL + e
-        F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
+    @inbounds for (IL, IR) in face_pairs(s, dim)
+        F = scale * flux(sitevector(s, IL), sitevector(s, IR))
         siteview(d, IL) .-= F
         siteview(d, IR) .+= F
     end

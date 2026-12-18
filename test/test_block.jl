@@ -23,6 +23,17 @@ using StaticArrays
             end
         end
     end
+    function fv_pairs!(du, u)
+        foreach_block(du, u) do d, s
+            for dim in 1:2
+                @inbounds for (IL, IR) in face_pairs(s, dim)
+                    F = flux(sitevector(s, IL), sitevector(s, IR))
+                    siteview(d, IL) .-= F
+                    siteview(d, IR) .+= F
+                end
+            end
+        end
+    end
     function fv_block!(du, u)
         foreach_block(du, u) do d, s
             for dim in 1:2
@@ -97,6 +108,8 @@ using StaticArrays
         foreach(zero_storage!, (d1, d2))
         fv_block!(d1, u); fv_peel!(d2, u)
         @test all(gather_haloarray(a) == gather_haloarray(b) for (a, b) in zip(eachfield(d1), eachfield(d2)))
+        d3 = mk(k); zero_storage!(d3); fv_pairs!(d3, u)
+        @test all(gather_haloarray(a) == gather_haloarray(b) for (a, b) in zip(eachfield(d1), eachfield(d3)))
         @test any(!=(0), gather_haloarray(first(eachfield(d1))))
         # the face loop is conservative: on a periodic domain every field's update sums to zero
         @test all(f -> abs(sum(f)) < 1e-9, eachfield(d1))
@@ -127,6 +140,18 @@ using StaticArrays
                 @test interior_faces(b, Dim(dim)) == interior_faces(fr, dim)
                 @test interior_faces(b, dim, 1) == interior_faces(fr, dim, 1)
                 @test unit_vector(b, dim) == unit_vector(fr, dim) == unit_vector(b, Dim(dim))
+                # the faces as pairs of cells: same faces, same order, the upper cell one step on
+                e = unit_vector(b, dim)
+                @test collect(face_pairs(b, dim)) == [(IL, IL + e) for IL in interior_faces(b, dim)]
+                @test collect(face_pairs(b, Dim(dim), 1)) == [(IL, IL + e) for IL in interior_faces(b, dim, 1)]
+                @test collect(face_pairs(fr, dim)) == collect(face_pairs(b, dim))
+                @test eltype(face_pairs(b, dim)) == typeof(first(face_pairs(b, dim)))
+                @test length(face_pairs(b, dim)) == length(interior_faces(b, dim)) && size(face_pairs(b, dim)) == size(interior_faces(b, dim))
+                for w in (interior_face_window(b, dim), interior_face_window(b, dim, 0))
+                    J = CartesianIndex(ntuple(_ -> 1, length(Tuple(e))))
+                    @test face_pair(w, J) == (cell_index(w, J), cell_index(w, J) + e)
+                    @test face_pair(w, Tuple(J)) == map(Tuple, face_pair(w, J))
+                end
                 @test interior_face_window(b, dim) == interior_face_window(fr, dim)
                 @test interior_face_window(b, dim, 0) == interior_face_window(fr, dim, 0)
             end
@@ -323,6 +348,7 @@ using StaticArrays
     @testset "no allocation on single-block and serial-threaded arrays" begin
         lap_alloc(du, u) = (lap_block!(du, u); @allocated lap_block!(du, u))
         fv_alloc(du, u) = (fv_block!(du, u); @allocated fv_block!(du, u))
+        pairs_alloc(du, u) = (fv_pairs!(du, u); @allocated fv_pairs!(du, u))
         u, du = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic), LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
         @test lap_alloc(du, u) == 0
         ts() = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend())
@@ -330,6 +356,7 @@ using StaticArrays
         for k in (4, 11)
             mk() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             @test fv_alloc(mk(), mk()) == 0
+            @test pairs_alloc(mk(), mk()) == 0
             mt() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
                                   fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             @test fv_alloc(mt(), mt()) == 0
