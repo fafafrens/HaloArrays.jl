@@ -253,17 +253,22 @@ end
 
 # One block of `fill!` and of `map!`: an array works on its interior, a collection
 # on each of its fields (which may be collections).
+# The per-field step is a callable type, not a closure: a closure here was inlined
+# or not depending on what had been compiled before (352 B per block when not).
 @inline _fill_block!(b::HaloBlock{<:AbstractArray}, value) = (fill!(interior_view(b), value); nothing)
-@inline _fill_block!(b::HaloBlock, value) = _foreach_unrolled(field -> _fill_block!(field, value), _field_blocks(b))
+@inline _fill_block!(b::HaloBlock, value) = _foreach_unrolled(_FillBlock(value), _field_blocks(b))
+struct _FillBlock{V}
+    value::V
+end
+@inline (fill::_FillBlock)(b) = _fill_block!(b, fill.value)
 @inline _map_block!(f::F, dest::HaloBlock{<:AbstractArray}, src::Tuple) where {F} =
     (map!(f, interior_view(dest), map(interior_view, src)...); nothing)
 @inline _map_block!(f::F, dest::HaloBlock, src::Tuple) where {F} =
     (_static_map(_MapBlock(f), _field_blocks(dest), map(_field_blocks, src)...); nothing)
-# (a callable type, not a closure with a splatted argument: that one allocates with two sources)
 struct _MapBlock{F}
     f::F
 end
-@inline (m::_MapBlock)(dest, src...) = _map_block!(m.f, dest, src)
+@inline (m::_MapBlock)(dest, src::Vararg{Any,N}) where {N} = _map_block!(m.f, dest, src)
 
 """
     foreach_block(f, arrays...)

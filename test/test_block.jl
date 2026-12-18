@@ -457,14 +457,14 @@ using Random
         map_alloc(d, a, b) = (map!(+, d, a, b); @allocated map!(+, d, a, b))
         axpy_alloc(a, b) = (HaloArrays.axpy!(2.0, a, b); @allocated HaloArrays.axpy!(2.0, a, b))
         fill_alloc(a) = (fill!(a, 1.0); @allocated fill!(a, 1.0))
-        one() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
-        many() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-        tiles() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
+        bulk_single() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
+        bulk_fields() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+        bulk_tiled() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
                                  fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-        for mk in (one, many, tiles)
-            @test map_alloc(mk(), mk(), mk()) == 0
-            @test axpy_alloc(mk(), mk()) == 0
-            @test fill_alloc(mk()) == 0
+        for make in (bulk_single, bulk_fields, bulk_tiled)
+            @test map_alloc(make(), make(), make()) == 0
+            @test axpy_alloc(make(), make()) == 0
+            @test fill_alloc(make()) == 0
         end
     end
 end

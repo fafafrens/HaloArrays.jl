@@ -376,7 +376,7 @@ call [`synchronize_halo!`](@ref) before a stencil reads them. Use
 `fill!(parent(u), value)` to overwrite the raw storage including ghosts.
 """
 function Base.fill!(halo::HaloArrayField, value)
-    _foreach_own_block(b -> _fill_block!(b, value), (halo,))
+    _foreach_own_block(_FillBlock(value), (halo,))
     return halo
 end
 # One block of the fill: an array fills its interior, a collection each of its
