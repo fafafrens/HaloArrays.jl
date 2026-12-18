@@ -46,6 +46,7 @@ face colour        1   0   1   0   1   0   1        mod(IL, 2)
 | `s.rho`, [`eachfield`](@ref)`(s)` | the block of one field of a collection |
 | [`global_index`](@ref)`(s, I)` | the position of a cell in the whole domain |
 | `eltype(s)` | the number type, for an accumulator |
+| `interior_view(s)` | the owned cells of a single-array block as one array (a broadcast, a BLAS call) |
 | [`interior_cell_window`](@ref)`(s[, color])`, [`interior_face_window`](@ref)`(s, d[, color])`, [`linear_cell_window`](@ref)`(s[, color])` | the launch windows of [Kernel windows](@ref) |
 
 The arrays of one call are indexed with the same storage index, so they must

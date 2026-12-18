@@ -21,6 +21,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with one method for every backend where there were two; timings unchanged.
 
 ### Added
+- `interior_view(block)`: the interior of a single-array block as one array,
+  for work that is not cell by cell (a broadcast, a BLAS call, a reduction of
+  Base) inside `foreach_block` / `mapreduce_block`.
 - `PerBlock`: one value for each block of a block loop, for the state a kernel
   must not share with the blocks running beside it (a random number generator,
   a scratch buffer). `PerBlock(f, u)` builds one value per block of `u`;
@@ -52,6 +55,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- The bulk operations (`fill!`, `copyto!`, `map!`, `rmul!`, `lmul!`, `axpy!`,
+  `axpby!`, `fill_from_global_indices!`) and the local part of every reduction
+  (`sum`, `mapreduce`, `dot`, `norm`, `any`, `all`, `==`) are block loops inside
+  the package: each kernel takes its storage and its interior from a `HaloBlock`
+  instead of a tile number. Results, speed and allocations are unchanged.
+  Broadcast still has its own path.
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
   applies `f` to every block and reduces the results over the tiles and, on an
   MPI `HaloArray`, over the ranks. It used to stop at the process. On MPI every

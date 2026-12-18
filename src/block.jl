@@ -78,6 +78,11 @@ interior_faces(b::HaloBlock, ::Dim{D}) where {D} = interior_faces(b, D)
 interior_faces(b::HaloBlock, dim::Int, color::Integer) = interior_faces(FaceRanges(b), dim, color)
 interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_faces(b, D, color)
 
+# The interior of a single-array block as one array: for work that is not cell
+# by cell (a broadcast, a BLAS call, a reduction of Base).
+@inline _interior_range(b::HaloBlock) = _cells(b).owned_cells.indices
+@inline interior_view(b::HaloBlock{<:AbstractArray}) = view(_storage(b), _interior_range(b)...)
+
 # Kernel windows and checkerboards of the block: the same launch metadata the
 # ranges give, so one object hands out every kind of loop region.
 @inline interior_cell_window(b::HaloBlock, args...; kwargs...) = interior_cell_window(_cells(b), args...; kwargs...)
@@ -111,6 +116,12 @@ Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_s
 
 # The block of one field of a collection.
 @inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> HaloBlock(s, _cells(b)), _storage(b))
+# The same as a plain tuple, unrolled for any number of fields: for the package's own field walks.
+struct _FieldBlock{C}
+    cells::C
+end
+@inline (fb::_FieldBlock)(storage) = HaloBlock(storage, fb.cells)
+@inline _field_blocks(b::HaloBlock{<:_TileFields}) = _static_map(_FieldBlock(_cells(b)), _field_tuple(_storage(b)))
 @inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = HaloBlock(getproperty(_storage(b), name), _cells(b))
 Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
 
@@ -224,6 +235,35 @@ const _GeometryBlock = CellGeometry{<:CoordinateSystem,<:HaloBlock}
 function Base.show(io::IO, g::_GeometryBlock)
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
 end
+
+# ---- block loops inside the package -------------------------------------------
+# The bulk operations (BLAS-1, `fill!`, `copyto!`, `map!`, the local part of the
+# reductions) are block loops too: one kernel per block, on the storage and the
+# ranges the block carries, so nothing below the drivers names a tile. Unlike
+# `foreach_block` each array gets the block of ITS OWN ranges: operations that
+# only touch interiors accept arrays whose halo widths differ, and every
+# caller has already checked what it needs (`_check_same_geometry`,
+# `_check_interiors`).
+@inline _own_block(a, t) = _block(a, CellRanges(a, t), t)
+@inline _own_blocks(arrays::Tuple, t) = map(a -> _own_block(a, t), arrays)
+@inline _foreach_own_block(f::F, arrays::Tuple) where {F} =
+    (_foreach_tile(t -> (f(_own_blocks(arrays, t)...); nothing), first(arrays)); nothing)
+@inline _mapreduce_own_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
+    _mapreduce_tile(t -> f(_own_blocks(arrays, t)...), op, first(arrays))
+
+# One block of `fill!` and of `map!`: an array works on its interior, a collection
+# on each of its fields (which may be collections).
+@inline _fill_block!(b::HaloBlock{<:AbstractArray}, value) = (fill!(interior_view(b), value); nothing)
+@inline _fill_block!(b::HaloBlock, value) = _foreach_unrolled(field -> _fill_block!(field, value), _field_blocks(b))
+@inline _map_block!(f::F, dest::HaloBlock{<:AbstractArray}, src::Tuple) where {F} =
+    (map!(f, interior_view(dest), map(interior_view, src)...); nothing)
+@inline _map_block!(f::F, dest::HaloBlock, src::Tuple) where {F} =
+    (_static_map(_MapBlock(f), _field_blocks(dest), map(_field_blocks, src)...); nothing)
+# (a callable type, not a closure with a splatted argument: that one allocates with two sources)
+struct _MapBlock{F}
+    f::F
+end
+@inline (m::_MapBlock)(dest, src...) = _map_block!(m.f, dest, src)
 
 """
     foreach_block(f, arrays...)

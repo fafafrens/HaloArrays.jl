@@ -436,4 +436,35 @@ using Random
             @test fv_alloc(mt(), mt()) == 0
         end
     end
+
+    @testset "the interior of a block as one array" begin
+        for mk in (() -> LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic),
+                   () -> ThreadedHaloArray(Float64, (4, 3), 2; dims=(2, 2), boundary_condition=:periodic))
+            u, v = mk(), mk()
+            fill_from_global_indices!(I -> 10.0 * I[1] + I[2], u)
+            foreach_block(v, u) do d, s
+                @test size(interior_view(s)) == size(interior_cells(s))
+                interior_view(d) .= 2 .* interior_view(s)
+            end
+            @test v == 2 .* u
+            @test mapreduce_block(s -> sum(interior_view(s)), +, u) == sum(u)
+        end
+    end
+
+    # The bulk operations are block loops inside the package: they must stay free of
+    # allocations, also `map!` with several sources on a collection.
+    @testset "bulk operations allocate nothing" begin
+        map_alloc(d, a, b) = (map!(+, d, a, b); @allocated map!(+, d, a, b))
+        axpy_alloc(a, b) = (HaloArrays.axpy!(2.0, a, b); @allocated HaloArrays.axpy!(2.0, a, b))
+        fill_alloc(a) = (fill!(a, 1.0); @allocated fill!(a, 1.0))
+        one() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
+        many() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+        tiles() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
+                                 fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+        for mk in (one, many, tiles)
+            @test map_alloc(mk(), mk(), mk()) == 0
+            @test axpy_alloc(mk(), mk()) == 0
+            @test fill_alloc(mk()) == 0
+        end
+    end
 end

@@ -246,12 +246,10 @@ fill_from_global_indices!(I -> (1.0, 0.0, 2.5), state)   # ρ, ρu, E of a (3,) 
 ```
 """
 function fill_from_global_indices!(f, halo::AbstractSingleHaloArray{T,N}) where {T,N}
-    hw  = halo_width(halo)
-    rng = interior_range(halo)          # same padded range for every tile
-    for t in 1:tile_count(halo)         # Local/MPI: one tile (= parent)
-        data = tile_parent(halo, t)
-        for I in CartesianIndices(rng)
-            data[I] = f(interior_to_global_index(halo, t, storage_to_owned_index(I, hw)))
+    for t in 1:tile_count(halo)         # one block after the other: `f` need not be thread-safe
+        b = _own_block(halo, t)
+        for I in interior_cells(b)
+            b[I] = f(Tuple(global_index(b, I)))
         end
     end
     return halo
@@ -378,16 +376,12 @@ call [`synchronize_halo!`](@ref) before a stencil reads them. Use
 `fill!(parent(u), value)` to overwrite the raw storage including ghosts.
 """
 function Base.fill!(halo::HaloArrayField, value)
-    _foreach_tile(t -> _fill_tile!(halo, t, value), halo)
+    _foreach_own_block(b -> _fill_block!(b, value), (halo,))
     return halo
 end
-# One tile of the fill: an array fills its interior, a collection each of its
-# fields (which may be collections). A collection is thus ONE tile sweep with
+# One block of the fill: an array fills its interior, a collection each of its
+# fields (which may be collections). A collection is thus ONE block sweep with
 # the fields inside it, not one sweep per field.
-@inline _fill_tile!(halo::AbstractSingleHaloArray, t, value) =
-    (fill!(interior_view(halo, t), value); nothing)
-@inline _fill_tile!(c::AbstractHaloCollection, t, value) =
-    _foreach_unrolled(field -> _fill_tile!(field, t, value), _fields(c))
 
 # One uniform geometry guard for every backend: global shape, decomposition
 # layout, and per-tile padded storage (storage_size covers tile size AND halo
@@ -430,7 +424,7 @@ end
 
 function Base.copyto!(dest::AbstractSingleHaloArray, src::AbstractSingleHaloArray)
     _check_same_geometry(dest, src, "copyto!")
-    _foreach_tile(t -> copyto!(tile_parent(dest, t), tile_parent(src, t)), dest)
+    _foreach_own_block((d, s) -> copyto!(parent(d), parent(s)), (dest, src))    # the padded storage, ghosts included
     return dest
 end
 
@@ -497,8 +491,8 @@ Base.reverse(::AbstractSingleHaloArray; dims=:) =
 Base.reverse!(::AbstractSingleHaloArray; dims=:) =
     throw(ArgumentError("reverse! " * _NO_AXES_REORDER_MSG))
 
-# `map!` is one tile sweep (`_foreach_tile`), so it runs on a ThreadedHaloArray
-# and visits the fields of a collection inside each tile. Base's map! zips the
+# `map!` is one block sweep, so it runs on a ThreadedHaloArray and visits the
+# fields of a collection inside each block. Base's map! zips the
 # views and silently stops at the shortest: guard like the other multi-array
 # kernels (interior check: halo widths may differ).
 Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {F,Nsrc} =
@@ -509,13 +503,9 @@ function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloC
 end
 function _map!(f::F, dest, src::Tuple) where {F}
     _check_interiors(dest, src, "map!")
-    _foreach_tile(t -> _map_tile!(f, dest, src, t), dest)
+    _foreach_own_block(_MapBlock(f), (dest, src...))
     return dest
 end
-@inline _map_tile!(f::F, dest::AbstractSingleHaloArray, src::Tuple, t) where {F} =
-    (map!(f, interior_view(dest, t), map(s -> interior_view(s, t), src)...); nothing)
-@inline _map_tile!(f::F, dest::AbstractHaloCollection, src::Tuple, t) where {F} =
-    (_static_map((d, s...) -> _map_tile!(f, d, s, t), _fields(dest), map(_fields, src)...); nothing)
 
 function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
     dest = similar(src[1])
