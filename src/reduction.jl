@@ -81,7 +81,7 @@ end
 
 # ---- local parts, written once over the tile drivers -------------------------
 # The "local part" of every reduction — this array's own cells, reduced per
-# block and combined with `op` across blocks (`_mapreduce_interior_block`, block.jl:
+# block and combined with `op` across blocks (`_local_mapreduce_block`, block.jl:
 # a single block inline, the tiles of a threaded array on its thread backend). `_global`
 # below wraps these SAME local parts in the cross-rank combine, so each
 # reduction's local math exists in exactly one place.
@@ -107,7 +107,7 @@ end
 @inline _apply_init(op::OP, r, kws) where {OP} =
     haskey(kws, :init) ? op(kws[:init], r) : r
 _local_sum(f::F, u) where {F} =
-    _mapreduce_interior_block(b -> _interior_acc(f, parent(b), _interior_range(b)), +, (u,))
+    _local_mapreduce_block(b -> _interior_acc(f, parent(b), _interior_range(b)), +, u)
 # A collection's local sum is the sum over its fields (recursively: a field
 # may itself be a collection), so `norm` on a state combines across ranks once.
 _local_sum(f::F, c::AbstractHaloCollection) where {F} = _static_mapreduce(field -> _local_sum(f, field), +, eachfield(c))
@@ -116,14 +116,14 @@ _local_sum(f::F, c::AbstractHaloCollection) where {F} = _static_mapreduce(field 
 # where Base's `dot` throws). Covers `dot` on every backend (MPI included).
 function _local_dot(x, y)
     _check_same_geometry(x, y, "dot")
-    return _mapreduce_interior_block((bx, by) -> _interior_dot(parent(bx), parent(by), _interior_range(bx)), +, (x, y))
+    return _local_mapreduce_block((bx, by) -> _interior_dot(parent(bx), parent(by), _interior_range(bx)), +, x, y)
 end
 # A collection's local product is the sum over fields; the tuple broadcast
 # rejects a field-count mismatch, as `dot` on collections does.
 _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
-_local_any(f::F, u) where {F} = _mapreduce_interior_block(b -> any(f, interior_view(b)), |, (u,))
-_local_all(f::F, u) where {F} = _mapreduce_interior_block(b -> all(f, interior_view(b)), &, (u,))
+_local_any(f::F, u) where {F} = _local_mapreduce_block(b -> any(f, interior_view(b)), |, u)
+_local_all(f::F, u) where {F} = _local_mapreduce_block(b -> all(f, interior_view(b)), &, u)
 _local_equal(x, y) = _mapreduce_interior_block((bx, by) -> interior_view(bx) == interior_view(by), &, (x, y))
 
 # ---- the global combine: one seam for every backend -----------------------

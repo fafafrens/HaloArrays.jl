@@ -59,8 +59,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `axpby!`, `fill_from_global_indices!`) and the local part of every reduction
   (`sum`, `mapreduce`, `dot`, `norm`, `any`, `all`, `==`) are block loops inside
   the package: each kernel takes its storage and its interior from a `HaloBlock`
-  instead of a tile number. Results, speed and allocations are unchanged.
-  Broadcast still has its own path.
+  instead of a tile number, and all but `map!`, `==` and the reductions over
+  several arrays (which accept arrays of different halo width) run through
+  `foreach_block` itself. Results and speed are unchanged; on a task-threaded
+  array a call allocates about 190 B more (0 B on single-block and serial
+  arrays, as before). Broadcast still has its own path.
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
   applies `f` to every block and reduces the results over the tiles and, on an
   MPI `HaloArray`, over the ranks. It used to stop at the process. On MPI every

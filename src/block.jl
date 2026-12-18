@@ -240,36 +240,41 @@ end
 # The bulk operations (BLAS-1, `fill!`, `copyto!`, `map!`, the local part of the
 # reductions) are block loops too: one kernel per block, on the storage and the
 # ranges the block carries, so nothing below the drivers names a tile.
+
 # `foreach_block` gives every array the ranges of the first one, because a
-# stencil uses one index in all of them. These operations match arrays by their
-# INTERIORS only, so each array gets a block with its own ranges and the halo
-# widths may differ; every caller has already checked what it needs
-# (`_check_same_geometry`, `_check_interiors`).
-@inline _interior_block(a, t) = _block(a, CellRanges(a, t), t)
-@inline _interior_blocks(arrays::Tuple, t) = map(a -> _interior_block(a, t), arrays)
+# stencil uses one index in all of them, and so refuses different halo widths.
+# `map!`, the reductions over several arrays and `==` match arrays by their
+# INTERIORS only and accept different widths: there each array gets a block
+# with its own ranges (the callers check the interiors, `_check_interiors`).
+@inline _interior_blocks(arrays::Tuple, t) = map(a -> _block(a, CellRanges(a, t), t), arrays)
 @inline _foreach_interior_block(f::F, arrays::Tuple) where {F} =
     (_foreach_tile(t -> (f(_interior_blocks(arrays, t)...); nothing), first(arrays)); nothing)
 @inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
     _mapreduce_tile(t -> f(_interior_blocks(arrays, t)...), op, first(arrays))
 
-# One block of `fill!` and of `map!`: an array works on its interior, a collection
-# on each of its fields (which may be collections).
-# The per-field step is a callable type, not a closure: a closure here was inlined
-# or not depending on what had been compiled before (352 B per block when not).
-@inline _fill_block!(b::HaloBlock{<:AbstractArray}, value) = (fill!(interior_view(b), value); nothing)
-@inline _fill_block!(b::HaloBlock, value) = _foreach_unrolled(_FillBlock(value), _field_blocks(b))
-struct _FillBlock{V}
-    value::V
-end
-@inline (fill::_FillBlock)(b) = _fill_block!(b, fill.value)
-@inline _map_block!(f::F, dest::HaloBlock{<:AbstractArray}, src::Tuple) where {F} =
-    (map!(f, interior_view(dest), map(interior_view, src)...); nothing)
-@inline _map_block!(f::F, dest::HaloBlock, src::Tuple) where {F} =
-    (_static_map(_MapBlock(f), _field_blocks(dest), map(_field_blocks, src)...); nothing)
-struct _MapBlock{F}
+# The fields of a block, one after the other: `f` gets the single-array block of
+# each field from every argument (a plain array is its own only field; a field
+# that is a collection is walked in turn). The step is a callable type, not a
+# closure: a closure here was inlined or not depending on what had been
+# compiled before (352 B per block when not).
+@inline _foreach_field(f::F, b::HaloBlock{<:AbstractArray}, others::Vararg{HaloBlock,N}) where {F,N} = (f(b, others...); nothing)
+@inline _foreach_field(f::F, b::HaloBlock, others::Vararg{HaloBlock,N}) where {F,N} =
+    (_static_map(_EachField(f), _field_blocks(b), map(_field_blocks, others)...); nothing)
+struct _EachField{F}
     f::F
 end
-@inline (m::_MapBlock)(dest, src::Vararg{Any,N}) where {N} = _map_block!(m.f, dest, src)
+@inline (each::_EachField)(b, others::Vararg{Any,N}) where {N} = _foreach_field(each.f, b, others...)
+
+# The kernels of `fill!` and `map!` on the interior of one field (callable types
+# for the same reason).
+struct _FillInterior{V}
+    value::V
+end
+@inline (k::_FillInterior)(b) = (fill!(interior_view(b), k.value); nothing)
+struct _MapInterior{F}
+    f::F
+end
+@inline (k::_MapInterior)(dest, src::Vararg{Any,N}) where {N} = (map!(k.f, interior_view(dest), map(interior_view, src)...); nothing)
 
 """
     foreach_block(f, arrays...)
@@ -353,8 +358,13 @@ end
 ```
 """
 function mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
+    return _global(_local_mapreduce_block(f, op, u, others...), op, communicator(_block_fields(u)))
+end
+
+# The part of the reduction this process does: over its blocks, not over the
+# ranks. The reductions of the package (`sum`, `dot`, ...) end in `_global` themselves.
+@inline function _local_mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
     arrays = (u, others...)
     ref = _checked_block_reference(arrays)
-    r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
-    return _global(r, op, communicator(ref))
+    return _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
 end
