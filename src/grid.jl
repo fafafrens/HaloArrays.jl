@@ -202,8 +202,7 @@ tile number (`cell_volume(g, I)`, `face_area(g, Dim(1), I)`).
 struct CellGeometry{Sys<:CoordinateSystem,F}
     fields::F     # a MultiHaloArray, or one block of it inside a block loop (block.jl)
 end
-CellGeometry(::Sys, fields::MultiHaloArray) where {Sys<:CoordinateSystem} =
-    CellGeometry{Sys,typeof(fields)}(fields)
+CellGeometry(::Sys, fields::F) where {Sys<:CoordinateSystem,F} = CellGeometry{Sys,F}(fields)
 
 """
     coordinate_system(g::CellGeometry) -> CoordinateSystem
