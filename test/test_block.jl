@@ -266,6 +266,35 @@ using StaticArrays
             @test occursin("of one block", sprint(show, HaloArrays._block(g, CellRanges(u, 1), 1)))
         end
 
+        # the geometry of a block gives the loop regions of its block, and the
+        # face functions take the direction as a number or as a Dim
+        u = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
+        g = cell_geometry(u, axes2; system=Polar())
+        foreach_block(u, g) do s, gb
+            @test interior_cells(gb) == interior_cells(s)
+            @test interior_cells(gb, 1) == interior_cells(s, 1)
+            @test interior_faces(gb, 2) == interior_faces(s, 2) == interior_faces(gb, Dim(2))
+            @test interior_faces(gb, 1, 0) == interior_faces(s, 1, 0)
+            @test unit_vector(gb) == unit_vector(s) && unit_vector(gb, 2) == unit_vector(s, 2) == unit_vector(gb, Dim(2))
+            I = first(interior_cells(gb))
+            @test global_index(gb, I) == global_index(s, I)
+            @test all(d -> face_area(gb, d, I) == face_area(gb, Dim(d), I) && face_distance(gb, d, I) == face_distance(gb, Dim(d), I) &&
+                           face_center(gb, d, I) == face_center(gb, Dim(d), I) && face_normal(gb, d, I) == face_normal(gb, Dim(d), I), 1:2)
+        end
+        @test face_area(g, 1, CartesianIndex(3, 3)) == face_area(g, Dim(1), CartesianIndex(3, 3))
+        function perimeter!(out, g)
+            out[] = mapreduce_block(+, g) do gb
+                acc = zero(eltype(gb))
+                @inbounds for I in interior_cells(gb)
+                    acc += face_area(gb, 1, I) / face_distance(gb, 2, I)
+                end
+                acc
+            end
+            return nothing
+        end
+        perimeter_alloc(g) = (out = Ref(0.0); perimeter!(out, g); @allocated perimeter!(out, g))
+        @test perimeter_alloc(g) == 0
+
         # the geometry must lie on the layout of the arrays
         u = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
         other = cell_geometry(LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic), axes2)

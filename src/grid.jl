@@ -421,15 +421,17 @@ metric over the cell (`∏ h` in Cartesian; `r hr ∏ h` in polar and cylindrica
 @inline cell_volume(g::CellGeometry, I, tile=nothing) = _cell_volume(coordinate_system(g), parent(g), I, tile)
 
 """
-    face_center(g::CellGeometry, Dim(d), I[, tile]) -> SVector
+    face_center(g::CellGeometry, d, I[, tile]) -> SVector
 
 Coordinates of the **plus** face of cell `I` along axis `d` (the face shared
-with `I + e_d`); the minus face of `I` is the plus face of `I - e_d`.
+with `I + e_d`); the minus face of `I` is the plus face of `I - e_d`. The
+direction `d` of this and the other face functions is a number or a
+[`Dim`](@ref)`(d)`.
 """
 @inline face_center(g::CellGeometry, d::Dim, I, tile=nothing) = _face_center(coordinate_system(g), parent(g), d, I, tile)
 
 """
-    face_distance(g::CellGeometry, Dim(d), I[, tile]) -> Real
+    face_distance(g::CellGeometry, d, I[, tile]) -> Real
 
 Physical distance between the centres of cell `I` and its neighbour `I + e_d`
 across the plus face along axis `d`: what a face gradient divides by. It is the
@@ -441,7 +443,7 @@ azimuth of a sphere), so an angular gradient is `Δu / (r Δθ)`, not `Δu / Δ�
     _face_distance(coordinate_system(g), parent(g), d, I, tile)
 
 """
-    face_area(g::CellGeometry, Dim(d), I[, tile]) -> Real
+    face_area(g::CellGeometry, d, I[, tile]) -> Real
 
 Area of the plus face of cell `I` along axis `d`, exact for the metric
 (`∏_{j≠d} h_j` in Cartesian, with the radius evaluated on the face for radial
@@ -451,7 +453,7 @@ unit extent.
 @inline face_area(g::CellGeometry, d::Dim, I, tile=nothing) = _face_area(coordinate_system(g), parent(g), d, I, tile)
 
 """
-    face_normal(g::CellGeometry, Dim(d), I[, tile]) -> SVector
+    face_normal(g::CellGeometry, d, I[, tile]) -> SVector
 
 Outward unit normal of the plus face of cell `I` along axis `d`, in the local
 coordinate basis. On a tensor-product grid this is the `d`-th basis vector,
@@ -461,6 +463,14 @@ grids whose normals vary per face.
 @inline face_normal(g::CellGeometry, d::Dim, I, tile=nothing) = _face_normal(coordinate_system(g), parent(g), d, I, tile)
 
 # ---- direction iteration -------------------------------------------------------
+
+# A direction is also accepted as a plain number, as the block's own
+# `unit_vector(b, d)` and `interior_faces(b, d)` do. Inlined, a literal `d`
+# reaches the `Dim` methods as a constant.
+@inline face_center(g::CellGeometry, d::Integer, I, tile=nothing) = face_center(g, Dim(d), I, tile)
+@inline face_distance(g::CellGeometry, d::Integer, I::CartesianIndex, tile=nothing) = face_distance(g, Dim(d), I, tile)
+@inline face_area(g::CellGeometry, d::Integer, I, tile=nothing) = face_area(g, Dim(d), I, tile)
+@inline face_normal(g::CellGeometry, d::Integer, I, tile=nothing) = face_normal(g, Dim(d), I, tile)
 
 """
     map_dims(f, Val(N)) -> NTuple{N}

@@ -16,6 +16,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `eltype` of a `HaloBlock`: the element type of its cells, for a collection the
   common type of its fields, so a kernel can start an accumulator with
   `zero(eltype(b))`.
+- The geometry of a block gives the loop regions of its block:
+  `interior_cells(g[, color])`, `interior_faces(g, d[, color])`,
+  `unit_vector(g, d)`, `global_index(g, I)`.
+- `face_area`, `face_distance`, `face_center` and `face_normal` take the
+  direction as a number as well as a `Dim`, like `unit_vector` and
+  `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it

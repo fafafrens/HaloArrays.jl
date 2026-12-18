@@ -36,8 +36,10 @@ Blocks of the arrays passed to one `foreach_block` call share their ranges, so
 an index taken from one block addresses the same cell in the others.
 
 A [`CellGeometry`](@ref) passed with the arrays arrives as the geometry of the
-block: `cell_volume(g, I)`, `face_area(g, Dim(d), I)`, `cell_center(g, I)`,
-`g.x[I]`, with the same storage index and no tile number.
+block: `cell_volume(g, I)`, `face_area(g, d, I)`, `cell_center(g, I)`,
+`g.x[I]`, with the same storage index and no tile number. It also gives the
+loop regions of its block (`interior_cells(g)`, `interior_faces(g, d)`,
+`unit_vector(g, d)`, `global_index(g, I)`).
 """
 struct HaloBlock{S,C<:CellRanges}
     storage::S
@@ -152,7 +154,18 @@ const _BlockArgument = Union{HaloArrayField,CellGeometry}
 @inline _blocks(arrays::Tuple, cells::CellRanges, t) = map(a -> _block(a, cells, t), arrays)
 
 Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
-function Base.show(io::IO, g::CellGeometry{<:CoordinateSystem,<:HaloBlock})
+# The geometry of a block answers the loop questions of the block it lies on,
+# so a kernel that only needs the geometry does not unwrap it.
+const _GeometryBlock = CellGeometry{<:CoordinateSystem,<:HaloBlock}
+@inline interior_cells(g::_GeometryBlock) = interior_cells(parent(g))
+@inline interior_cells(g::_GeometryBlock, color::Integer) = interior_cells(parent(g), color)
+@inline interior_faces(g::_GeometryBlock, dim::Union{Int,Dim}) = interior_faces(parent(g), dim)
+@inline interior_faces(g::_GeometryBlock, dim::Union{Int,Dim}, color::Integer) = interior_faces(parent(g), dim, color)
+@inline unit_vector(g::_GeometryBlock) = unit_vector(parent(g))
+@inline unit_vector(g::_GeometryBlock, dim::Int) = unit_vector(parent(g), dim)
+@inline unit_vector(g::_GeometryBlock, dim::Dim) = unit_vector(parent(g), dim)
+@inline global_index(g::_GeometryBlock, I::CartesianIndex) = global_index(parent(g), I)
+function Base.show(io::IO, g::_GeometryBlock)
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
 end
 
