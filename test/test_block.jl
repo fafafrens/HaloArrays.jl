@@ -461,7 +461,16 @@ using Random
         bulk_fields() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
         bulk_tiled() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
                                  fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-        for make in (bulk_single, bulk_fields, bulk_tiled)
+        # fields that are collections, also three levels deep: the walk goes to the arrays
+        bulk_nested() = MultiHaloArray((; c=bulk_fields(), w=bulk_fields()))
+        bulk_deep() = MultiHaloArray((; a=bulk_nested(), z=bulk_fields()))
+        let d = bulk_deep(), a = bulk_deep(), b = bulk_deep()
+            fill!(a, 2.0); fill!(b, 3.0); fill!(a.a.w.c, 5.0)
+            @test map!(*, d, a, b) === d
+            @test all(==(6.0), interior_view(d.z.a)) && all(==(15.0), interior_view(d.a.w.c)) && all(==(6.0), interior_view(d.a.w.d))
+            @test sum(d) == 48 * (11 * 6.0 + 15.0)
+        end
+        for make in (bulk_single, bulk_fields, bulk_tiled, bulk_nested, bulk_deep)
             @test map_alloc(make(), make(), make()) == 0
             @test axpy_alloc(make(), make()) == 0
             @test fill_alloc(make()) == 0

@@ -74,6 +74,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helpers.
 
 ### Fixed
+- A collection whose fields are collections no longer allocates in `map!` with
+  two or more sources (about 1 kB per call before), nor, on Julia 1.10 and
+  depending on what had been compiled earlier, in `foreach_block` and the bulk
+  operations built on it: `tile_parent` of a collection and the field walk of
+  the bulk operations resolve the nesting from the type instead of calling
+  themselves on the sub-collections.
 - A reduction with a combining function of your own (`mapreduce(f, op, u)`
   with an `op` other than `+`, `*`, `min`, `max`, `&`, `|`, `xor`, for example
   one that combines tuples) threw on an MPI `HaloArray` on ARM and PowerPC

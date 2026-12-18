@@ -253,13 +253,35 @@ end
     _mapreduce_tile(t -> f(_interior_blocks(arrays, t)...), op, first(arrays))
 
 # The fields of a block, one after the other: `f` gets the single-array block of
-# each field from every argument (a plain array is its own only field; a field
-# that is a collection is walked in turn). The step is a callable type, not a
-# closure: a closure here was inlined or not depending on what had been
-# compiled before (352 B per block when not).
-@inline _foreach_field(f::F, b::HaloBlock{<:AbstractArray}, others::Vararg{HaloBlock,N}) where {F,N} = (f(b, others...); nothing)
+# each field from every argument. A plain array is its own only field; a field
+# that is a collection contributes its own fields, in declaration order, so `f`
+# always receives single arrays.
 @inline _foreach_field(f::F, b::HaloBlock, others::Vararg{HaloBlock,N}) where {F,N} =
-    (_static_map(_EachField(f), _field_blocks(b), map(_field_blocks, others)...); nothing)
+    (_static_map(f, _leaf_blocks(b), map(_leaf_blocks, others)...); nothing)
+@inline _leaf_blocks(b::HaloBlock{<:AbstractArray}) = (b,)
+@inline _leaf_blocks(b::HaloBlock) = _static_map(_FieldBlock(_cells(b)), _leaf_storages(_storage(b)))
+
+# The arrays of a block's storage as one flat tuple, whatever the nesting. The
+# walk over the nesting is done on the TYPE, while the method is generated, and
+# leaves one `getfield` chain per array: a walk that recurses at run time (a
+# collection calling itself on its sub-collections) is not inferred with two or
+# more arguments in step, and allocated.
+_leaf_paths(::Type, path) = Any[path]
+function _leaf_paths(::Type{S}, path) where {S<:_TileFields}
+    paths = Any[]
+    for i in 1:fieldcount(S)
+        append!(paths, _leaf_paths(fieldtype(S, i), :(getfield($path, $i))))
+    end
+    return paths
+end
+@generated function _leaf_storages(storage::_TileFields)
+    return :(Base.@_inline_meta; tuple($(_leaf_paths(storage, :storage)...)))
+end
+
+# The field walk as the kernel of a block loop: `foreach_block(_EachField(f), arrays...)`.
+# A callable type, not a closure around `_foreach_field`: that closure was
+# inlined or not depending on what had been compiled before (352 B per block
+# when not). The kernel `f` itself may be a closure.
 struct _EachField{F}
     f::F
 end
