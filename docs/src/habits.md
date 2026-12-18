@@ -68,14 +68,14 @@ wall reads [`global_index`](@ref)`(u)`, never the storage index.
 ## Write hot loops in storage coordinates
 
 A stencil reads neighbours, and a neighbour is an offset in the padded block.
-Loop over the block through [`interior_range`](@ref) or [`CellRanges`](@ref)
-and index `parent(u)` or [`tile_parent`](@ref)`(u, t)`:
+Loop over the cells of a block, which are storage indices, and index the block:
 
 ```julia
-s, d = parent(u), parent(du)
-e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
-@inbounds for I in CartesianIndices(interior_range(u))
-    d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
+foreach_block(du, u) do d, s
+    e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+    @inbounds for I in interior_cells(s)
+        d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
+    end
 end
 ```
 
@@ -86,17 +86,17 @@ halo array are refused outright; slice `interior_view(u)` instead.
 
 ## Write one loop for every backend
 
-A single-block array is a one-tile decomposition, so a loop over tiles runs on
-every kind. Take the tile from [`tile_parent`](@ref) and the ranges from
-`CellRanges(u, t)`, and the same function serves a `LocalHaloArray`, an MPI
-`HaloArray` and a `ThreadedHaloArray`:
+The loop above is that loop. [`foreach_block`](@ref) runs the kernel once on
+a `LocalHaloArray` or on each rank's block of an MPI `HaloArray`, and once per
+tile of a `ThreadedHaloArray`, on the array's [`thread_backend`](@ref). The
+kernel takes everything from its blocks (cells, faces, colours, the global
+position of a cell), so nothing in it names a backend or a tile:
 
 ```julia
 function laplacian!(du, u, inv_h2)
-    for t in 1:tile_count(u)
-        s, d = tile_parent(u, t), tile_parent(du, t)
-        e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
-        @inbounds for I in interior_cells(CellRanges(u, t))
+    foreach_block(du, u) do d, s
+        e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+        @inbounds for I in interior_cells(s)
             d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
         end
     end
@@ -104,10 +104,9 @@ function laplacian!(du, u, inv_h2)
 end
 ```
 
-To run the tiles in parallel replace the outer loop with
-[`tile_foreach`](@ref)`(u) do t … end`; the array's [`thread_backend`](@ref)
-decides how. A per-tile kernel must touch only its own tile, since tiles run
-concurrently.
+Blocks of a threaded array run concurrently: a kernel writes only to the
+blocks it receives, and accumulates through [`mapreduce_block`](@ref), not
+into a captured variable.
 
 When you do need a backend branch, dispatch on [`halo_backend`](@ref)`(u)`
 rather than testing the type, so collections and wrappers fall through.
@@ -199,18 +198,20 @@ Keep separate arrays when the halo widths or layouts differ. Read and write
 all fields at one cell through [`siteview`](@ref) or [`sitevector`](@ref);
 iterate the fields with [`eachfield`](@ref).
 
-A kernel that couples the fields loops over the tiles of the collection
-itself: `tile_foreach(state) do t … end` runs once per tile on the state's
-thread backend, and `tile_parent(state, t)` hands it every field of that tile.
-Do not loop over the fields and thread each one: that starts the thread
-backend once per field.
+A kernel that couples the fields is one block loop over the collection
+itself: `foreach_block(dstate, state) do d, s … end` hands the kernel every
+field of the block, read with `sitevector(s, I)` and written with
+`siteview(d, I)`. Do not loop over the fields and run a block loop on each:
+that starts the thread backend once per field.
 
 ## Instead of …
 
 | instead of | write |
 |:-----------|:------|
 | `for i in 1:nx, j in 1:ny; u[i, j] = f(i, j); end` | `fill_from_global_indices!(I -> f(I...), u)` |
-| `u[i, j]` inside a stencil | `parent(u)[I]` over `CartesianIndices(interior_range(u))` |
+| `u[i, j]` inside a stencil | `s[I]` over `interior_cells(s)` in `foreach_block(u) do s … end` |
+| `for t in 1:tile_count(u)` with `tile_parent(u, t)` and `CellRanges(u, t)` | `foreach_block(u) do s … end` |
+| `IR = IL + unit_vector(u, d)` for every face | `for (IL, IR) in face_pairs(s, d)` |
 | `u[:, 1]`, `vec(u)`, `u[3]` | `interior_view(u)[:, 1]`, `vec(interior_view(u))`, or `gather_haloarray(u)` |
 | writing `parent(u)` ghost cells by hand | `synchronize_halo!(u)`, or a boundary rule, or `apply_coupled_bc!` |
 | `if rank == 0; s = sum(u); end` | `s = sum(u)` on every rank, then `is_root(u) && …` |

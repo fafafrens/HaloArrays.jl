@@ -91,10 +91,11 @@ It compiles to one load per field, like `SVector{4}(siteview(u, I))` written by
 hand.
 
 Both take the state itself when its fields are single blocks (`LocalHaloArray`,
-MPI `HaloArray`). A `ThreadedHaloArray` has one storage per tile: there, and in
-any loop meant for every backend, index the storage of one tile,
-`sitevector(tile_parent(u, t), I)`, or a block, `sitevector(s, I)` inside
-[`foreach_block`](@ref) (see [Cell and face loops](loops.md)).
+MPI `HaloArray`), which is convenient for setup and inspection. In a loop,
+take them on the block that [`foreach_block`](@ref) passes, `sitevector(s, I)`
+and `siteview(d, I)`: that form runs on every backend, including a
+`ThreadedHaloArray`, which has one storage per tile and refuses the form on
+the state (see [Cell and face loops](loops.md)).
 
 Site access takes one level of fields. For a nested state, take the
 sub-collection first:
@@ -491,29 +492,37 @@ As a rule, no threaded backend helps a purely memory-bandwidth-bound kernel scal
 past the machine's memory bandwidth — the backend choice only changes the *fixed*
 per-call overhead, not the bandwidth ceiling.
 
-## Face loops
+## Cell and face loops
 
-The loop helpers, the checkerboard colours and the kernel windows have their
-own page, [Cell and face loops](loops.md); this and the next two sections are
-the summary.
+Sweeps are written as a kernel on one block and run with
+[`foreach_block`](@ref); the page [Cell and face loops](loops.md) is the full
+description, this is the summary. The kernel receives one [`HaloBlock`](@ref)
+per array, the padded storage of the block with its loop regions, and is the
+same on a `LocalHaloArray`, on every tile of a `ThreadedHaloArray` and on every
+MPI rank.
 
-[`FaceRanges`](@ref)`(u)` gives the index ranges for finite-volume face updates,
-in parent-storage indices (for kernels working on `parent(u)`/`parent(du)`). The
-flux-divergence update for one direction is a loop over
-[`interior_faces`](@ref)`(ranges, dim)`, every face touching the interior along
-`dim`: pair each lower cell `IL` with `IL + unit_vector(ranges, dim)`, read the
-state on both sides with [`sitevector`](@ref) and scatter the flux onto both
-cells with [`siteview`](@ref) (the two boundary faces also write a ghost cell,
-which is in-bounds and harmless):
+A stencil loops over [`interior_cells`](@ref)`(s)`:
 
 ```julia
-fr = FaceRanges(u)
-tile_foreach(u) do t
-    s, d = tile_parent(u, t), tile_parent(du, t)       # the tile, looked up once
-    e, scale = unit_vector(fr, dim), inv(dx)
-    @inbounds for IL in interior_faces(fr, dim)
-        IR = IL + e
-        F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
+foreach_block(du, u) do d, s
+    e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+    @inbounds for I in interior_cells(s)
+        d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
+    end
+end
+```
+
+A finite-volume update loops over the faces along one direction.
+[`face_pairs`](@ref)`(s, dim)` yields the cell below and the cell above every
+face touching the interior; read the state on both sides with
+[`sitevector`](@ref) and scatter the flux onto both cells with
+[`siteview`](@ref) (the two boundary faces also write a ghost cell, which is
+in bounds and harmless):
+
+```julia
+foreach_block(du, u) do d, s
+    @inbounds for (IL, IR) in face_pairs(s, dim)
+        F = scale * flux(sitevector(s, IL), sitevector(s, IR))
         siteview(d, IL) .-= F
         siteview(d, IR) .+= F
     end
@@ -521,32 +530,30 @@ end
 ```
 
 `u` is a single array or a `MultiHaloArray`; `flux` takes and returns an
-`SVector` with one entry per field. For a
-race-free *parallel* scatter, loop one checkerboard color at a time with
-`interior_faces(ranges, dim, color)`.
+`SVector` with one entry per field.
 
-For collections the ranges are spatial only — select a field first.
+For in-place nearest-neighbour updates (red-black Gauss–Seidel, Metropolis),
+`interior_cells(s, color)` gives one checkerboard colour as strided ranges, so
+the inner loop has no parity branch. A cell's colour is its **global** parity
+`mod(sum(global_index), 2)`, so the checkerboard is continuous across tile and
+rank seams; call `synchronize_halo!` between the colours. For a race-free
+parallel scatter, `face_pairs(s, dim, color)` gives one face colour at a time.
 
-## Cell loops
-
-[`CellRanges`](@ref)`(u)` gives the interior-cell range. For ordinary out-of-place
-stencils use [`interior_cells`](@ref); for nearest-neighbor in-place red-black
-updates use [`interior_cells`](@ref)`(ranges, color)` (strided
-`CartesianIndices`, so the inner loop has no parity branch). A cell's color is
-its **global** parity `mod(sum(global_index), 2)`, so the checkerboard stays
-continuous across tile/rank seams; on a [`ThreadedHaloArray`](@ref) build the
-ranges per tile — `CellRanges(u, tile_id)` — inside the tile loop.
+[`mapreduce_block`](@ref) is the reducing counterpart, global like `sum`, and
+a [`CellGeometry`](@ref) passed to either call arrives as the geometry of the
+block (`cell_volume(gb, I)`).
 
 ## Kernel regions
 
-The range APIs are also available as compact launch metadata for GPU /
-KernelAbstractions kernels: [`FaceWindow`](@ref) /
+The loop regions of a block are also available as compact launch metadata for
+GPU / KernelAbstractions kernels (`interior_cell_window(s[, color])`,
+`interior_face_window(s, d[, color])`): [`FaceWindow`](@ref) /
 [`FaceCheckerboard`](@ref) for faces, and [`CellWindow`](@ref) /
 [`CellCheckerboard`](@ref) for cells (with [`cell_index`](@ref) and
 [`is_cell_index_inbounds`](@ref) to map a launch index to a storage cell). See
 `examples/tutorials/gpu.jl`.
 
-For stencil kernels, [`linear_cell_window`](@ref) gives the same cell regions
+For stencil kernels, [`linear_cell_window`](@ref)`(s)` gives the same cell regions
 as a [`LinearCellWindow`](@ref) addressed by storage **linear** index:
 [`cell_linear_index`](@ref) converts the launch index once per cell and
 [`cell_strides`](@ref) are the neighbour offsets (`x[i + sμ]`, `x[i - sμ]`), so

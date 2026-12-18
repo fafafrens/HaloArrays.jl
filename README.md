@@ -16,10 +16,10 @@ stays local and halo validity is predictable.
 
 **The idea:** automate the two error-prone parts of a parallel stencil code — halo
 synchronization and boundary conditions — and otherwise stay out of your way. Beyond
-`synchronize_halo!`, everything is a plain array: drop to `parent(u)` for the raw
-storage and use `interior_range`/`interior_view` (plus the face/cell range utilities)
-to address your own slice, so your kernel is just a loop over arrays with no framework
-to fight.
+`synchronize_halo!`, everything is a plain array: `foreach_block(du, u) do d, s`
+hands your kernel the padded storage of each block with its cell and face
+ranges (or drop to `parent(u)` and `interior_range`/`interior_view` yourself),
+so your kernel is just a loop over arrays with no framework to fight.
 
 ## Features
 

@@ -24,7 +24,7 @@ global           │ 9  10  11  12  13  14  15  16 │
 |:------|:---------|:--------|
 | **global** | the first cell of the whole domain | `size`, `axes`, `eachindex`, `u[I]`, [`fill_from_global_indices!`](@ref), [`global_index`](@ref) in a boundary rule, checkerboard colours, the array [`gather_haloarray`](@ref) returns |
 | **interior** (owned) | the first cell this block owns, ghosts excluded | [`interior_view`](@ref), [`interior_size`](@ref), [`interior_axes`](@ref), the input of [`interior_to_global_index`](@ref) |
-| **storage** (padded) | the first ghost cell of the block | `parent`, [`tile_parent`](@ref), [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref) |
+| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, [`tile_parent`](@ref), [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref) |
 | **launch** | the first work item of a kernel | `@index(Global, NTuple)`, the input of [`cell_index`](@ref) and [`cell_linear_index`](@ref) |
 | **tile** | the first tile of a [`ThreadedHaloArray`](@ref) | [`tile_parent`](@ref), [`tile_coordinates`](@ref), [`neighbor_tile_id`](@ref), the `tile` argument of every per-tile accessor |
 
@@ -94,8 +94,9 @@ interior_size(u)              # its size, (nx_owned, ny_owned, …)
 interior_axes(u)              # its axes, 1-based
 ```
 
-On a `ThreadedHaloArray` the interior is **per tile**: `interior_view(u, t)`,
-and [`CellRanges`](@ref)`(u, t)` for the loop ranges of tile `t`. On a
+On a `ThreadedHaloArray` the interior is **per tile**: `interior_view(u, t)`.
+A loop does not need it: the block that [`foreach_block`](@ref) passes gives
+the cells of its tile. On a
 collection, `interior_view` returns a container of views, one per field.
 
 [`interior_to_global_index`](@ref)`(u, I)` maps an interior index tuple to the
@@ -108,9 +109,10 @@ first = interior_to_global_index(u, ntuple(_ -> 1, ndims(u)))   # global index o
 
 ## Storage
 
-The storage space is the padded block itself: `parent(u)` for a single-block
-array, [`tile_parent`](@ref)`(u, t)` for tile `t` of a `ThreadedHaloArray`
-(and for a single-block array with `t = 1`, so one loop serves both). Interior
+The storage space is the padded block itself. A kernel reaches it as the
+[`HaloBlock`](@ref) that [`foreach_block`](@ref) passes, `s[I]`; the array
+underneath is `parent(u)` for a single-block array and
+[`tile_parent`](@ref)`(u, t)` for tile `t` of a `ThreadedHaloArray`. Interior
 cell `k` sits at storage index `k .+ halo_width(u)`; ghost cells occupy the first
 and last `halo_width(u, d)` positions along axis `d`. [`halo_width`](@ref)`(u)`
 is a tuple with one width per dimension.
@@ -152,14 +154,16 @@ it fell outside the owned cells and errored.
 
 The loop helpers all speak storage coordinates:
 
+- [`interior_cells`](@ref)`(s[, color])` on a block `s`: the cells it owns,
+  all of them or one checkerboard colour.
+- [`face_pairs`](@ref)`(s, d)`, [`interior_faces`](@ref) and
+  [`unit_vector`](@ref): faces for finite-volume updates, as the two cells of
+  each face or by the lower one.
+- [`siteview`](@ref)`(s, I)`, [`sitevector`](@ref): all fields at storage
+  cell `I` of the block.
 - [`interior_range`](@ref)`(u)`: the interior as a tuple of storage ranges,
-  `(h+1):(n+h)` per axis.
-- [`CellRanges`](@ref) and [`interior_cells`](@ref)`(ranges[, color])`: the
-  interior cells, all of them or one checkerboard colour.
-- [`FaceRanges`](@ref), [`interior_faces`](@ref) and [`unit_vector`](@ref):
-  faces for finite-volume updates, each face named by its lower cell.
-- [`siteview`](@ref)`(state, I)`, [`sitevector`](@ref): all fields at
-  storage cell `I` (on threaded storage, of `tile_parent(state, t)`).
+  `(h+1):(n+h)` per axis; [`CellRanges`](@ref) and [`FaceRanges`](@ref) are
+  the ranges a block carries.
 - [`cell_center`](@ref), [`cell_width`](@ref), [`cell_volume`](@ref) and the
   other geometry functions: the cell at storage index `I`, of the geometry
   block that [`foreach_block`](@ref) passes when the geometry is one of its
@@ -180,8 +184,10 @@ from 1 over the launch range. The window types turn it into a storage index:
     I = cell_index(region, J)                 # storage cell of this work item; a CellWindow launch is exact
     @inbounds du[I...] = (u[I[1]+1, I[2]] - 2u[I...] + u[I[1]-1, I[2]]) * inv_dx2
 end
-region = interior_cell_window(CellRanges(u))
-laplacian!(backend, (16, 16))(parent(du), parent(u), region, inv_dx2; ndrange=region.size)
+foreach_block(du, u) do d, s
+    region = interior_cell_window(s)
+    laplacian!(backend, (16, 16))(d, s, region, inv_dx2; ndrange=region.size)
+end
 ```
 
 [`CellWindow`](@ref) covers every interior cell; [`CellCheckerboard`](@ref)
@@ -206,17 +212,20 @@ non-periodic domain edge. A tile's first owned cell has global index
 `(tile_coordinates(u, t) .- 1) .* tile_size(u) .+ 1`.
 
 The single-block kinds are a one-tile decomposition: `tile_count` is 1 and
-`tile_parent(u, 1)` is `parent(u)`. So the per-tile loop is the one loop that
-runs unchanged on every backend:
+`tile_parent(u, 1)` is `parent(u)`. [`foreach_block`](@ref) is the loop over
+that decomposition, the same on every backend, and its kernel never sees the
+tile number:
 
 ```julia
-for t in 1:tile_count(u)
-    s = tile_parent(u, t)
-    for I in interior_cells(CellRanges(u, t))
-        # s[I], s[I + e1], …
+foreach_block(u) do s                      # one block per tile
+    for I in interior_cells(s)
+        # s[I], s[I + e1], …; global_index(s, I) for the position in the domain
     end
 end
 ```
+
+The tile number appears only below that loop, in the accessors of this
+section and in [Ranges and storage by hand](@ref).
 
 Every per-tile accessor takes the tile as its last argument: `interior_view(u,
 t)`, `edge_view(u, side, dim, t)`, `tile_parent(u, t)`. Site access is the

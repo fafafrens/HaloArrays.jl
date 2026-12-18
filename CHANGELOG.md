@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Documentation
+- The manual teaches the block loop first. *Cell and face loops* is written on
+  `foreach_block` throughout (cells, colours, `face_pairs`, several fields,
+  `mapreduce_block`, geometry, GPU launches from a block), and the ranges and
+  tile storage underneath are one closing section, *Ranges and storage by
+  hand*. The guide, *Index spaces*, *Good habits* and the essentials list
+  follow. No code change.
+
 ### Added
 - `foreach_block` and `mapreduce_block` take a `CellGeometry` among their
   arguments and hand the kernel the geometry of the block: the same type, read
