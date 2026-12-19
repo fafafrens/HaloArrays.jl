@@ -18,25 +18,20 @@ heatbath_parameters(; mass2=1.0, kappa=1.0) = (;
 # dimension, if the array has one, is a replica index: nothing couples across it.
 @inline neighbor_sum_2d(data, I, e1, e2) = data[I - e1] + data[I + e1] + data[I - e2] + data[I + e2]
 
-# One colour of one field: the same loop on a LocalHaloArray, on the tiles of a
-# ThreadedHaloArray and on each rank of an MPI HaloArray. `interior_cells(ranges,
+# One colour of one field: the same kernel on a LocalHaloArray, on the tiles of
+# a ThreadedHaloArray and on each rank of an MPI HaloArray. `interior_cells(s,
 # color)` is the global checkerboard (parity of the global index), so cells of
-# one colour are independent whatever the decomposition; `rngs[t]` is the
-# generator of block `t`.
-function update_color!(phi::HaloArrays.AbstractSingleHaloArray, rngs, color::Integer, p)
-    e1, e2 = unit_vector(phi, 1), unit_vector(phi, 2)
-    tile_foreach(phi) do t
-        update_block_color!(tile_parent(phi, t), CellRanges(phi, t), rngs[t], color, p, e1, e2)
+# one colour are independent whatever the decomposition. `rngs` is a PerBlock:
+# the kernel receives the generator of its block.
+function update_color!(phi::HaloArrays.AbstractSingleHaloArray, rngs::PerBlock, color::Integer, p)
+    foreach_block(phi, rngs) do s, rng
+        e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+        @inbounds for cells in interior_cells(s, color), I in cells
+            mean = p.kappa * neighbor_sum_2d(s, I, e1, e2) / p.denom
+            s[I] = mean + p.sigma * randn(rng)
+        end
     end
     return phi
-end
-
-function update_block_color!(data, ranges, rng, color, p, e1, e2)
-    @inbounds for cells in interior_cells(ranges, color), I in cells
-        mean = p.kappa * neighbor_sum_2d(data, I, e1, e2) / p.denom
-        data[I] = mean + p.sigma * randn(rng)
-    end
-    return data
 end
 
 # Named fields: each field has its own generators.
@@ -89,10 +84,10 @@ end
 
 # One generator per block of the field: a LocalHaloArray and each rank of an MPI
 # HaloArray are one block, a ThreadedHaloArray has one per tile.
-heatbath_rng(phi::LocalHaloArray, seed) = (MersenneTwister(seed),)
-heatbath_rng(phi::HaloArray, seed) = (MersenneTwister(seed + MPI.Comm_rank(communicator(phi))),)
-heatbath_rng(phi::ThreadedHaloArray, seed) =
-    [MersenneTwister(seed + tile_id) for tile_id in 1:tile_count(phi)]
+heatbath_rng(phi::LocalHaloArray, seed) = PerBlock(_ -> MersenneTwister(seed), phi)
+heatbath_rng(phi::HaloArray, seed) =
+    PerBlock(_ -> MersenneTwister(seed + MPI.Comm_rank(communicator(phi))), phi)
+heatbath_rng(phi::ThreadedHaloArray, seed) = PerBlock(b -> MersenneTwister(seed + b), phi)
 
 function heatbath_rng(fields::MultiHaloArray, seed)
     names = keys(field_storages(fields))
