@@ -375,14 +375,13 @@ interior-only semantics of broadcast and reductions. Ghosts are left untouched;
 call [`synchronize_halo!`](@ref) before a stencil reads them. Use
 `fill!(parent(u), value)` to overwrite the raw storage including ghosts.
 """
-function Base.fill!(halo::HaloArrayField, value)
+function Base.fill!(halo::AbstractSingleHaloArray, value)
     foreach_block(halo) do b
-        _foreach_field(b) do field
-            fill!(interior_view(field), value)
-        end
+        fill!(interior_view(b), value)
     end
     return halo
 end
+Base.fill!(c::AbstractHaloCollection, value) = (_foreach_field(field -> fill!(field, value), c); c)
 # One block of the fill: an array fills its interior, a collection each of its
 # fields (which may be collections). A collection is thus ONE block sweep with
 # the fields inside it, not one sweep per field.
@@ -499,18 +498,17 @@ Base.reverse!(::AbstractSingleHaloArray; dims=:) =
 # fields of a collection inside each block. Base's map! zips the
 # views and silently stops at the shortest: guard like the other multi-array
 # kernels (interior check: halo widths may differ).
-Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {F,Nsrc} =
-    _map!(f, dest, src)
-function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloCollection,Nsrc}) where {F,Nsrc}
-    foreach(s -> _check_same_fields(dest, s), src)
-    return _map!(f, dest, src)
-end
-function _map!(f::F, dest, src::Tuple) where {F}
+function Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {F,Nsrc}
     _check_interiors(dest, src, "map!")
     _foreach_interior_block((dest, src...)) do blocks                    # halo widths may differ
-        _foreach_field(blocks) do fields                                 # (dest, sources...) of one field
-            map!(f, map(interior_view, fields)...)
-        end
+        map!(f, map(interior_view, blocks)...)
+    end
+    return dest
+end
+function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloCollection,Nsrc}) where {F,Nsrc}
+    foreach(s -> _check_same_fields(dest, s), src)
+    _foreach_field((dest, src...)) do fields                             # (dest, sources...) of one field
+        map!(f, fields...)
     end
     return dest
 end
@@ -652,7 +650,7 @@ end
 # Containers add a method (tuples of fields here, `MultiHaloArray` in its file);
 # it must exist before a generated function that uses it is defined.
 _leaves(::Type, x, path::Tuple) = Any[(x, path)]
-function _leaves(::Type{S}, x, path::Tuple) where {S<:Union{Tuple,NamedTuple}}
+function _leaves(::Type{S}, x, path::Tuple) where {S<:NamedTuple}
     n = fieldcount(S)
     leaves = Any[]
     for i in 1:n
@@ -660,6 +658,18 @@ function _leaves(::Type{S}, x, path::Tuple) where {S<:Union{Tuple,NamedTuple}}
     end
     return leaves
 end
+
+# The walk over the fields: `f` once per array. A single array is its own only
+# field; a collection gives its arrays in declaration order, those of its
+# sub-collections included (multihaloarray.jl). With a tuple of containers `f`
+# gets the tuple of their matching arrays.
+@inline _foreach_field(f::F, x) where {F} = (_static_map(f, _leaf_fields(x)); nothing)
+@inline _foreach_field(f::F, xs::Tuple) where {F} = (_static_map(_AsTuple(f), map(_leaf_fields, xs)...); nothing)
+@inline _leaf_fields(array::AbstractSingleHaloArray) = (array,)
+struct _AsTuple{F}
+    f::F
+end
+@inline (g::_AsTuple)(xs::Vararg{Any,N}) where {N} = g.f(xs)
 
 @inline function _check_global_scalar_indices(halo::AbstractHaloArray{T,N}, I::Tuple) where {T,N}
     # Fewer indices than dimensions is a LINEAR-indexing attempt (`u[3]` on a

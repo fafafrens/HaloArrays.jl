@@ -125,18 +125,14 @@ unpack_ha_tile(x, tile_id, ref) = x                            # scalars, Ref, t
 # ------------------------------------------------------------------------------
 # Broadcast execution
 # ------------------------------------------------------------------------------
-# In place, one path for every destination: for each tile, for each array of
-# the destination (one for a single array, every leaf of a collection), the
-# tree is rewritten for that array and that tile and handed to Base on the
-# interior view. `copyto!` arrives with our style, `materialize!` with whatever
-# style the operands combined to (the destination decides how to run it).
-function _broadcast!(op!::F, dest, bc::Broadcasted) where {F}
+# In place: for each tile, the tree rewritten for that tile and handed to Base
+# on the interior view. `copyto!` arrives with our style, `materialize!` with
+# whatever style the operands combined to (the destination decides how to run
+# it). A collection does this for each of its arrays (interior_broadcast_marray.jl).
+function _broadcast!(op!::F, dest::AbstractSingleHaloArray, bc::Broadcasted) where {F}
     bc_flat = Broadcast.flatten(bc)
-    _foreach_leaf((array, path) -> _leaf_tree(bc_flat, path), dest)      # field counts, before any tile runs in a task
     _foreach_tile(dest) do tile_id
-        _foreach_leaf(dest) do array, path
-            op!(interior_view(array, tile_id), _tile_tree(_leaf_tree(bc_flat, path), tile_id, array))
-        end
+        op!(interior_view(dest, tile_id), _tile_tree(bc_flat, tile_id, dest))
     end
     return dest
 end
@@ -145,11 +141,6 @@ end
 # a threaded array the window of this tile.
 @inline _tile_tree(bc, tile_id, ref::_SingleBlock) = unpack_ha(bc)
 @inline _tile_tree(bc, tile_id, ref::ThreadedHaloArray) = unpack_ha_tile(bc, tile_id, ref)
-
-# A single array is its own only leaf; a collection walks its arrays
-# (interior_broadcast_marray.jl). Nothing to select in the tree.
-@inline _foreach_leaf(f::F, array::AbstractSingleHaloArray) where {F} = (f(array, ()); nothing)
-@inline _leaf_tree(bc, ::Tuple{}) = bc
 
 @inline Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
 @inline Base.copyto!(dest::ThreadedHaloArray, bc::Broadcasted{<:ThreadedHaloArrayStyle}) = _broadcast!(copyto!, dest, bc)

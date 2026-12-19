@@ -116,12 +116,6 @@ Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_s
 
 # The block of one field of a collection.
 @inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> HaloBlock(s, _cells(b)), _storage(b))
-# The same as a plain tuple, unrolled for any number of fields: for the package's own field walks.
-struct _FieldBlock{C}
-    cells::C
-end
-@inline (fb::_FieldBlock)(storage) = HaloBlock(storage, fb.cells)
-@inline _field_blocks(b::HaloBlock{<:_TileFields}) = _static_map(_FieldBlock(_cells(b)), _field_tuple(_storage(b)))
 @inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = HaloBlock(getproperty(_storage(b), name), _cells(b))
 Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
 
@@ -253,27 +247,6 @@ end
     (_foreach_tile(t -> (f(_interior_blocks(arrays, t)); nothing), first(arrays)); nothing)
 @inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
     _mapreduce_tile(t -> f(_interior_blocks(arrays, t)), op, first(arrays))
-
-# The fields of a block, one after the other: `f` gets the single-array block of
-# each field from every argument. A plain array is its own only field; a field
-# that is a collection contributes its own fields, in declaration order, so `f`
-# always receives single arrays.
-@inline _foreach_field(f::F, b::HaloBlock, others::Vararg{HaloBlock,N}) where {F,N} =
-    (_static_map(f, _leaf_blocks(b), map(_leaf_blocks, others)...); nothing)
-# The same for a tuple of blocks: `f` gets the tuple of their matching fields.
-@inline _foreach_field(f::F, blocks::Tuple{Vararg{HaloBlock}}) where {F} =
-    (_static_map(_AsTuple(f), map(_leaf_blocks, blocks)...); nothing)
-struct _AsTuple{F}
-    f::F
-end
-@inline (g::_AsTuple)(xs::Vararg{Any,N}) where {N} = g.f(xs)
-@inline _leaf_blocks(b::HaloBlock{<:AbstractArray}) = (b,)
-@inline _leaf_blocks(b::HaloBlock) = _static_map(_FieldBlock(_cells(b)), _flat_storages(_storage(b)))
-
-# The arrays of a block's storage as one flat tuple, whatever the nesting (`_leaves`).
-@generated function _flat_storages(storage::_TileFields)
-    return :(Base.@_inline_meta; tuple($(first.(_leaves(storage, :storage, ()))...)))
-end
 
 """
     foreach_block(f, arrays...)

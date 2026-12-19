@@ -47,6 +47,16 @@ end
     return _operand_at(fields[i], Base.tail(path))
 end
 
+# The broadcast into a collection: the broadcast of each of its arrays.
+function _broadcast!(op!::F, dest::MultiHaloArray, bc::Broadcasted) where {F}
+    bc_flat = Broadcast.flatten(bc)
+    _foreach_leaf((array, path) -> _leaf_tree(bc_flat, path), dest)      # field counts, before anything is written
+    _foreach_leaf(dest) do array, path
+        op!(array, _leaf_tree(bc_flat, path))
+    end
+    return dest
+end
+
 @inline Base.copyto!(dest::MultiHaloArray, bc::Broadcasted{<:MultiHaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
 @inline Base.copy(bc::Broadcasted{<:MultiHaloArrayStyle}) = copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
 Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) = _broadcast!(Broadcast.materialize!, dest, bc)
