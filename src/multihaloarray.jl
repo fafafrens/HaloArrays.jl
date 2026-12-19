@@ -79,9 +79,9 @@ end
 
 # Threaded fields must also share the tiling and the thread backend: equal
 # global sizes with different tile sizes or tile grids would let tile-indexed
-# operations (site access on tile storage, per-tile kernels, the one tile sweep of
-# `fill!` and broadcast) address different global cells in different fields,
-# and one sweep runs on one backend. A nested collection is compared through
+# operations (site access on tile storage, a block loop over the collection)
+# address different global cells in different fields, and one loop runs on
+# one backend. A nested collection is compared through
 # its geometry leaf: its own fields were checked against it when it was built.
 @inline _check_same_layout(what, label, a, ref) =
     _check_same_tiling(what, label, _geometry_field(a), _geometry_field(ref))
@@ -122,14 +122,6 @@ end
 @inline _check_same_fields(dest::MultiHaloArray, src::MultiHaloArray) =
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
         throw(DimensionMismatch("collection copyto! requires matching field layout"))
-
-# The fields of a collection for the type-level walk (`_leaves`): those of its named tuple.
-_leaves(::Type{<:MultiHaloArray{T,D,S,C}}, x, path::Tuple) where {T,D,S,C} = _leaves(C, :(getfield($x, :arrays)), path)
-
-# Its arrays as one flat tuple, for `_foreach_field`.
-@generated function _leaf_fields(c::MultiHaloArray)
-    return :(Base.@_inline_meta; tuple($(first.(_leaves(c, :c, ()))...)))
-end
 
 # The tile storage of every field, under the field names; a field that is a
 # collection gives the named tuple of its own fields. The nesting is walked on

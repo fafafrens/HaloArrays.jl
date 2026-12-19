@@ -204,6 +204,13 @@ field of the block, read with `sitevector(s, I)` and written with
 `siteview(d, I)`. Do not loop over the fields and run a block loop on each:
 that starts the thread backend once per field.
 
+The bulk operations on a collection (`fill!`, broadcast, `axpy!`, `norm`, …)
+do work field by field, so on a threaded collection each of them starts the
+thread backend once per field. With small tiles on `ThreadsBackend` that
+start-up cost shows (about 13 µs each); `PolyesterBackend` has none and is the
+backend for small tiles. A state of many components is better one array with a
+dimension of halo width 0, or with static cells, than a collection.
+
 ## Instead of …
 
 | instead of | write |

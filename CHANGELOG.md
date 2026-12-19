@@ -64,10 +64,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `foreach_block` itself. Results and speed are unchanged; on a task-threaded
   array a call allocates about 190 B more (0 B on single-block and serial
   arrays, as before).
-- Broadcast has one execution path for every destination (a single-block
-  array, a threaded array, a collection): for each tile, for each array of the
-  destination, Base's broadcast on the interior view. The three separate routes
-  and the collection's own field walk are gone. Results are unchanged.
+- One rule for every bulk operation on a collection: it is the operation on
+  each of its fields (`fill!`, `map!` and broadcast now work like `axpy!`,
+  `dot` and `norm` already did), and a field that is a collection does the same
+  one level down. A single array runs one loop over its blocks, the same code
+  for a single-block and a threaded array. Results are unchanged.
+  On a threaded collection `fill!`, `map!` and a broadcast therefore start the
+  thread backend once per field, where 0.16.2 to 0.19 started it once per call.
+  This costs only with small tiles on the task backends (`ThreadsBackend`:
+  ideal hydro step at 128² on 2×2 tiles 8.7 → 12.6 ms; no difference at 512²);
+  `PolyesterBackend` has no start-up cost and is unaffected (6.8 and 6.1 ms),
+  and is the backend to use for small tiles.
 - **Breaking:** `mapreduce_block` is global, like `sum` and `mapreduce`: it
   applies `f` to every block and reduces the results over the tiles and, on an
   MPI `HaloArray`, over the ranks. It used to stop at the process. On MPI every
@@ -82,10 +89,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (176 B to 6 kB per call before, depending on the backend).
 - A collection whose fields are collections no longer allocates in `map!` with
   two or more sources (about 1 kB per call before), nor, on Julia 1.10 and
-  depending on what had been compiled earlier, in `foreach_block` and the bulk
-  operations built on it: `tile_parent` of a collection and the field walk of
-  the bulk operations resolve the nesting from the type instead of calling
-  themselves on the sub-collections.
+  depending on what had been compiled earlier, in `foreach_block`:
+  `tile_parent` of a collection resolves the nesting from the type instead of
+  calling itself on the sub-collections.
 - A reduction with a combining function of your own (`mapreduce(f, op, u)`
   with an `op` other than `+`, `*`, `min`, `max`, `&`, `|`, `xor`, for example
   one that combines tuples) threw on an MPI `HaloArray` on ARM and PowerPC

@@ -381,10 +381,8 @@ function Base.fill!(halo::AbstractSingleHaloArray, value)
     end
     return halo
 end
-Base.fill!(c::AbstractHaloCollection, value) = (_foreach_field(field -> fill!(field, value), c); c)
-# One block of the fill: an array fills its interior, a collection each of its
-# fields (which may be collections). A collection is thus ONE block sweep with
-# the fields inside it, not one sweep per field.
+# A collection: the fill of each of its fields (which may be collections).
+Base.fill!(c::AbstractHaloCollection, value) = (foreach_field!(field -> fill!(field, value), c); c)
 
 # One uniform geometry guard for every backend: global shape, decomposition
 # layout, and per-tile padded storage (storage_size covers tile size AND halo
@@ -507,7 +505,7 @@ function Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSing
 end
 function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloCollection,Nsrc}) where {F,Nsrc}
     foreach(s -> _check_same_fields(dest, s), src)
-    _foreach_field((dest, src...)) do fields                             # (dest, sources...) of one field
+    foreach_field!(dest, src...) do fields                               # (dest, sources...) of one field
         map!(f, fields...)
     end
     return dest
@@ -598,6 +596,11 @@ function foreach_field!(f!::F, mha::AbstractHaloCollection) where {F}
     _foreach_unrolled(f!, _fields(mha))
     return nothing
 end
+# Several collections in step: `f!` gets the tuple of their fields at one position.
+function foreach_field!(f!::F, mha::AbstractHaloCollection, others::Vararg{AbstractHaloCollection,N}) where {F,N}
+    _static_map(_AsTuple(f!), _fields(mha), map(_fields, others)...)
+    return nothing
+end
 @inline _foreach_unrolled(f!::F, fields::Tuple) where {F} = (_static_map(f!, fields); nothing)
 
 # ---- field containers of any length ---------------------------------------
@@ -640,32 +643,8 @@ end
     end
 end
 
-# The arrays of a nested field container, found on its TYPE: one entry
-# `(expression, path)` per array, in declaration order, where the expression
-# reaches the array from `x` and the path lists, level by level, which field was
-# taken and out of how many. The generated walkers (the storage of a block, the
-# leaves of a collection) are built from it, so nothing walks the nesting at run
-# time: a method that calls itself on its sub-collections is inferred or not
-# depending on what was compiled before, and allocates when it is not.
-# Containers add a method (tuples of fields here, `MultiHaloArray` in its file);
-# it must exist before a generated function that uses it is defined.
-_leaves(::Type, x, path::Tuple) = Any[(x, path)]
-function _leaves(::Type{S}, x, path::Tuple) where {S<:NamedTuple}
-    n = fieldcount(S)
-    leaves = Any[]
-    for i in 1:n
-        append!(leaves, _leaves(fieldtype(S, i), :(getfield($x, $i)), (path..., (i, n))))
-    end
-    return leaves
-end
-
-# The walk over the fields: `f` once per array. A single array is its own only
-# field; a collection gives its arrays in declaration order, those of its
-# sub-collections included (multihaloarray.jl). With a tuple of containers `f`
-# gets the tuple of their matching arrays.
-@inline _foreach_field(f::F, x) where {F} = (_static_map(f, _leaf_fields(x)); nothing)
-@inline _foreach_field(f::F, xs::Tuple) where {F} = (_static_map(_AsTuple(f), map(_leaf_fields, xs)...); nothing)
-@inline _leaf_fields(array::AbstractSingleHaloArray) = (array,)
+# One step of a walk over several collections at once: `f` gets the tuple of
+# their fields at one position (a closure with a splatted argument allocates).
 struct _AsTuple{F}
     f::F
 end
