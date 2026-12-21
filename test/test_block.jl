@@ -216,13 +216,13 @@ using Random
     @testset "element type of a block" begin
         mk(T) = LocalHaloArray(T, (4, 4), 1; boundary_condition=:periodic)
         mixed = MultiHaloArray((; a=mk(Float32), b=mk(Float64)))
-        many = MultiHaloArray(LocalHaloArray, Float32, (4, 4), 1; fields=ntuple(i -> Symbol(:f, i), 40), boundary_condition=:periodic)
+        many = MultiHaloArray(LocalHaloArray, Float32, (4, 4), 1; fields=ntuple(i -> Symbol(:f, i), 32), boundary_condition=:periodic)
         nested = MultiHaloArray((; c=mixed, w=mk(Int)))
         tiles = ThreadedHaloArray(ComplexF64, (2, 2), 1; dims=(2, 2), boundary_condition=:periodic)
         foreach_block(mk(Float32), mixed, many, nested, mk(SVector{3,Float32})) do bu, bm, bb, bn, bs
             @test eltype(bu) === Float32
             @test eltype(bm) === Float64 && eltype(bm.a) === Float32      # the common type of the fields
-            @test (@inferred eltype(bb)) === Float32                      # above the 32-field tuple limit
+            @test (@inferred eltype(bb)) === Float32                      # at the limit of 32 fields
             @test eltype(bn) === Float64 && eltype(bn.c) === Float64
             @test eltype(bs) === SVector{3,Float32}
             @test eltype(typeof(bu)) === Float32

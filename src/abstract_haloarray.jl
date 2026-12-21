@@ -564,9 +564,7 @@ Base.similar(c::AbstractHaloCollection, ::Type{T}) where {T} = _map_fields(a -> 
 # Any pair of collections (a Float32 copy of a Float64 state included).
 function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)
     _check_same_fields(dest, src)
-    for (d, s) in zip(_fields(dest), _fields(src))
-        copyto!(d, s)
-    end
+    _static_map(copyto!, _fields(dest), _fields(src))    # (a loop over fields of different types allocates)
     return dest
 end
 
@@ -603,18 +601,16 @@ function foreach_field!(f!::F, mha::AbstractHaloCollection, others::Vararg{Abstr
 end
 @inline _foreach_unrolled(f!::F, fields::Tuple) where {F} = (_static_map(f!, fields); nothing)
 
-# ---- field containers of any length ---------------------------------------
-# A field tuple is heterogeneous (boundary conditions are type parameters) and
-# can be long. Base stops specialising `map`, `Base.tail`, splatting and the
-# reductions on tuples of more than 32 elements: results stop being inferred,
-# and code that was allocation-free starts dispatching at run time (with 33
-# fields `tile_parent` of a collection returned an abstract type, so every loop
-# on it was dynamic). The three generated helpers below write one call per
-# field, with the position as a literal, for a tuple of any length; all other
-# code that visits the fields is ordinary code built on them.
+# ---- walks over the fields --------------------------------------------------
+# A field tuple is heterogeneous (boundary conditions and element types are
+# type parameters) and holds up to `MAX_FIELDS` = 32 arrays. Base's `map` on a
+# tuple is specialised only below 32 elements (at 32 a broadcast on a collection
+# allocates 36 kB), and its `foldl` over results of mixed types allocates from
+# 4 fields on. The three generated helpers below write one call per field, with
+# the position as a literal; all other code that visits the fields is ordinary
+# code built on them.
 
-# The values of a field container as a tuple (`values(::NamedTuple)` splats,
-# which allocates above 32 fields).
+# The values of a field container as a tuple.
 @generated function _field_tuple(nt::NamedTuple)
     N = fieldcount(nt)
     return :(Base.@_inline_meta; Base.Cartesian.@ntuple $N i -> getfield(nt, i))
