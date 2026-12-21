@@ -605,16 +605,13 @@ end
 # A field tuple is heterogeneous (boundary conditions and element types are
 # type parameters) and holds up to `MAX_FIELDS` = 32 arrays. Base's `map` on a
 # tuple is specialised only below 32 elements (at 32 a broadcast on a collection
-# allocates 36 kB), and its `foldl` over results of mixed types allocates from
-# 4 fields on. The three generated helpers below write one call per field, with
-# the position as a literal; all other code that visits the fields is ordinary
-# code built on them.
+# allocates 36 kB), and `ntuple(i -> f(a[i]), Val(N))` allocates or not
+# depending on what was compiled before (16 B per field in `fill!`). So the map
+# over the fields is the one generated function here: one call per field, with
+# the position as a literal. The reduction is a plain recursion on the tail.
 
 # The values of a field container as a tuple.
-@generated function _field_tuple(nt::NamedTuple)
-    N = fieldcount(nt)
-    return :(Base.@_inline_meta; Base.Cartesian.@ntuple $N i -> getfield(nt, i))
-end
+@inline _field_tuple(nt::NamedTuple) = Tuple(nt)
 
 # `(f(a[1], b[1], ...), f(a[2], b[2], ...), ...)` for tuples of one length.
 @generated function _static_map(f::F, a::Tuple{Vararg{Any,N}}, others::Vararg{Tuple{Vararg{Any,N}},M}) where {F,N,M}
@@ -629,15 +626,10 @@ end
 @inline _static_map(f::F, a, b) where {F} = f.(a, b)
 
 # `op(op(f(t[1]), f(t[2])), ...)`, left to right.
-@generated function _static_mapreduce(f::F, op::OP, t::Tuple{Vararg{Any,N}}) where {F,OP,N}
-    N == 0 && return :(throw(ArgumentError("reducing over an empty field tuple")))
-    return quote
-        Base.@_inline_meta
-        acc = f(t[1])
-        Base.Cartesian.@nexprs $(N - 1) i -> acc = op(acc, f(t[i + 1]))
-        return acc
-    end
-end
+@inline _static_mapreduce(f::F, op::OP, t::Tuple) where {F,OP} = _fold(f, op, f(first(t)), Base.tail(t))
+_static_mapreduce(f, op, ::Tuple{}) = throw(ArgumentError("reducing over an empty field tuple"))
+@inline _fold(f::F, op::OP, acc, ::Tuple{}) where {F,OP} = acc
+@inline _fold(f::F, op::OP, acc, t::Tuple) where {F,OP} = _fold(f, op, op(acc, f(first(t))), Base.tail(t))
 
 # One step of a walk over several collections at once: `f` gets the tuple of
 # their fields at one position (a closure with a splatted argument allocates).
