@@ -27,7 +27,7 @@ src/block.jl                 HaloBlock, foreach_block, mapreduce_block: one kern
 src/cell_kernel_windows.jl, face_kernel_windows.jl    windows/checkerboards for kernels
 src/interior_broadcast*.jl   broadcast over the interior
 src/reduction.jl             global reductions (no `dims=`)
-src/vector_space.jl          BLAS-1 (`_interior_map!`), dot/norm, dots!
+src/vector_space.jl          BLAS-1 (broadcasts), dot/norm, dots!
 src/krylov.jl                HaloArrays.Krylov: cg!/minres!/bicgstab!/gmres!/fgmres!
 src/linearsolve.jl           HaloCG/HaloGMRES/... algorithm types (methods in ext)
 src/grid.jl                  coordinate systems, axes, CellGeometry
@@ -272,7 +272,7 @@ Code style:
 - Name helpers by their contract (in-place vs into-`z`), not by a side (left/right).
 - Keep LinearSolve/SciML types out of the core kernels; they belong in `ext/`.
 - One seam per concern: reductions go through `_global(r, op, communicator(u))`,
-  BLAS-1 through `_interior_map!`, single-block code is written once on
+  BLAS-1 through the broadcast (`_assign!`), single-block code is written once on
   `_SingleBlock` (`LocalHaloArray` and `HaloArray`). Do not add per-backend copies.
 - Hot paths are allocation-free; a collection loop must specialise on its function
   argument and unroll over the field tuple (the 0.16.1 fix).

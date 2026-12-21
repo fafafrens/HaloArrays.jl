@@ -480,4 +480,41 @@ using Random
             @test broadcast_alloc(make(), make(), make()) == 0
         end
     end
+
+    # The block assignment promises the compiler independent iterations
+    # (`ivdep`). That holds because an operand that overlaps the destination
+    # without being the destination is copied first: these are the cases.
+    @testset "broadcast in place: operands that share memory with the destination" begin
+        f(I) = Float64(I[1] + 10 * I[2])
+        for make in (() -> LocalHaloArray(Float64, (12, 9), 1; boundary_condition=:periodic),
+                     () -> ThreadedHaloArray(Float64, (6, 9), 1; dims=(2, 1), thread_backend=SerialBackend(), boundary_condition=:periodic))
+            u = make(); v = make(); r = make()
+            fill_from_global_indices!(f, u); fill_from_global_indices!(I -> 2f(I), v)
+            before = gather_haloarray(u)
+
+            # the destination as an operand, once and twice
+            u .= u .+ 0.5 .* v
+            @test gather_haloarray(u) == before .+ 0.5 .* gather_haloarray(v)
+            fill_from_global_indices!(f, u)
+            u .= u .* u .- v
+            @test gather_haloarray(u) == before .* before .- gather_haloarray(v)
+            fill_from_global_indices!(f, u)
+            axpy!(0.5, v, u); rmul!(u, 3.0); axpby!(2.0, v, 0.5, u); lmul!(2.0, u)
+            @test gather_haloarray(u) ≈ 2 .* (2 .* gather_haloarray(v) .+ 0.5 .* 3 .* (before .+ 0.5 .* gather_haloarray(v)))
+
+            # a number, and an array of another element type
+            r .= 2; @test all(==(2.0), gather_haloarray(r))
+            w = similar(u, Float32); fill!(w, 1.5f0)
+            r .= w .+ 1; @test all(==(2.5), gather_haloarray(r))
+        end
+
+        # a plain view of the destination's own storage, shifted by one cell:
+        # every value read must be the one from before the assignment
+        u = LocalHaloArray(Float64, (12, 9), 1; boundary_condition=:periodic)
+        fill_from_global_indices!(f, u); synchronize_halo!(u)
+        left = view(parent(u), 1:12, 2:10)                    # the cell at i - 1, ghosts included
+        expected = collect(left) .+ gather_haloarray(u)
+        u .= left .+ u
+        @test gather_haloarray(u) == expected
+    end
 end

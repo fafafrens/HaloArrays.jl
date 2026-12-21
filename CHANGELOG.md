@@ -55,13 +55,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- A broadcast in place on CPU storage (`u .= u .+ dt .* du`, and every other
+  one whose destination is also an operand) is about 1.3 times faster, twice
+  for a single operand (256²: `u .= u .* s` 16.5 -> 8.9 µs, `u .= u .+ s .* v`
+  16.6 -> 12.6 µs). Behind the block loop the compiler could not see that the
+  destination and the operand are the same array and ran Base's loop
+  unvectorised; the package now writes that loop itself and declares its
+  iterations independent, which Base's handling of overlapping operands
+  guarantees. Device storage keeps the broadcast of its array type.
+- `rmul!`, `lmul!`, `axpy!` and `axpby!` are these broadcasts on every backend,
+  at the speed of the loops they replace (the internal `_interior_map!` kernel
+  is gone).
 - `map!` on halo arrays is a broadcast (`dest .= f.(sources...)`): about 3.6
   times faster for two sources (256², 45 -> 12 µs), since Base's `map!` over
   views does not vectorise.
-- `rmul!`, `lmul!`, `axpy!` and `axpby!` on a collection are the operation on
-  each field, like the other bulk operations, instead of a broadcast: 1.3 to
-  1.8 times faster on CPU arrays (4 fields of 256²: `rmul!` 66 -> 36 µs,
-  `axpy!` 69 -> 51 µs).
 - **Breaking:** `map!` and a `mapreduce` over several arrays refuse arrays of
   different halo width with a `DimensionMismatch`, as `axpy!`, `axpby!` and
   `dot` already did. They were the last operations to accept them, through a
