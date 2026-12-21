@@ -93,12 +93,10 @@ end
 function _local_mapreduce(reducer::R, f::F, op::OP, arrays::Tuple; kws...) where {R,F,OP}
     # Multi-array reductions zip the interior views, and `zip` silently
     # truncates to the shortest — a mismatched pair would return a partial
-    # result instead of Base's DimensionMismatch. Guard once, up front. The
-    # INTERIOR check: this path never touches the padding, so equal interiors
-    # with different halo widths are fine.
-    _check_interiors(first(arrays), Base.tail(arrays), "multi-array reduction")
-    return _mapreduce_interior_block(blocks -> _reduce_views(reducer, f, op,
-        map(interior_view, blocks); kws...), op, arrays)
+    # result instead of Base's DimensionMismatch. Guard once, up front.
+    _check_same_geometry(first(arrays), Base.tail(arrays), "multi-array reduction")
+    return _local_mapreduce_block(_AsTuple(blocks -> _reduce_views(reducer, f, op,
+        map(interior_view, blocks); kws...)), op, arrays...)
 end
 
 # Seed a commutative reduction with `init` exactly ONCE, after the tiles (and,
@@ -124,7 +122,8 @@ _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
 _local_any(f::F, u) where {F} = _local_mapreduce_block(b -> any(f, interior_view(b)), |, u)
 _local_all(f::F, u) where {F} = _local_mapreduce_block(b -> all(f, interior_view(b)), &, u)
-_local_equal(x, y) = _mapreduce_interior_block(((bx, by),) -> interior_view(bx) == interior_view(by), &, (x, y))
+# (on the interior views of the arrays themselves: equal interiors are equal whatever the halo widths)
+_local_equal(x, y) = _mapreduce_tile(t -> interior_view(x, t) == interior_view(y, t), &, x)
 
 # ---- the global combine: one seam for every backend -----------------------
 # A reduction is the local part (per tile, contiguous-aware, above) followed by

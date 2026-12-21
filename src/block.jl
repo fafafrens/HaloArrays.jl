@@ -235,19 +235,6 @@ end
 # reductions) are block loops too: one kernel per block, on the storage and the
 # ranges the block carries, so nothing below the drivers names a tile.
 
-# `foreach_block` gives every array the ranges of the first one, because a
-# stencil uses one index in all of them, and so refuses different halo widths.
-# `map!`, the reductions over several arrays and `==` match arrays by their
-# INTERIORS only and accept different widths: there each array gets a block
-# with its own ranges (the callers check the interiors, `_check_interiors`).
-# The kernel gets the blocks as ONE tuple: the number of arrays is open here,
-# and a closure with a splatted argument (`do d, s...`) allocates.
-@inline _interior_blocks(arrays::Tuple, t) = map(a -> _block(a, CellRanges(a, t), t), arrays)
-@inline _foreach_interior_block(f::F, arrays::Tuple) where {F} =
-    (_foreach_tile(t -> (f(_interior_blocks(arrays, t)); nothing), first(arrays)); nothing)
-@inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
-    _mapreduce_tile(t -> f(_interior_blocks(arrays, t)), op, first(arrays))
-
 """
     foreach_block(f, arrays...)
 

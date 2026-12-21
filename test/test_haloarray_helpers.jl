@@ -435,21 +435,21 @@ end
         w = LocalHaloArray(Float64, (8,), 2; boundary_condition=:periodic)   # same size, different halo
         interior_view(x) .= 1.0; interior_view(y) .= 2.0; interior_view(w) .= 3.0
 
-        # kernels indexing the PADDED parents need identical storage: both a
-        # different size (y) and a different halo width (w) are refused.
+        # every multi-array kernel is one block loop and needs identical
+        # storage: both a different size (y) and a different halo width (w)
+        # are refused.
         for bad in (y, w)
             @test_throws DimensionMismatch axpy!(1.0, x, bad)
             @test_throws DimensionMismatch axpby!(1.0, x, 2.0, bad)
             @test_throws DimensionMismatch dot(x, bad)
+            @test_throws DimensionMismatch mapreduce(+, +, x, bad)
+            @test_throws DimensionMismatch map!(+, similar(x), x, bad)
         end
-        # interior-view kernels (multi-array mapreduce, map!) only need equal
-        # interiors: a different SIZE is refused, a different halo width works.
-        @test_throws DimensionMismatch mapreduce(+, +, x, y)
-        @test_throws DimensionMismatch map!(+, similar(x), x, y)
-        @test mapreduce(+, +, x, w) == 8 * (1.0 + 3.0)
-        let d = similar(x)
-            @test map!(+, d, x, w) === d
-            @test collect(interior_view(d)) == fill(4.0, 8)
+        # `==` compares interiors: the halo width does not enter
+        let v = LocalHaloArray(Float64, (8,), 2; boundary_condition=:periodic)
+            interior_view(v) .= 1.0
+            @test v == x
+            @test v != w
         end
 
         # mismatched tile layouts are rejected too (same interior, tiled differently)

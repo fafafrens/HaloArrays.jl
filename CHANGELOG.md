@@ -55,6 +55,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- **Breaking:** `map!` and a `mapreduce` over several arrays refuse arrays of
+  different halo width with a `DimensionMismatch`, as `axpy!`, `axpby!` and
+  `dot` already did. They were the last operations to accept them, through a
+  second block loop kept for that alone. `==` still compares interiors whatever
+  the widths, and `copyto!(interior_view(a), interior_view(b))` copies between
+  two single-block arrays of different width.
 - **Breaking:** a `MultiHaloArray` holds at most 32 arrays, counting those of
   fields that are collections; a larger one is refused at construction. Julia
   stops specialising tuples at that length, and a state of that many components
@@ -65,9 +71,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `axpby!`, `fill_from_global_indices!`) and the local part of every reduction
   (`sum`, `mapreduce`, `dot`, `norm`, `any`, `all`, `==`) are block loops inside
   the package: each kernel takes its storage and its interior from a `HaloBlock`
-  instead of a tile number, and all but `map!`, `==` and the reductions over
-  several arrays (which accept arrays of different halo width) run through
-  `foreach_block` itself. Results and speed are unchanged; on a task-threaded
+  instead of a tile number, and they run through `foreach_block` itself, the
+  only block loop in the package. Results and speed are unchanged; on a task-threaded
   array a call allocates about 190 B more (0 B on single-block and serial
   arrays, as before).
 - One rule for every bulk operation on a collection: it is the operation on
