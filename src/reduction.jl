@@ -95,8 +95,9 @@ function _local_mapreduce(reducer::R, f::F, op::OP, arrays::Tuple; kws...) where
     # truncates to the shortest — a mismatched pair would return a partial
     # result instead of Base's DimensionMismatch. Guard once, up front.
     _check_same_geometry(first(arrays), Base.tail(arrays), "multi-array reduction")
-    return _local_mapreduce_block(_AsTuple(blocks -> _reduce_views(reducer, f, op,
-        map(interior_view, blocks); kws...)), op, arrays...)
+    # the reduction of one block: over the interiors of its arrays, in step
+    reduce_block(blocks) = _reduce_views(reducer, f, op, map(interior_view, blocks); kws...)
+    return _local_mapreduce_block(_AsTuple(reduce_block), op, arrays...)
 end
 
 # Seed a commutative reduction with `init` exactly ONCE, after the tiles (and,
