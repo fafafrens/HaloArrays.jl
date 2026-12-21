@@ -485,8 +485,7 @@ Base.reverse!(::AbstractSingleHaloArray; dims=:) =
 # argument allocates.)
 function Base.map!(f::F, dest::AbstractSingleHaloArray, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {F,Nsrc}
     _check_same_geometry(dest, src, "map!")
-    map_block!(blocks) = map!(f, map(interior_view, blocks)...)          # blocks = (dest, sources...)
-    foreach_block(_AsTuple(map_block!), dest, src...)
+    dest .= f.(src...)
     return dest
 end
 function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloCollection,Nsrc}) where {F,Nsrc}

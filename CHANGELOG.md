@@ -55,6 +55,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- `map!` on halo arrays is a broadcast (`dest .= f.(sources...)`): about 3.6
+  times faster for two sources (256², 45 -> 12 µs), since Base's `map!` over
+  views does not vectorise.
+- `rmul!`, `lmul!`, `axpy!` and `axpby!` on a collection are the operation on
+  each field, like the other bulk operations, instead of a broadcast: 1.3 to
+  1.8 times faster on CPU arrays (4 fields of 256²: `rmul!` 66 -> 36 µs,
+  `axpy!` 69 -> 51 µs).
 - **Breaking:** `map!` and a `mapreduce` over several arrays refuse arrays of
   different halo width with a `DimensionMismatch`, as `axpy!`, `axpby!` and
   `dot` already did. They were the last operations to accept them, through a
