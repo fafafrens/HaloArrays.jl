@@ -225,7 +225,7 @@ Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
 
 # ─── The arrays of a site ────────────────────────────────────────────────────
 # A site has one component per array of its state: a single array has one, a
-# collection one per field, tile storage one per array. `_leaf_arrays` gives
+# collection one per field, tile storage one per array. `_site_arrays` gives
 # those arrays as a tuple, in field order (`_site_storage` of each field: the
 # padded array of a single block; a threaded field has one per tile and is
 # refused); reading a component, writing one,
@@ -237,9 +237,9 @@ Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
 # `sitevector(state.c, I)`. One level has one possible component order (the
 # order of the fields) and needs no flattening; nested states would need a
 # rule for interleaving their leaves and code generated per state type.
-@inline _leaf_arrays(state::AbstractSingleHaloArray) = (_site_storage(state),)
-@inline _leaf_arrays(state::AbstractHaloCollection) = _field_arrays(_fields(state))
-@inline _leaf_arrays(state::_TileSite) = _storage_arrays(state.storage)
+@inline _site_arrays(state::AbstractSingleHaloArray) = (_site_storage(state),)
+@inline _site_arrays(state::AbstractHaloCollection) = _field_arrays(_fields(state))
+@inline _site_arrays(state::_TileSite) = _storage_arrays(state.storage)
 
 @inline _site_storage(field::_SingleBlock) = parent(field)
 _site_storage(::ThreadedHaloArray) = _throw_threaded_site()
@@ -263,30 +263,26 @@ _leaf_storage(storage) = _throw_nested_site()               # the storage of a s
     "`siteview(tile_parent(state, t), I)`, or through a block: " *
     "`foreach_block(du, u) do d, s ... sitevector(s, I) ... end`."))
 
-@inline _site_arrays(q::SiteView) = _leaf_arrays(q.state)
+@inline _site_arrays(q::SiteView) = _site_arrays(q.state)
 
 # One component.
-Base.@propagate_inbounds _site_get(state, k::Int, I) = _leaf_arrays(state)[k][I]
+Base.@propagate_inbounds _site_get(state, k::Int, I) = _site_arrays(state)[k][I]
 Base.@propagate_inbounds _site_set!(state, v, k::Int, I) =
-    (_leaf_arrays(state)[k][I] = v; nothing)
+    (_site_arrays(state)[k][I] = v; nothing)
 
 # Every component, as a tuple in site order.
-struct _CellAt{I}
-    index::I
-end
-Base.@propagate_inbounds (at::_CellAt)(array) = array[at.index]
-Base.@propagate_inbounds _site_values(state, I) = _static_map(_CellAt(I), _leaf_arrays(state))
+Base.@propagate_inbounds _site_values(state, I) = _static_map(Base.@propagate_inbounds(array -> array[I]), _site_arrays(state))
 
 # Number and common element type of the leaves of tile storage.
-@inline _n_leaves(storage::_TileStorage) = _leaf_count_of(_leaf_arrays(_TileSite(storage)))
+@inline _n_leaves(storage::_TileStorage) = _leaf_count_of(_site_arrays(_TileSite(storage)))
 @inline _leaf_count_of(::Tuple{Vararg{Any,N}}) where {N} = N
-@inline _leaf_eltype(storage::_TileStorage) = _leaf_eltype_of(_leaf_arrays(_TileSite(storage)))
+@inline _leaf_eltype(storage::_TileStorage) = _leaf_eltype_of(_site_arrays(_TileSite(storage)))
 @inline _leaf_eltype_of(arrays::Tuple) = _static_mapreduce(eltype, promote_type, arrays)
 @inline _site_size(s::_TileSite) = (_n_leaves(s.storage),)
 
 # Alias detection, for Base's broadcast: does any leaf share memory with `a`?
 @inline _storage_mightalias(state, a) =
-    _static_mapreduce(array -> Base.mightalias(array, a), |, _leaf_arrays(state))
+    _static_mapreduce(array -> Base.mightalias(array, a), |, _site_arrays(state))
 Base.dataids(q::SiteView) =
     _static_mapreduce(Base.dataids, (ids, more) -> (ids..., more...), _site_arrays(q))
 
@@ -294,17 +290,13 @@ Base.dataids(q::SiteView) =
 # `siteview(d, I) .-= F` is, in Base, the loop `q[k] = q[k] - F[k]` over a
 # run-time `k`. Here it is one store per leaf array, each paired with its
 # position. Shape checks and alias handling are Base's (`preprocess`).
-struct _StoreAt{S,I}
-    source::S
-    index::I
-end
-@inline (store::_StoreAt)(array, k) = (@inbounds array[store.index] = store.source[k]; nothing)
 @inline _leaf_positions(::Tuple{Vararg{Any,N}}) where {N} = ntuple(identity, Val(N))
 
 @inline function Base.copyto!(q::SiteView{T}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T}
     arrays = _site_arrays(q)
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
-    _static_map(_StoreAt(Base.Broadcast.preprocess(q, bc), q.index), arrays, _leaf_positions(arrays))
+    source, I = Base.Broadcast.preprocess(q, bc), q.index
+    _static_map((array, k) -> (@inbounds array[I] = source[k]; nothing), arrays, _leaf_positions(arrays))
     return q
 end
 
@@ -339,30 +331,19 @@ Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I:
 @inline siteview(site::_AxisSite, I::CartesianIndex) = SiteView{eltype(site.storage),typeof(site),typeof(I)}(site, I)
 Base.@propagate_inbounds function sitevector(site::_AxisSite, I::CartesianIndex)
     entries = _site_entries(site)
-    return _static_site(eltype(site.storage), _static_map(_EntryAt(site, I), entries))
+    return _static_site(eltype(site.storage), _static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), entries))
 end
-struct _EntryAt{S,I}
-    site::S
-    index::I
-end
-Base.@propagate_inbounds (at::_EntryAt)(entry) = _entry(at.site, entry, at.index)
 
 Base.parent(q::SiteView{T,<:_AxisSite}) where {T} = q.state.storage
 @inline _site_size(site::_AxisSite) = (length(_site_entries(site)),)
-@inline _leaf_arrays(site::_AxisSite) = (site.storage,)                         # for the alias checks
+@inline _site_arrays(site::_AxisSite) = (site.storage,)                         # for the alias checks
 Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _entry(site, _site_entries(site)[k], I)
 Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_entry!(site, v, _site_entries(site)[k], I)
 
-# one store per entry, as for the fields of a collection
-struct _StoreEntry{S,Q,I}
-    source::S
-    site::Q
-    index::I
-end
-@inline (store::_StoreEntry)(entry, k) = (@inbounds _set_entry!(store.site, store.source[k], entry, store.index); nothing)
 @inline function Base.copyto!(q::SiteView{T,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T}
     entries = _site_entries(q.state)
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
-    _static_map(_StoreEntry(Base.Broadcast.preprocess(q, bc), q.state, q.index), entries, _leaf_positions(entries))
+    source, site, I = Base.Broadcast.preprocess(q, bc), q.state, q.index
+    _static_map((entry, k) -> (@inbounds _set_entry!(site, source[k], entry, I); nothing), entries, _leaf_positions(entries))
     return q
 end
