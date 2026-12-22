@@ -21,12 +21,12 @@ Broadcast.broadcastable(x::MultiHaloArray) = x
 # must have as many fields as the destination), and anything else, a single
 # halo array, a plain array or a scalar, applies to every field. A field that
 # is itself a collection does the same one level down.
-function _broadcast!(op!::F, dest::MultiHaloArray, bc::Broadcasted) where {F}
+function _broadcast!(dest::MultiHaloArray, bc::Broadcasted)
     bc_flat = Broadcast.flatten(bc)
     _check_field_counts(dest, bc_flat)               # at every level, before anything is written
     fields = _fields(dest)
     _static_map(fields, _field_positions(fields)) do field, position
-        op!(field, _field_tree(bc_flat, position))
+        _broadcast!(field, _field_tree(bc_flat, position))
     end
     return dest
 end
@@ -57,9 +57,9 @@ function _check_field_count(x::MultiHaloArray, n)
 end
 _check_field_count(x, n) = nothing
 
-@inline Base.copyto!(dest::MultiHaloArray, bc::Broadcasted{<:MultiHaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
+@inline Base.copyto!(dest::MultiHaloArray, bc::Broadcasted{<:MultiHaloArrayStyle}) = _broadcast!(dest, bc)
 @inline Base.copy(bc::Broadcasted{<:MultiHaloArrayStyle}) = copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
-Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) = _broadcast!(Broadcast.materialize!, dest, bc)
+Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) = _broadcast!(dest, bc)
 
 Base.similar(bc::Broadcasted{<:MultiHaloArrayStyle}, ::Type{T}) where {T} =
     similar(_find_operand(MultiHaloArray, bc), T)

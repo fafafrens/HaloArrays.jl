@@ -125,14 +125,32 @@ unpack_ha_tile(x, tile_id, ref) = x                            # scalars, Ref, t
 # ------------------------------------------------------------------------------
 # Broadcast execution
 # ------------------------------------------------------------------------------
-# In place: for each tile, the tree rewritten for that tile and handed to Base
-# on the interior view. `copyto!` arrives with our style, `materialize!` with
-# whatever style the operands combined to (the destination decides how to run
-# it). A collection does this for each of its arrays (interior_broadcast_marray.jl).
-function _broadcast!(op!::F, dest::AbstractSingleHaloArray, bc::Broadcasted) where {F}
+# In place: for each tile, the tree rewritten for that tile and assigned to the
+# interior view. `copyto!` arrives with our style, `materialize!` with whatever
+# style the operands combined to (the destination decides how to run it). A
+# collection does this for each of its arrays (interior_broadcast_marray.jl).
+function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
     bc_flat = Broadcast.flatten(bc)
     _foreach_tile(dest) do tile_id
-        op!(interior_view(dest, tile_id), _tile_tree(bc_flat, tile_id, dest))
+        _assign!(interior_view(dest, tile_id), _tile_tree(bc_flat, tile_id, dest))
+    end
+    return dest
+end
+
+# `dest .= bc` on the interior of one block. Device storage: Base's broadcast,
+# which launches the kernel of the array type.
+@inline _assign!(dest::AbstractArray, bc::Broadcasted) = Broadcast.materialize!(dest, bc)
+# A dense CPU array: the loop of Base's `copyto!`, with `ivdep`. In an update
+# in place (`u .= u .+ dt .* du`) the destination is also an operand; here,
+# behind the block loop, the compiler sees two pointers to the same memory, its
+# run-time overlap check fails and Base's loop runs unvectorised (256²: 16.8
+# against 12.6 µs). The iterations are independent: `preprocess` copies every
+# operand that overlaps the destination without being the destination itself.
+@inline function _assign!(dest::SubArray{<:Any,<:Any,<:Array}, bc::Broadcasted)
+    on_dest = Broadcast.instantiate(Broadcasted{Nothing}(bc.f, bc.args, axes(dest)))   # checks the shapes
+    values = Broadcast.preprocess(dest, on_dest)
+    @inbounds @simd ivdep for I in eachindex(values)
+        dest[I] = values[I]
     end
     return dest
 end
@@ -142,9 +160,9 @@ end
 @inline _tile_tree(bc, tile_id, ref::_SingleBlock) = unpack_ha(bc)
 @inline _tile_tree(bc, tile_id, ref::ThreadedHaloArray) = unpack_ha_tile(bc, tile_id, ref)
 
-@inline Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
-@inline Base.copyto!(dest::ThreadedHaloArray, bc::Broadcasted{<:ThreadedHaloArrayStyle}) = _broadcast!(copyto!, dest, bc)
-Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadcast!(Broadcast.materialize!, dest, bc)
+@inline Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(dest, bc)
+@inline Base.copyto!(dest::ThreadedHaloArray, bc::Broadcasted{<:ThreadedHaloArrayStyle}) = _broadcast!(dest, bc)
+Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadcast!(dest, bc)
 
 # Out of place: allocate, then run in place. The destination has the result
 # element type combined from `f` and the operands, as in Base (`Float32.(u)`,

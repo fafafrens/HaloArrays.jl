@@ -85,38 +85,25 @@ LinearAlgebra.dot(x::AbstractHaloArray, y::AbstractHaloArray) = throw(ArgumentEr
     "dot between a $(nameof(typeof(x))) and a $(nameof(typeof(y))) is not defined"))
 
 # ---- in-place BLAS-1 updates (elementwise) -----------------------------------
-# Default path: the interior-only broadcast — correct on every backend (GPU
-# included) and for collections. But the interior view is strided, so on a
-# dense CPU `Array` this broadcast vectorizes poorly (~1.7× slower than contiguous).
-# The single-array backends route through contiguous `@simd` kernels (below) that
-# dispatch on the parent type: dense `Array` → vectorized loop; anything else
-# (GPU) → the same broadcast, so device parents keep their on-device kernels. Same
-# split as the reductions (`_interior_acc`/`_interior_dot`). All elementwise, no
-# reduction ⇒ correct local-per-rank/tile (MPI-safe, no communication).
+# Broadcasts over the interior: one path for every backend, device storage and
+# collections included (a broadcast on a collection is the broadcast on each
+# field). On dense CPU storage the block assignment is a contiguous `@simd`
+# loop (`_assign!`, interior_broadcast.jl), so nothing is gained by a loop of
+# their own. All elementwise, no reduction: local per rank and per tile.
 LinearAlgebra.rmul!(x::AbstractHaloArray, s::Number) = (x .= x .* s)
-LinearAlgebra.lmul!(s::Number, x::AbstractHaloArray) = (x .= s .* x)
+LinearAlgebra.lmul!(s::Number, x::AbstractHaloArray) = (x .= s .* x)       # s on the left: not `rmul!` for a non-commutative cell type
 LinearAlgebra.axpy!(s::Number, x::AbstractHaloArray, y::AbstractHaloArray) = (y .= y .+ s .* x)
 LinearAlgebra.axpby!(s::Number, x::AbstractHaloArray, t::Number, y::AbstractHaloArray) =
     (y .= s .* x .+ t .* y)
-
-# A collection: the operation on each of its fields, so every field takes the
-# kernel of its own storage (the broadcast above is 1.3 to 2.4 times slower on
-# dense CPU arrays).
-LinearAlgebra.rmul!(x::AbstractHaloCollection, s::Number) = (foreach_field!(field -> rmul!(field, s), x); x)
-LinearAlgebra.lmul!(s::Number, x::AbstractHaloCollection) = (foreach_field!(field -> lmul!(s, field), x); x)
-function LinearAlgebra.axpy!(s::Number, x::AbstractHaloCollection, y::AbstractHaloCollection)
-    _check_same_fields(y, x)
-    foreach_field!(x, y) do (xf, yf)
-        axpy!(s, xf, yf)
-    end
-    return y
+# Two single arrays must match block for block; a broadcast alone would also
+# take arrays of different halo width.
+function LinearAlgebra.axpy!(s::Number, x::AbstractSingleHaloArray, y::AbstractSingleHaloArray)
+    _check_same_geometry(x, y, "axpy!")
+    return y .= y .+ s .* x
 end
-function LinearAlgebra.axpby!(s::Number, x::AbstractHaloCollection, t::Number, y::AbstractHaloCollection)
-    _check_same_fields(y, x)
-    foreach_field!(x, y) do (xf, yf)
-        axpby!(s, xf, t, yf)
-    end
-    return y
+function LinearAlgebra.axpby!(s::Number, x::AbstractSingleHaloArray, t::Number, y::AbstractSingleHaloArray)
+    _check_same_geometry(x, y, "axpby!")
+    return y .= s .* x .+ t .* y
 end
 
 # ---- Diagonal operators whose diagonal is a halo array ------------------------
@@ -157,50 +144,6 @@ LinearAlgebra.ldiv!(out::AbstractHaloArray, J::UniformScaling, b::AbstractHaloAr
     (out .= b ./ J.λ; out)
 LinearAlgebra.ldiv!(J::UniformScaling, b::AbstractHaloArray) = (b .= b ./ J.λ; b)
 LinearAlgebra.rdiv!(b::AbstractHaloArray, J::UniformScaling) = (b .= b ./ J.λ; b)
-
-# The one kernel behind every in-place elementwise update of one tile's
-# interior: `_interior_map!(f, dest, rng[, src])` writes `dest[I] = f(dest[I][, src[I]])`.
-# On a dense `Array` parent: a contiguous `@simd` loop over the leading
-# dimension (the closure inlines; same speed as the hand-written loops it
-# replaces). On any other parent (GPU): a broadcast over the interior views, so
-# device parents keep their on-device kernels.
-@inline function _interior_map!(f::F, dest::Array, rng::Tuple) where {F}
-    inner = rng[1]; outer = CartesianIndices(Base.tail(rng))
-    @inbounds for J in outer
-        @simd for i in inner; dest[i, J] = f(dest[i, J]); end
-    end
-    return nothing
-end
-@inline function _interior_map!(f::F, dest::Array, rng::Tuple, src::Array) where {F}
-    inner = rng[1]; outer = CartesianIndices(Base.tail(rng))
-    @inbounds for J in outer
-        @simd for i in inner; dest[i, J] = f(dest[i, J], src[i, J]); end
-    end
-    return nothing
-end
-@inline _interior_map!(f::F, dest::AbstractArray, rng::Tuple) where {F} =
-    (@views dest[rng...] .= f.(dest[rng...]); nothing)
-@inline _interior_map!(f::F, dest::AbstractArray, rng::Tuple, src::AbstractArray) where {F} =
-    (@views dest[rng...] .= f.(dest[rng...], src[rng...]); nothing)
-
-# One kernel per block (`foreach_block`): the storage and the
-# interior range come from the block. The two-array kernels index
-# BOTH parents with x's range under @inbounds, so they must pass the shared
-# geometry guard first (an unchecked mismatch is an out-of-bounds read/write).
-LinearAlgebra.rmul!(x::AbstractSingleHaloArray, s::Number) =
-    (foreach_block(b -> _interior_map!(v -> v * s, parent(b), _interior_range(b)), x); x)
-LinearAlgebra.lmul!(s::Number, x::AbstractSingleHaloArray) =           # s on the left: not `rmul!` for a non-commutative cell type
-    (foreach_block(b -> _interior_map!(v -> s * v, parent(b), _interior_range(b)), x); x)
-function LinearAlgebra.axpy!(s::Number, x::AbstractSingleHaloArray, y::AbstractSingleHaloArray)
-    _check_same_geometry(x, y, "axpy!")
-    foreach_block((bx, by) -> _interior_map!((yv, xv) -> yv + s * xv, parent(by), _interior_range(bx), parent(bx)), x, y)
-    return y
-end
-function LinearAlgebra.axpby!(s::Number, x::AbstractSingleHaloArray, t::Number, y::AbstractSingleHaloArray)
-    _check_same_geometry(x, y, "axpby!")
-    foreach_block((bx, by) -> _interior_map!((yv, xv) -> s * xv + t * yv, parent(by), _interior_range(bx), parent(bx)), x, y)
-    return y
-end
 
 """
     dots!(h, V, w, j) -> h
