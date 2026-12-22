@@ -481,7 +481,7 @@ _ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))
         fill_from_global_indices!(I -> ntuple(f -> Float64(f + I[1] + 10I[2]), k), u)
         ref = [Float64(f + i + 10j) for i in 1:6, j in 1:5, f in 1:k]
         field(c, f) = gather_haloarray(getfield(c, :arrays)[f])
-        @test isconcretetype(Base.return_types(tile_parent, (typeof(u), Int))[1])
+        @test (@inferred tile_parent(u, 1)) isa NamedTuple      # inferred, also above 32 fields
         @test tile_parent(u, 1) isa NamedTuple && length(tile_parent(u, 1)) == k
 
         _ops33_fill!(v); _ops33_copy!(w, u); _ops33_axpy!(v, u); _bc_update!(w, u, v, 2.0); _ops33_sync!(u)

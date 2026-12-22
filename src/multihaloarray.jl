@@ -79,9 +79,9 @@ end
 
 # Threaded fields must also share the tiling and the thread backend: equal
 # global sizes with different tile sizes or tile grids would let tile-indexed
-# operations (site access on tile storage, per-tile kernels, the one tile sweep of
-# `fill!` and broadcast) address different global cells in different fields,
-# and one sweep runs on one backend. A nested collection is compared through
+# operations (site access on tile storage, a block loop over the collection)
+# address different global cells in different fields, and one loop runs on
+# one backend. A nested collection is compared through
 # its geometry leaf: its own fields were checked against it when it was built.
 @inline _check_same_layout(what, label, a, ref) =
     _check_same_tiling(what, label, _geometry_field(a), _geometry_field(ref))
@@ -123,9 +123,19 @@ end
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
         throw(DimensionMismatch("collection copyto! requires matching field layout"))
 
-# The tile storage of every field, under the field names.
-@inline tile_parent(c::MultiHaloArray, tile_id::Integer) =
-    _static_map(a -> tile_parent(a, tile_id), getfield(c, :arrays))
+# The tile storage of every field, under the field names; a field that is a
+# collection gives the named tuple of its own fields. The nesting is walked on
+# the TYPE, while the method is generated: a method that calls itself on its
+# sub-collections is not always inferred (Julia 1.10, depending on what was
+# compiled before) and then allocates in every loop built on it.
+_tile_storage_expr(::Type, field, tile_id) = :(tile_parent($field, $tile_id))
+function _tile_storage_expr(::Type{<:MultiHaloArray{T,D,S,C}}, collection, tile_id) where {T,D,S,C}
+    fields = [_tile_storage_expr(fieldtype(C, i), :(getfield(getfield($collection, :arrays), $i)), tile_id) for i in 1:fieldcount(C)]
+    return :(NamedTuple{$(fieldnames(C))}(($(fields...),)))
+end
+@generated function tile_parent(c::MultiHaloArray, tile_id::Integer)
+    return :(Base.@_inline_meta; $(_tile_storage_expr(c, :c, :tile_id)))
+end
 
 # ---- indexing: the field axis first, then spatial axes -----------------------
 # The first index selects a leaf field (`_leaf_field`: declaration order, down

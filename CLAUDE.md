@@ -211,7 +211,7 @@ end
 
 On a block `s`: `interior_cells(s[, color])`, `face_pairs(s, dim[, color])`,
 `interior_faces(s, dim)`, `unit_vector(s, dim)`, `s[I]`, `sitevector(s, I)`,
-`siteview(d, I)`, `s.field`, `global_index(s, I)`, `eltype(s)`,
+`siteview(d, I)`, `s.field`, `global_index(s, I)`, `eltype(s)`, `interior_view(s)`,
 `interior_cell_window(s)`. `mapreduce_block(f, op, arrays...)` is the global
 reduction; a `CellGeometry` argument arrives as the geometry of the block
 (`cell_volume(gb, I)`); a `PerBlock(b -> MersenneTwister(seed + b), u)` after

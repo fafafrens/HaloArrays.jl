@@ -78,6 +78,11 @@ interior_faces(b::HaloBlock, ::Dim{D}) where {D} = interior_faces(b, D)
 interior_faces(b::HaloBlock, dim::Int, color::Integer) = interior_faces(FaceRanges(b), dim, color)
 interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_faces(b, D, color)
 
+# The interior of a single-array block as one array: for work that is not cell
+# by cell (a broadcast, a BLAS call, a reduction of Base).
+@inline _interior_range(b::HaloBlock) = _cells(b).owned_cells.indices
+@inline interior_view(b::HaloBlock{<:AbstractArray}) = view(_storage(b), _interior_range(b)...)
+
 # Kernel windows and checkerboards of the block: the same launch metadata the
 # ranges give, so one object hands out every kind of loop region.
 @inline interior_cell_window(b::HaloBlock, args...; kwargs...) = interior_cell_window(_cells(b), args...; kwargs...)
@@ -225,6 +230,24 @@ function Base.show(io::IO, g::_GeometryBlock)
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} of one block, ", parent(g))
 end
 
+# ---- block loops inside the package -------------------------------------------
+# The bulk operations (BLAS-1, `fill!`, `copyto!`, `map!`, the local part of the
+# reductions) are block loops too: one kernel per block, on the storage and the
+# ranges the block carries, so nothing below the drivers names a tile.
+
+# `foreach_block` gives every array the ranges of the first one, because a
+# stencil uses one index in all of them, and so refuses different halo widths.
+# `map!`, the reductions over several arrays and `==` match arrays by their
+# INTERIORS only and accept different widths: there each array gets a block
+# with its own ranges (the callers check the interiors, `_check_interiors`).
+# The kernel gets the blocks as ONE tuple: the number of arrays is open here,
+# and a closure with a splatted argument (`do d, s...`) allocates.
+@inline _interior_blocks(arrays::Tuple, t) = map(a -> _block(a, CellRanges(a, t), t), arrays)
+@inline _foreach_interior_block(f::F, arrays::Tuple) where {F} =
+    (_foreach_tile(t -> (f(_interior_blocks(arrays, t)); nothing), first(arrays)); nothing)
+@inline _mapreduce_interior_block(f::F, op::OP, arrays::Tuple) where {F,OP} =
+    _mapreduce_tile(t -> f(_interior_blocks(arrays, t)), op, first(arrays))
+
 """
     foreach_block(f, arrays...)
 
@@ -307,8 +330,13 @@ end
 ```
 """
 function mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
+    return _global(_local_mapreduce_block(f, op, u, others...), op, communicator(_block_fields(u)))
+end
+
+# The part of the reduction this process does: over its blocks, not over the
+# ranks. The reductions of the package (`sum`, `dot`, ...) end in `_global` themselves.
+@inline function _local_mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
     arrays = (u, others...)
     ref = _checked_block_reference(arrays)
-    r = _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
-    return _global(r, op, communicator(ref))
+    return _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
 end

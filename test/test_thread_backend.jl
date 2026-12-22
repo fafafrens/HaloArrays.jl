@@ -182,7 +182,7 @@ HaloArrays.tile_mapreduce(::CountingBackend, f, op, itr) =
     mapreduce(f, op, itr)
 sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
 
-@testset "Collections: one tile sweep per bulk write" begin
+@testset "Collections: bulk writes field by field" begin
     names = (:a, :b, :c)
     threaded(b) = MultiHaloArray(ThreadedHaloArray, Float64, (4, 6), 1; fields=names,
         boundary_condition=:periodic, dims=(2, 2), thread_backend=b)
@@ -216,27 +216,28 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
 
     # (other names than in the loop above: rebinding `u` would box it there)
     cu, cv, cw = init!(threaded(CountingBackend()), 1.0), init!(threaded(CountingBackend()), 2.0), threaded(CountingBackend())
-    @test sweeps(() -> fill!(cw, 1.0)) == 1
-    @test sweeps(() -> (cw .= cu .+ 2 .* cv)) == 1
-    @test sweeps(() -> (cw .= cu .+ A)) == 1
+    # a bulk write on a collection is the write on each of its fields: one sweep per field
+    @test sweeps(() -> fill!(cw, 1.0)) == 3
+    @test sweeps(() -> (cw .= cu .+ 2 .* cv)) == 3
+    @test sweeps(() -> (cw .= cu .+ A)) == 3
     @test sweeps(() -> tile_foreach(t -> nothing, cu)) == 1
     @test sweeps(() -> fill!(cu[:a], 1.0)) == 1          # a single array: unchanged
 
-    # collections of collections: still one sweep, every leaf written
+    # collections of collections: one sweep per array, every leaf written
     nested(b) = MultiHaloArray((; p=threaded(b), q=threaded(b)))
     n, m = nested(CountingBackend()), nested(CountingBackend())
-    @test sweeps(() -> fill!(m, 2.0)) == 1
-    @test sweeps(() -> (n .= m .* 3)) == 1
+    @test sweeps(() -> fill!(m, 2.0)) == 6
+    @test sweeps(() -> (n .= m .* 3)) == 6
     @test all(c -> all(k -> all(==(6.0), gather_haloarray(c[k])), names), parent(n))
 
-    # a field-count mismatch is refused before any tile runs
+    # a field-count mismatch is refused before anything is written
     two = MultiHaloArray(ThreadedHaloArray, Float64, (4, 6), 1; fields=(:a, :b),
         boundary_condition=:periodic, dims=(2, 2))
     three = threaded(ThreadsBackend())
     @test_throws DimensionMismatch three .= two .+ 1
 
     # ... at every nesting level: the first inner state must stay untouched when
-    # the second one mismatches (the tiles run in tasks; nothing may be half written)
+    # the second one mismatches (nothing may be half written)
     pair(q) = MultiHaloArray((; p = threaded(ThreadsBackend()), q))
     dest, src = pair(threaded(ThreadsBackend())), pair(two)
     fill!(dest, 7.0); fill!(src, 1.0)

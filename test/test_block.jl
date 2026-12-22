@@ -436,4 +436,48 @@ using Random
             @test fv_alloc(mt(), mt()) == 0
         end
     end
+
+    @testset "the interior of a block as one array" begin
+        for mk in (() -> LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic),
+                   () -> ThreadedHaloArray(Float64, (4, 3), 2; dims=(2, 2), boundary_condition=:periodic))
+            u, v = mk(), mk()
+            fill_from_global_indices!(I -> 10.0 * I[1] + I[2], u)
+            foreach_block(v, u) do d, s
+                @test size(interior_view(s)) == size(interior_cells(s))
+                interior_view(d) .= 2 .* interior_view(s)
+            end
+            @test v == 2 .* u
+            @test mapreduce_block(s -> sum(interior_view(s)), +, u) == sum(u)
+        end
+    end
+
+    # The bulk operations are block loops inside the package: they must stay free of
+    # allocations, also `map!` with several sources on a collection.
+    @testset "bulk operations allocate nothing" begin
+        map_alloc(d, a, b) = (map!(+, d, a, b); @allocated map!(+, d, a, b))
+        axpy_alloc(a, b) = (HaloArrays.axpy!(2.0, a, b); @allocated HaloArrays.axpy!(2.0, a, b))
+        fill_alloc(a) = (fill!(a, 1.0); @allocated fill!(a, 1.0))
+        broadcast_alloc(d, a, b) = (d .= a .+ 2 .* b; @allocated(d .= a .+ 2 .* b))
+        bulk_single() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
+        bulk_fields() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+        bulk_tiled() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
+                                 fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+        # fields that are collections, also three levels deep: the walk goes to the arrays
+        bulk_nested() = MultiHaloArray((; c=bulk_fields(), w=bulk_fields()))
+        bulk_deep() = MultiHaloArray((; a=bulk_nested(), z=bulk_fields()))
+        let d = bulk_deep(), a = bulk_deep(), b = bulk_deep()
+            fill!(a, 2.0); fill!(b, 3.0); fill!(a.a.w.c, 5.0)
+            @test map!(*, d, a, b) === d
+            @test all(==(6.0), interior_view(d.z.a)) && all(==(15.0), interior_view(d.a.w.c)) && all(==(6.0), interior_view(d.a.w.d))
+            @test sum(d) == 48 * (11 * 6.0 + 15.0)
+            d .= a .- 2 .* b                     # one broadcast path for every destination, nested too
+            @test all(==(-4.0), interior_view(d.z.a)) && all(==(-1.0), interior_view(d.a.w.c))
+        end
+        for make in (bulk_single, bulk_fields, bulk_tiled, bulk_nested, bulk_deep)
+            @test map_alloc(make(), make(), make()) == 0
+            @test axpy_alloc(make(), make()) == 0
+            @test fill_alloc(make()) == 0
+            @test broadcast_alloc(make(), make(), make()) == 0
+        end
+    end
 end
