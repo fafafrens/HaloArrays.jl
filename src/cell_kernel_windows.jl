@@ -281,7 +281,7 @@ end
 update!(backend)(parent(u), w, m2; ndrange=w.size)
 ```
 """
-function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N};
+function linear_cell_window(ranges::CellRanges{<:CartesianIndices{N}}, data::AbstractArray{<:Any,N};
                             index_type::Type{T}=Int32) where {N,T<:Integer}
     _check_linear_index_type(T, data)
     region = interior_cell_window(ranges)
@@ -294,7 +294,7 @@ function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N};
                                    _wrapped_offset(T, region.global_offset))
 end
 
-function linear_cell_window(ranges::CellRanges, data::AbstractArray{<:Any,N}, color::Integer;
+function linear_cell_window(ranges::CellRanges{<:CartesianIndices{N}}, data::AbstractArray{<:Any,N}, color::Integer;
                             compressed_dim::Integer=1, index_type::Type{T}=Int32) where {N,T<:Integer}
     _check_linear_index_type(T, data)
     # validates color and compressed_dim, carries the tile's parity offset
@@ -304,6 +304,14 @@ end
 @inline linear_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer, ::Dim{D};
                            kwargs...) where {D} =
     linear_cell_window(ranges, data, color; compressed_dim=D, kwargs...)
+
+# A linear index addresses one cell of the storage: with field axes a cell is
+# several entries, and the window does not carry their stride.
+linear_cell_window(ranges::CellRanges, data::AbstractArray; kwargs...) = _no_linear_window(ranges, data)
+linear_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer; kwargs...) = _no_linear_window(ranges, data)
+_no_linear_window(ranges, data) = throw(ArgumentError(
+    "linear_cell_window: the ranges have $(ndims(interior_cells(ranges))) grid dimensions, the storage $(ndims(data)) " *
+    "(an array with field axes); use interior_cell_window(ranges) and index the storage with the cell and the component"))
 
 # The shorthand addresses the one tile's padded storage: `parent` of a
 # ThreadedHaloArray is the vector of tiles, `tile_parent(u, 1)` is the storage on

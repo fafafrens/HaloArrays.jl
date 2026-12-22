@@ -248,8 +248,9 @@ fill_from_global_indices!(I -> (1.0, 0.0, 2.5), state)   # ρ, ρu, E of a (3,) 
 function fill_from_global_indices!(f, halo::AbstractSingleHaloArray{T,N}) where {T,N}
     for t in 1:tile_count(halo)         # one block after the other: `f` need not be thread-safe
         b = _block(halo, CellRanges(halo, t), t)
-        for I in interior_cells(b)
-            b[I] = f(Tuple(global_index(b, I)))
+        offset = _with_field_axes(_cells(b).global_offset, field_axes(halo), 0)   # global minus storage index, per storage dimension
+        for I in CartesianIndices(_interior_range(b))                             # every entry, along the field axes too
+            b[I] = f(Tuple(I) .+ offset)
         end
     end
     return halo
@@ -333,6 +334,9 @@ end
 # the field axes, the given entries between them.
 @inline _with_field_axes(spatial::Tuple, (leading, trailing)::Tuple{Tuple,Tuple}, value) =
     (map(_ -> value, leading)..., spatial..., map(_ -> value, trailing)...)
+# The entries of the grid dimensions out of one per storage dimension.
+@inline _grid_part(t::NTuple{N,Any}, (leading, trailing)::Tuple{NTuple{NL,Int},NTuple{NT,Int}}) where {N,NL,NT} =
+    ntuple(i -> t[i + NL], Val(N - NL - NT))
 # The halo widths per storage dimension: 0 along a field axis. Everything that
 # indexes the padded storage (ranges, exchange, boundary fill) reads these.
 @inline _storage_halo_width(halo::AbstractSingleHaloArray) = _storage_halo_width(typeof(halo))
@@ -560,6 +564,12 @@ end
 @inline _geometry_field(c::AbstractHaloCollection) = _geometry_field(_first_field(c))   # down to a leaf
 
 @inline _spatial_ndims(x) = ndims(_geometry_field(x))
+# A single array: its grid dimensions, the field axes left out. The cell loops
+# (ranges, colours, faces, windows) are built from these.
+@inline _spatial_ndims(x::AbstractSingleHaloArray) = length(halo_width(x))
+@inline _spatial_interior_range(x::AbstractSingleHaloArray) = _grid_part(interior_range(x), field_axes(x))
+@inline _spatial_block_origin(x::AbstractSingleHaloArray, tile) = _grid_part(_block_origin(x, tile), field_axes(x))
+@inline _spatial_block_origin(x, tile) = _spatial_block_origin(_geometry_field(x), tile)
 @inline _spatial_ndims(::AbstractHaloCollection{T,N,S}) where {T,N,S} = S
 @inline _spatial_interior_range(x) = interior_range(_geometry_field(x))
 @inline _spatial_interior_size(x)  = interior_size(_geometry_field(x))

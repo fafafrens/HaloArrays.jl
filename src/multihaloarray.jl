@@ -58,12 +58,20 @@ end
 # fields of their own: the collection lists all leaves along its one field axis.
 # `labeled_fields` is an iterable of (name, field) pairs (the name only
 # colours the error message).
+# A collection adds one axis of fields in front of the grid; a field that has
+# field axes of its own is not laid out like that.
+_check_no_field_axes(what, label, a) = _check_no_field_axes(what, label, a, field_axes(a))
+_check_no_field_axes(what, label, a, ::Tuple{Tuple{},Tuple{}}) = nothing
+_check_no_field_axes(what, label, a, axes) = throw(ArgumentError(
+    "$what field `$label` has field axes $axes: a collection takes fields without field axes"))
+
 function _check_fields_compatible(what::AbstractString, ref, labeled_fields)
     ref_ndims   = _spatial_ndims(ref)
     ref_size    = _spatial_interior_size(ref)
     ref_halo    = halo_width(ref)
     ref_backend = halo_backend(ref)
     for (label, a) in labeled_fields
+        _check_no_field_axes(what, label, a)
         _spatial_ndims(a) == ref_ndims ||
             throw(ArgumentError("$what field `$label` has dimensionality $(_spatial_ndims(a)) != $ref_ndims"))
         _spatial_interior_size(a) == ref_size ||
