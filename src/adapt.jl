@@ -22,7 +22,7 @@
 Adapt.adapt_structure(to, bc::FunctionBC) = FunctionBC(Adapt.adapt(to, bc.f))
 
 Adapt.adapt_structure(to, h::LocalHaloArray) =
-    LocalHaloArray(Adapt.adapt(to, h.data), halo_width(h), Adapt.adapt(to, h.boundary_condition))
+    _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
 
 Adapt.adapt_structure(to, h::HaloArray) =
     build_haloarray_from_data(Adapt.adapt(to, h.data), halo_width(h),
@@ -30,10 +30,10 @@ Adapt.adapt_structure(to, h::HaloArray) =
 
 # ThreadedHaloArray: adapt each tile's storage. The outer `Vector` stays a host
 # vector — it just holds device-array handles, one per tile.
-function Adapt.adapt_structure(to, h::ThreadedHaloArray{T,N,A,Halo,Topo,BC,TB}) where {T,N,A,Halo,Topo,BC,TB}
+function Adapt.adapt_structure(to, h::ThreadedHaloArray{T,N,A,Halo,Axes,Topo,BC,TB}) where {T,N,A,Halo,Axes,Topo,BC,TB}
     newdata = map(t -> Adapt.adapt(to, t), h.data)
     newbc = Adapt.adapt(to, h.boundary_condition)
-    return ThreadedHaloArray{T,N,eltype(newdata),Halo,Topo,typeof(newbc),TB}(
+    return ThreadedHaloArray{T,N,eltype(newdata),Halo,Axes,Topo,typeof(newbc),TB}(
         newdata, h.tile_size, h.topology, newbc, h.backend)
 end
 

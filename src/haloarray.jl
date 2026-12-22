@@ -211,7 +211,7 @@ and applies the boundary condition at the physical domain edges.
 See also [`LocalHaloArray`](@ref), [`ThreadedHaloArray`](@ref),
 [`halo_exchange!`](@ref); `gather_haloarray` to collect a global array on the root.
 """
-mutable struct HaloArray{T,N,A,Halo,B,BCondition,Topo,CS} <: AbstractDistributedHaloArray{T,N}
+mutable struct HaloArray{T,N,A,Halo,Axes,B,BCondition,Topo,CS} <: AbstractDistributedHaloArray{T,N}
     data::A
     topology::Topo
     comm_state::CS
@@ -239,6 +239,7 @@ halo_width(u, 1)    # 2
 ```
 """
 @inline halo_width(::Type{<:HaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
+@inline field_axes(::Type{<:HaloArray{T,N,A,Halo,Axes}}) where {T,N,A,Halo,Axes} = Axes
 
 # ---- global / topology accessors (pure field access, no MPI calls) ----
 
@@ -288,14 +289,14 @@ end
 @inline function ghost_origin(halo::AbstractSingleHaloArray{T,N}, ::Side{S}, ::Dim{D},
         tile=nothing) where {T,N,S,D}
     first_cell = _block_origin(halo, tile)
-    shift = S == 1 ? -halo_width(halo, D) : length(interior_range(halo)[D])
+    shift = S == 1 ? -_storage_halo_width(halo, D) : length(interior_range(halo)[D])
     return CartesianIndex(Base.setindex(first_cell, first_cell[D] + shift, D))
 end
 
 function global_to_storage_index(halo::HaloArray{T,N}, global_idx::NTuple{N,<:Integer}) where {T,N}
     owned_dims   = interior_size(halo)
     coords       = halo.topology.cart_coords
-    h            = halo_width(halo)
+    h            = _storage_halo_width(halo)
     owner_coords = ntuple(i -> (global_idx[i]-1) ÷ owned_dims[i], Val(N))
     owner_coords != coords && return nothing
     interior_idx = ntuple(i -> global_idx[i] - coords[i]*owned_dims[i], Val(N))
@@ -395,9 +396,9 @@ function ghost_view end
 # tile = nothing ⇒ whole array (single-block backends), so coupled-BC code can
 # pass its tile argument through uniformly (ghost_origin takes `tile` itself).
 @inline edge_view(a::AbstractSingleHaloArray, s::Side, d::Dim, tile::Union{Nothing,Integer}=nothing) =
-    edge_view(_cell_storage(a, tile), s, d, halo_width(a))
+    edge_view(_cell_storage(a, tile), s, d, _storage_halo_width(a))
 @inline ghost_view(a::AbstractSingleHaloArray, s::Side, d::Dim, tile::Union{Nothing,Integer}=nothing) =
-    ghost_view(_cell_storage(a, tile), s, d, halo_width(a))
+    ghost_view(_cell_storage(a, tile), s, d, _storage_halo_width(a))
 
 # Plain-array dispatch (used during buffer construction, before the HaloArray exists).
 @inline edge_view(arr::AbstractArray{<:Any,N}, s::Side, ::Dim{D}, halo::NTuple{N,Int}) where {N,D} =

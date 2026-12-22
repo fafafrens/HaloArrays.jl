@@ -158,7 +158,7 @@ Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain)
 @inline storage_size(halo::HaloArrayField, i::Int)  = storage_size(halo)[i]
 
 @inline function interior_size(halo::AbstractSingleHaloArray)
-    hw = halo_width(halo)
+    hw = _storage_halo_width(halo)
     return ntuple(i -> size(parent(halo), i) - 2hw[i], Val(ndims(halo)))
 end
 
@@ -172,7 +172,7 @@ ghost-safe offsets, e.g. `for I in CartesianIndices(interior_range(u))`. For
 See also [`interior_view`](@ref).
 """
 @inline function interior_range(halo::AbstractSingleHaloArray)
-    hw = halo_width(halo)
+    hw = _storage_halo_width(halo)
     return ntuple(i -> (hw[i] + 1):(size(parent(halo), i) - hw[i]), Val(ndims(halo)))
 end
 
@@ -293,6 +293,51 @@ end
 @inline halo_width(halo::AbstractSingleHaloArray) = halo_width(typeof(halo))
 # one dimension's width, for anything that has widths (arrays, collections, types)
 @inline halo_width(u, d::Integer) = halo_width(u)[d]
+
+"""
+    field_axes(u) -> (leading, trailing)
+
+The lengths of the field axes of `u`: the dimensions that index the components
+of a cell, not positions on the grid. `leading` are the first dimensions of the
+array, `trailing` the last ones, the grid dimensions lie between them; both are
+empty tuples for an array without field axes. They are declared at construction
+(`leading_axes=`, `trailing_axes=`) and are part of the array type.
+
+A field axis has no ghost cells, no boundary condition and is never split into
+tiles or over MPI ranks: [`halo_width`](@ref) and `boundary_condition=` list the
+grid dimensions only.
+
+```julia
+u = LocalHaloArray(Float64, (64, 64), 1; leading_axes=(16,))   # 16 numbers per cell
+size(u)          # (16, 64, 64)
+field_axes(u)    # ((16,), ())
+halo_width(u)    # (1, 1)
+```
+"""
+@inline field_axes(halo::AbstractSingleHaloArray) = field_axes(typeof(halo))
+
+# for `show`: nothing to say without field axes
+_field_axes_note(u) = _field_axes_note(field_axes(u)...)
+_field_axes_note(::Tuple{}, ::Tuple{}) = ""
+_field_axes_note(leading::Tuple, trailing::Tuple) = ", field axes: leading $leading, trailing $trailing"
+
+# The lengths as given to a constructor: one number or a tuple.
+@inline _axis_lengths(n::Integer) = (Int(n),)
+@inline _axis_lengths(n::Tuple{Vararg{Integer}}) = map(Int, n)
+function _require_positive_lengths(lengths::Tuple)
+    all(>(0), lengths) || throw(ArgumentError("field axis lengths must be positive, got $lengths"))
+    return lengths
+end
+
+# One value per STORAGE dimension out of one per grid dimension: `value` along
+# the field axes, the given entries between them.
+@inline _with_field_axes(spatial::Tuple, (leading, trailing)::Tuple{Tuple,Tuple}, value) =
+    (map(_ -> value, leading)..., spatial..., map(_ -> value, trailing)...)
+# The halo widths per storage dimension: 0 along a field axis. Everything that
+# indexes the padded storage (ranges, exchange, boundary fill) reads these.
+@inline _storage_halo_width(halo::AbstractSingleHaloArray) = _storage_halo_width(typeof(halo))
+@inline _storage_halo_width(::Type{H}) where {H<:AbstractSingleHaloArray} = _with_field_axes(halo_width(H), field_axes(H), 0)
+@inline _storage_halo_width(u, d::Integer) = _storage_halo_width(u)[d]
 
 # The widths as given to a constructor: one number for every dimension, or one
 # per dimension. A tuple of the wrong length has no method.
@@ -555,6 +600,8 @@ end
 
 @inline halo_backend(mha::AbstractHaloCollection) = halo_backend(_first_field(mha))
 @inline halo_width(mha::AbstractHaloCollection)   = halo_width(_first_field(mha))
+@inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_first_field(mha))
+@inline field_axes(mha::AbstractHaloCollection) = field_axes(_first_field(mha))
 @inline tile_count(mha::AbstractHaloCollection)   = tile_count(_first_field(mha))
 @inline tile_size(mha::AbstractHaloCollection)    = tile_size(_first_field(mha))
 @inline tile_coordinates(mha::AbstractHaloCollection, tile_id::Integer) =

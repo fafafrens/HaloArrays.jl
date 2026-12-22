@@ -148,6 +148,10 @@ Every constructor takes `storage=` (`zeros` by default, e.g. `CUDA.zeros`);
 Positional arguments are always `(T, per-block size, halo width[, topology])`.
 The halo width is a number or a tuple per dimension (`(2, 1, 0)`); a dimension of
 width 0 has no ghosts, is skipped by the exchange and refuses face loops.
+Field axes (components of a cell, `LocalHaloArray` only so far):
+`LocalHaloArray(Float64, (64, 64), 1; leading_axes=(16,))` has size `(16, 64, 64)`;
+size, halo width and boundary conditions list the grid dimensions,
+`field_axes(u) == ((16,), ())` is in the type, storage code reads `_storage_halo_width`.
 
 ### Boundary conditions
 

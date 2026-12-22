@@ -106,7 +106,7 @@ u = ThreadedHaloArray(Float64, (32, 32), 1; dims=(2, 2), boundary_condition=:per
 synchronize_halo!(u)
 ```
 """
-struct ThreadedHaloArray{T,N,A,Halo,Topo,BCondition,TB<:ThreadBackend} <: AbstractSerialHaloArray{T,N}
+struct ThreadedHaloArray{T,N,A,Halo,Axes,Topo,BCondition,TB<:ThreadBackend} <: AbstractSerialHaloArray{T,N}
     data::Vector{A}
     tile_size::NTuple{N,Int}
     topology::Topo
@@ -150,7 +150,7 @@ function ThreadedHaloArray(::Type{T}, tile_size::NTuple{N,<:Integer}, halo::_Hal
     validate_boundary_condition(topology, bc)
     data = [_padded_storage(storage, T, owned_tile_size, widths) for _ in 1:tile_count(topology)]
 
-    return ThreadedHaloArray{T,N,typeof(data[1]),widths,typeof(topology),typeof(bc),typeof(thread_backend)}(
+    return ThreadedHaloArray{T,N,typeof(data[1]),widths,((), ()),typeof(topology),typeof(bc),typeof(thread_backend)}(
         data, owned_tile_size, topology, bc, thread_backend,
     )
 end
@@ -209,7 +209,7 @@ next [`synchronize_halo!`](@ref)). `interior_size(u)` must be divisible by
 `dims`. Same element type, halo width, and boundary conditions; in-process, no
 communication.
 """
-function ThreadedHaloArray(u::LocalHaloArray{T,N,A,Halo};
+function ThreadedHaloArray(u::LocalHaloArray{T,N,A,Halo,((), ())};          # (field axes: not on tiles yet)
         dims::NTuple{N,<:Integer}=ntuple(d -> d == N ? Threads.nthreads() : 1, Val(N)),
         thread_backend::ThreadBackend=ThreadsBackend()) where {T,N,A,Halo}
     isz = interior_size(u)
@@ -239,6 +239,7 @@ end
     return (@inbounds halo[I]), (state[1], s)
 end
 @inline halo_width(::Type{<:ThreadedHaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
+@inline field_axes(::Type{<:ThreadedHaloArray{T,N,A,Halo,Axes}}) where {T,N,A,Halo,Axes} = Axes
 """    tile_size(u) -> dims
 
 Interior (ghost-free) cells per tile, in each dimension. The global interior size is
@@ -393,12 +394,12 @@ synchronize_halo!(halo::ThreadedHaloArray; threads::Bool=false) =
 start_halo_exchange!(halo::ThreadedHaloArray) = halo_exchange!(halo)
 finish_halo_exchange!(halo::ThreadedHaloArray) = halo
 
-function Base.similar(halo::ThreadedHaloArray{T,N,A,Halo,Topo,BCondition}, ::Type{AA},
-        dims::Dims{M}) where {T,N,A,Halo,Topo,BCondition,AA,M}
+function Base.similar(halo::ThreadedHaloArray{T,N,A,Halo,Axes,Topo,BCondition}, ::Type{AA},
+        dims::Dims{M}) where {T,N,A,Halo,Axes,Topo,BCondition,AA,M}
     tile_dims = _global_to_block_dims(halo, halo.topology.dims, dims)
     full_tile_size = ntuple(d -> tile_dims[d] + 2 * halo_width(halo, d), Val(N))
     data = [similar(tile_parent(halo, 1), AA, full_tile_size) for _ in 1:tile_count(halo)]
-    return ThreadedHaloArray{AA,N,typeof(data[1]),Halo,typeof(halo.topology),typeof(halo.boundary_condition),typeof(halo.backend)}(
+    return ThreadedHaloArray{AA,N,typeof(data[1]),Halo,Axes,typeof(halo.topology),typeof(halo.boundary_condition),typeof(halo.backend)}(
         data, tile_dims, halo.topology, halo.boundary_condition, halo.backend,
     )
 end

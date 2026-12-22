@@ -308,6 +308,30 @@ halo_width(u, 1)     # 2
 The halo refresh fills nothing along a dimension of width 0, and tiles and MPI
 ranks exchange nothing across it. See [Index spaces](indexing.md#Storage).
 
+### Field axes: several numbers per cell
+
+A dimension that indexes the components of a cell, not positions on the grid,
+is declared as a field axis. The size, the halo width and the boundary
+conditions then describe the grid alone:
+
+```julia
+u = LocalHaloArray(Float64, (64, 64), 1; leading_axes=(16,), boundary_condition=:periodic)
+size(u)          # (16, 64, 64): one array of numbers
+field_axes(u)    # ((16,), ()): leading and trailing lengths, part of the type
+halo_width(u)    # (1, 1)
+```
+
+`leading_axes` puts the components of a cell next to each other in memory, for
+kernels that use them together; `trailing_axes` keeps each component one
+contiguous block over the grid. Both take a number or a tuple of lengths and
+may be given together. A field axis has no ghost cells and no boundary
+condition. The elements are numbers, so such an array is a state for
+OrdinaryDiffEq and for every Krylov solver, and broadcast, `norm` and `dot` act
+on all of its entries.
+
+Field axes are on `LocalHaloArray` for now; the loops over cells still run over
+every entry of such an array.
+
 For position-dependent initial conditions, use
 [`fill_from_global_indices!`](@ref) — the callback receives the **global** index
 tuple, so the same `f` produces one consistent field regardless of how the

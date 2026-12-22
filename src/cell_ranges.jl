@@ -34,7 +34,7 @@ function CellRanges(halo, tile_id::Integer)
     origin = _block_origin(_geometry_field(halo), tile_id)
     global_offset = map(-, origin, Tuple(first(indices)))
     parity_offset = mod(sum(global_offset), 2)
-    return CellRanges(indices, halo_width(halo), parity_offset, global_offset)
+    return CellRanges(indices, _storage_halo_width(halo), parity_offset, global_offset)
 end
 
 """

@@ -69,7 +69,7 @@ function build_haloarray_from_data(data::AbstractArray{T,N}, halo::NTuple{N,Int}
     send_bufs = make_send_buffers(data, halo)
     validate_boundary_condition(topology, bc)
     comm_state = HaloCommState(N)
-    HaloArray{T,N,typeof(data),halo,typeof(recv_bufs),typeof(bc),
+    HaloArray{T,N,typeof(data),halo,((), ()),typeof(recv_bufs),typeof(bc),
               typeof(topology),typeof(comm_state)}(
         data, topology, comm_state, recv_bufs, send_bufs, bc)
 end
@@ -108,13 +108,13 @@ function HaloArray{T,N,arraytype,Halo}(::UndefInitializer,
     recv_bufs  = make_recv_buffers(data, Halo)
     send_bufs  = make_send_buffers(data, Halo)
     bc = normalize_boundary_condition(boundary_condition, N)
-    HaloArray{T,N,typeof(data),Halo,typeof(recv_bufs),typeof(bc),
+    HaloArray{T,N,typeof(data),Halo,((), ()),typeof(recv_bufs),typeof(bc),
               typeof(topology),typeof(comm_state)}(
         data, topology, comm_state, recv_bufs, send_bufs, bc)
 end
 
-function Base.similar(halo::HaloArray{T,N,A,H,B,BC,Topo,CS},
-        ::Type{AA}, dims::Dims{M}) where {T,N,A,H,B,BC,Topo,CS,AA,M}
+function Base.similar(halo::HaloArray{T,N,A,H,Axes,B,BC,Topo,CS},
+        ::Type{AA}, dims::Dims{M}) where {T,N,A,H,Axes,B,BC,Topo,CS,AA,M}
     grid       = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
     owned_dims = _global_to_block_dims(halo, grid, dims)
     fullsize   = ntuple(i -> owned_dims[i] + 2*halo_width(halo, i), Val(N))

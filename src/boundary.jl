@@ -249,7 +249,7 @@ end
 # the stencil specialise on them without relying on constant propagation.
 @inline function _face_geometry(h::AbstractSingleHaloArray, s::Side, d::Dim,
         bc::AbstractBoundaryCondition, tile=nothing)
-    g = FaceGeometry(_cell_storage(h, tile), s, d, Val(halo_width(h)), ghost_origin(h, s, d, tile))
+    g = FaceGeometry(_cell_storage(h, tile), s, d, Val(_storage_halo_width(h)), ghost_origin(h, s, d, tile))
     isempty(g.ghosts) && return g
     need = _cells_needed(bc, Val(halo_width(g)))
     g.n >= need || throw(ArgumentError(

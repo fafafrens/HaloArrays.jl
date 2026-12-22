@@ -64,9 +64,9 @@ end
 function FaceRanges(halo)
     spatial_ndims = _spatial_ndims(halo)
     return FaceRanges(
-        _face_ranges(_spatial_interior_range(halo), halo_width(halo)),
+        _face_ranges(_spatial_interior_range(halo), _storage_halo_width(halo)),
         ntuple(d -> unit_vector(halo, d), Val(spatial_ndims)),
-        halo_width(halo),
+        _storage_halo_width(halo),
     )
 end
 
