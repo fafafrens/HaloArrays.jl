@@ -152,7 +152,8 @@ Field axes (components of a cell, `LocalHaloArray` only so far):
 `LocalHaloArray(Float64, (64, 64), 1; leading_axes=(16,))` has size `(16, 64, 64)`;
 size, halo width and boundary conditions list the grid dimensions,
 `field_axes(u) == ((16,), ())` is in the type, storage code reads `_storage_halo_width`.
-Cell loops are those of the grid (`I` is 2-D there); one component is `s[m, I]` or `s[I, m]`.
+Cell loops are those of the grid (`I` is 2-D there); one component is `s[m, I]` or `s[I, m]`,
+all of them `sitevector(s, I)` / `siteview(d, I)` as on a collection.
 
 ### Boundary conditions
 

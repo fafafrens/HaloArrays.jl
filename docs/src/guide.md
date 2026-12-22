@@ -342,6 +342,24 @@ foreach_block(du, u) do d, s
 end
 ```
 
+All components of a cell are read as one static vector and written back with
+the same two functions as on a `MultiHaloArray`, so a kernel written for one
+runs on the other:
+
+```julia
+foreach_block(du, u) do d, s
+    e = unit_vector(s, 1)
+    @inbounds for I in interior_cells(s)
+        ur, ul = sitevector(s, I + e), sitevector(s, I - e)        # SVector{16,Float64}
+        siteview(d, I) .= (flux(ur) - flux(ul)) / 2
+    end
+end
+```
+
+The length comes from the array type, so the read is as fast as on an array of
+static cells. With several field axes the entries of the cell come in the order
+of the array.
+
 With a trailing axis the component comes last, `s[I, m]`, and the faster loop
 has the components outside. `interior_cells(s, color)` colours by the position
 on the grid alone, `face_pairs(s, dim)` counts grid directions, and arrays that

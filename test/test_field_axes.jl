@@ -5,6 +5,7 @@ using HaloArrays.Krylov
 using LinearAlgebra
 using Adapt
 using JLArrays
+using StaticArrays
 
 # Field axes on a LocalHaloArray: dimensions that index the components of a
 # cell. The reference is the same storage built by hand, an array with a
@@ -158,6 +159,68 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         # a collection takes fields without field axes
         @test_throws ArgumentError MultiHaloArray((; a=lead, b=similar(lead)))
         @test occursin("(8, 6) cells", sprint(show, HaloArrays._block(lead, CellRanges(lead), 1)))
+    end
+
+    # All components of a cell: `sitevector` reads them as one static vector,
+    # `siteview` writes them, as on a collection of scalar fields.
+    @testset "the components of a cell" begin
+        N = 5; f3(m, i, j) = Float64(sin(m) + 0.1i * j)
+        A = SMatrix{N,N}(reshape(collect(1.0:N^2), N, N) ./ N^2)
+        flux(u) = A * u + dot(u, u) * u
+        # ONE kernel for every layout
+        function rhs!(du, u)
+            foreach_block(du, u) do d, s
+                e = unit_vector(s, 1)
+                @inbounds for I in interior_cells(s)
+                    siteview(d, I) .= (flux(sitevector(s, I + e)) - flux(sitevector(s, I - e))) / 2
+                end
+            end
+            return du
+        end
+        lead = LocalHaloArray(Float64, (8, 6), 1; leading_axes=N, boundary_condition=:periodic)
+        trail = LocalHaloArray(Float64, (8, 6), 1; trailing_axes=N, boundary_condition=:periodic)
+        coll = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=ntuple(m -> Symbol(:f, m), N), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> f3(I[1], I[2], I[3]), lead); fill_from_global_indices!(I -> f3(I[3], I[1], I[2]), trail)
+        for m in 1:N; fill_from_global_indices!(I -> f3(m, I[1], I[2]), coll[m]); end
+        foreach(synchronize_halo!, (lead, trail, coll))
+        dl, dt, dc = rhs!(similar(lead), lead), rhs!(similar(trail), trail), rhs!(similar(coll), coll)
+        L = gather_haloarray(dl)
+        @test L ≈ permutedims(gather_haloarray(dt), (3, 1, 2))
+        @test all(m -> L[m, :, :] ≈ gather_haloarray(dc[m]), 1:N) && !iszero(sum(abs, L))
+
+        # on the array itself, with the storage index of a cell
+        I = CartesianIndex(4, 5)                                   # cell (3, 4)
+        v = sitevector(lead, I)
+        @test v isa SVector{N,Float64} && v == SVector{N}(ntuple(m -> f3(m, 3, 4), N)) == sitevector(trail, I)
+        q = siteview(lead, I)
+        @test q isa AbstractVector{Float64} && length(q) == N && collect(q) == v && parent(q) === parent(lead)
+        q .+= 1; @test sitevector(lead, I) == v .+ 1
+        q[2] = -3.0; @test lead[2, 3, 4] == -3.0 && q[2] == -3.0
+        q .= v; @test sitevector(lead, I) == v
+        copyto!(q, collect(2.0 .* v)); @test sitevector(lead, I) == 2 .* v
+        @test_throws DimensionMismatch (q .= SVector(1.0, 2.0))
+        @test_throws BoundsError q[N + 1]
+
+        # several axes: the entries of the cell in the order of the array
+        b = LocalHaloArray(Float64, (4, 3), 1; leading_axes=(2, 3), trailing_axes=2)
+        fill_from_global_indices!(I -> Float64(I[1] + 10I[2] + 100I[3] + 1000I[4] + 10000I[5]), b)
+        foreach_block(b) do s
+            for I in interior_cells(s)
+                @test sitevector(s, I) == vec(parent(s)[:, :, I, :]) && length(siteview(s, I)) == 12
+            end
+            J = first(interior_cells(s)); siteview(s, J) .= 1:12
+            @test vec(parent(s)[:, :, J, :]) == 1:12
+        end
+        # Float32 storage, and a source of another type
+        g = LocalHaloArray(Float32, (4, 3), 1; trailing_axes=3); fill!(g, 1f0)
+        foreach_block(g) do s
+            J = first(interior_cells(s)); siteview(s, J) .= SVector(1, 2, 3)
+            @test sitevector(s, J) === SVector{3,Float32}(1, 2, 3)
+        end
+
+        # no allocation
+        kernel_alloc(du, u) = (rhs!(du, u); @allocated rhs!(du, u))
+        @test kernel_alloc(dl, lead) == 0 && kernel_alloc(dt, trail) == 0
     end
 
     @testset "a solver state: elements are numbers" begin

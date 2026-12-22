@@ -120,8 +120,8 @@ Base.@propagate_inbounds Base.getindex(b::HaloBlock{<:DenseArray}, I...) = _stor
 Base.@propagate_inbounds Base.setindex!(b::HaloBlock{<:DenseArray}, v, I...) = (_storage(b)[I...] = v)
 
 # All fields at one cell: the tile-storage accessors (field_access.jl).
-Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_storage(b), I)
-@inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_storage(b), I)
+Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_site_state(_storage(b), field_axes(b)), I)
+@inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_site_state(_storage(b), field_axes(b)), I)
 
 # The block of one field of a collection.
 @inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> _like(b, s), _storage(b))

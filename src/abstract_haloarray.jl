@@ -317,6 +317,8 @@ halo_width(u)    # (1, 1)
 """
 @inline field_axes(halo::AbstractSingleHaloArray) = field_axes(typeof(halo))
 
+# the value of `field_axes` without any, for dispatch
+const _NoFieldAxes = Tuple{Tuple{},Tuple{}}
 # for `show`: nothing to say without field axes
 _field_axes_note(u) = _field_axes_note(field_axes(u)...)
 _field_axes_note(::Tuple{}, ::Tuple{}) = ""

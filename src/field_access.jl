@@ -73,8 +73,10 @@ copyto!(q, buffer)             # scatter
 q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
 ```
 """
-@inline siteview(state::AbstractSingleHaloArray{T}, I::CartesianIndex) where {T} =
+@inline siteview(state::AbstractSingleHaloArray, I::CartesianIndex) = _array_siteview(state, field_axes(state), I)
+@inline _array_siteview(state::AbstractSingleHaloArray{T}, ::_NoFieldAxes, I) where {T} =
     SiteView{T,typeof(state),typeof(I)}(state, I)
+@inline _array_siteview(state, axes, I) = siteview(_AxisSite(_site_storage(state), axes), I)   # field axes: below
 
 # One level of fields: one component per field.
 @inline function siteview(state::AbstractHaloCollection{T}, I::CartesianIndex) where {T}
@@ -185,6 +187,11 @@ siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
 """
 Base.@propagate_inbounds sitevector(state::AbstractHaloArray{T}, I::CartesianIndex) where {T} =
     _static_site(T, _site_values(state, I))
+Base.@propagate_inbounds sitevector(state::AbstractSingleHaloArray, I::CartesianIndex) =
+    _array_sitevector(state, field_axes(state), I)
+Base.@propagate_inbounds _array_sitevector(state::AbstractSingleHaloArray{T}, ::_NoFieldAxes, I) where {T} =
+    _static_site(T, _site_values(state, I))
+Base.@propagate_inbounds _array_sitevector(state, axes, I) = sitevector(_AxisSite(_site_storage(state), axes), I)
 @inline _static_site(::Type{T}, values::NTuple{N,Any}) where {T,N} = SVector{N,T}(values)
 
 # ─── Site access on the storage of one tile ──────────────────────────────────
@@ -298,5 +305,64 @@ end
     arrays = _site_arrays(q)
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
     _static_map(_StoreAt(Base.Broadcast.preprocess(q, bc), q.index), arrays, _leaf_positions(arrays))
+    return q
+end
+
+# ─── The site of an array with field axes ────────────────────────────────────
+# With field axes the components of a cell are the entries of ONE array along
+# those axes: `sitevector(s, I)` reads them as one static vector and
+# `siteview(d, I)` writes them, with `I` the cell on the grid. Several axes are
+# read in the order of the array (the first index fastest).
+
+# The storage of such an array as the `state` of a Siteew, its axes in the type.
+struct _AxisSite{A<:DenseArray,Axes}
+    storage::A
+end
+@inline _AxisSite(storage, axes::Tuple{Tuple,Tuple}) = _AxisSite{typeof(storage),axes}(storage)
+
+# The entries of one cell, as `(leading indices, trailing indices)`, in array
+# order: a constant of the array type (the count is the length of the site).
+@generated function _site_entries(::_AxisSite{A,Axes}) where {A,Axes}
+    leading, trailing = Axes
+    nl = length(leading)
+    return Tuple((Tuple(c)[1:nl], Tuple(c)[nl+1:end]) for c in CartesianIndices((leading..., trailing...)))
+end
+Base.@propagate_inbounds _entry(site::_AxisSite, (leading, trailing), I::CartesianIndex) = site.storage[leading..., I, trailing...]
+Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I::CartesianIndex) =
+    (site.storage[leading..., I, trailing...] = v; nothing)
+
+# What holds the components of a cell of a block: its storage, or with field
+# axes the storage with those axes.
+@inline _site_state(storage, ::_NoFieldAxes) = storage
+@inline _site_state(storage, axes) = _AxisSite(storage, axes)
+
+@inline siteview(site::_AxisSite, I::CartesianIndex) = SiteView{eltype(site.storage),typeof(site),typeof(I)}(site, I)
+Base.@propagate_inbounds function sitevector(site::_AxisSite, I::CartesianIndex)
+    entries = _site_entries(site)
+    return _static_site(eltype(site.storage), _static_map(_EntryAt(site, I), entries))
+end
+struct _EntryAt{S,I}
+    site::S
+    index::I
+end
+Base.@propagate_inbounds (at::_EntryAt)(entry) = _entry(at.site, entry, at.index)
+
+Base.parent(q::SiteView{T,<:_AxisSite}) where {T} = q.state.storage
+@inline _site_size(site::_AxisSite) = (length(_site_entries(site)),)
+@inline _leaf_arrays(site::_AxisSite) = (site.storage,)                         # for the alias checks
+Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _entry(site, _site_entries(site)[k], I)
+Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_entry!(site, v, _site_entries(site)[k], I)
+
+# one store per entry, as for the fields of a collection
+struct _StoreEntry{S,Q,I}
+    source::S
+    site::Q
+    index::I
+end
+@inline (store::_StoreEntry)(entry, k) = (@inbounds _set_entry!(store.site, store.source[k], entry, store.index); nothing)
+@inline function Base.copyto!(q::SiteView{T,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T}
+    entries = _site_entries(q.state)
+    axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
+    _static_map(_StoreEntry(Base.Broadcast.preprocess(q, bc), q.state, q.index), entries, _leaf_positions(entries))
     return q
 end
