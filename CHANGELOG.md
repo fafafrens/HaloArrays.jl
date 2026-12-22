@@ -72,6 +72,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- **Breaking:** `parent(siteview(x, I))` returns the arrays of the site as a
+  tuple, one per component (for an array with field axes, that one array),
+  whatever `x` was: a halo array, a collection, tile storage or a block. It
+  returned `x` itself for a halo array or a collection. Site access is now
+  written once on storage; a halo array is converted at the entry. The site of
+  a single field and of a one-field collection holding it are the same view.
 - **Breaking:** `LocalHaloArray`, `HaloArray` and `ThreadedHaloArray` have a new
   type parameter after the halo widths, the lengths of the field axes
   (`((), ())` without any). Code that writes out the type parameters by
