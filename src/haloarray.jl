@@ -183,7 +183,8 @@ end
 #   Topo        topology type (CartesianTopology{N,C} when MPI is loaded)
 #   CS          comm-state type (HaloCommState)
 """
-    HaloArray(T, owned_dims, halo, topology; boundary_condition=:repeating, storage=zeros)
+    HaloArray(T, owned_dims, halo, topology; boundary_condition=:repeating, storage=zeros,
+              leading_axes=(), trailing_axes=())
     HaloArray(T, owned_dims, halo; boundary_condition=:repeating, storage=zeros)   # builds a topology
     HaloArray(data::AbstractArray, halo, topology, boundary_condition)
 
@@ -207,6 +208,10 @@ and applies the boundary condition at the physical domain edges.
 - `storage`: the allocator for this rank's padded block, `storage(T, sizes...)`;
   `zeros` by default, `CUDA.zeros` for a device-resident array (the exchange
   buffers follow the storage).
+- `leading_axes`, `trailing_axes`: field axes, the components of a cell, as on
+  a [`LocalHaloArray`](@ref). `owned_dims`, `halo`, the topology and the
+  boundary conditions are those of the grid; every rank holds the whole of
+  each field axis.
 
 See also [`LocalHaloArray`](@ref), [`ThreadedHaloArray`](@ref),
 [`halo_exchange!`](@ref); `gather_haloarray` to collect a global array on the root.
