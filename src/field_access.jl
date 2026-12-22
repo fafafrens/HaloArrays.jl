@@ -21,6 +21,8 @@ vector. Site access takes **one level of fields**: a collection whose fields
 are themselves collections is refused with an `ArgumentError`; take the
 sub-collection first, `siteview(state.c, I)`.
 `length(q)` is the number of fields, and `q[k]` is field `k`.
+On an array with field axes ([`field_axes`](@ref)) the view holds the
+components of the cell and has the shape of those axes, leading then trailing.
 Array-valued cell elements are preserved as one component, not flattened.
 
 There are three forms, and they give the same vector:
@@ -75,16 +77,16 @@ q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
 """
 @inline siteview(state::AbstractSingleHaloArray, I::CartesianIndex) = _array_siteview(state, field_axes(state), I)
 @inline _array_siteview(state::AbstractSingleHaloArray{T}, ::_NoFieldAxes, I) where {T} =
-    SiteView{T,typeof(state),typeof(I)}(state, I)
+    SiteView{T,1,typeof(state),typeof(I)}(state, I)
 @inline _array_siteview(state, axes, I) = siteview(_AxisSite(_site_storage(state), axes), I)   # field axes: below
 
 # One level of fields: one component per field.
 @inline function siteview(state::AbstractHaloCollection{T}, I::CartesianIndex) where {T}
     _check_one_level(_fields(state))
-    return SiteView{T,typeof(state),typeof(I)}(state, I)
+    return SiteView{T,1,typeof(state),typeof(I)}(state, I)
 end
 
-struct SiteView{T,C,I} <: AbstractVector{T}
+struct SiteView{T,N,C,I} <: AbstractArray{T,N}
     state::C
     index::I
 end
@@ -140,6 +142,9 @@ vector**, in field order. `N` is read off the type of `state`, so it is a
 compile-time constant: a `MultiHaloArray` with fields `(:E, :Mx, :My, :D)`
 gives an `SVector{4}` and a single halo array an `SVector{1}`. The result is a
 copy of the values, not a view; write back through `siteview(state, I) .= v`.
+On an array with field axes ([`field_axes`](@ref)) the result is the static
+array of the components of the cell, shaped like those axes, leading then
+trailing: an `SVector` for one axis, an `SMatrix` for two.
 
 Supported: single halo arrays, and collections of single arrays. Site access
 takes one level of fields: for a nested state `u = MultiHaloArray((; c, w))`
@@ -210,7 +215,7 @@ struct _TileSite{S<:_TileStorage}
     storage::S
 end
 
-Base.parent(q::SiteView{T,<:_TileSite}) where {T} = q.state.storage
+Base.parent(q::SiteView{T,1,<:_TileSite}) where {T} = q.state.storage
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
 # linear form computes one offset per site instead of one per field, which is
@@ -218,7 +223,7 @@ Base.parent(q::SiteView{T,<:_TileSite}) where {T} = q.state.storage
 const _SiteIndex = Union{CartesianIndex,Integer}
 
 @inline siteview(storage::_TileStorage, I::_SiteIndex) =
-    SiteView{_leaf_eltype(storage),_TileSite{typeof(storage)},typeof(I)}(_TileSite(storage), I)
+    SiteView{_leaf_eltype(storage),1,_TileSite{typeof(storage)},typeof(I)}(_TileSite(storage), I)
 
 Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
     SVector(_site_values(_TileSite(storage), I))
@@ -302,9 +307,10 @@ end
 
 # ─── The site of an array with field axes ────────────────────────────────────
 # With field axes the components of a cell are the entries of ONE array along
-# those axes: `sitevector(s, I)` reads them as one static vector and
-# `siteview(d, I)` writes them, with `I` the cell on the grid. Several axes are
-# read in the order of the array (the first index fastest).
+# those axes: `sitevector(s, I)` reads them as one static array and
+# `siteview(d, I)` writes them, with `I` the cell on the grid. The site has the
+# shape of the field axes, leading then trailing: a vector for one axis, a
+# matrix for two (`leading_axes = (3, 4)`, or one leading and one trailing).
 
 # The storage of such an array as the `state` of a Siteew, its axes in the type.
 struct _AxisSite{A<:DenseArray,Axes}
@@ -328,22 +334,29 @@ Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I:
 @inline _site_state(storage, ::_NoFieldAxes) = storage
 @inline _site_state(storage, axes) = _AxisSite(storage, axes)
 
-@inline siteview(site::_AxisSite, I::CartesianIndex) = SiteView{eltype(site.storage),typeof(site),typeof(I)}(site, I)
+# The shape of a site: the field axes, leading then trailing.
+@inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = (Axes[1]..., Axes[2]...)
+@inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{Axes[1]...,Axes[2]...},eltype(A)}
+
+@inline siteview(site::_AxisSite, I::CartesianIndex) =
+    SiteView{eltype(site.storage),length(_site_size(site)),typeof(site),typeof(I)}(site, I)
 Base.@propagate_inbounds function sitevector(site::_AxisSite, I::CartesianIndex)
     entries = _site_entries(site)
-    return _static_site(eltype(site.storage), _static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), entries))
+    return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), entries))
 end
 
-Base.parent(q::SiteView{T,<:_AxisSite}) where {T} = q.state.storage
-@inline _site_size(site::_AxisSite) = (length(_site_entries(site)),)
+Base.parent(q::SiteView{T,N,<:_AxisSite}) where {T,N} = q.state.storage
 @inline _site_arrays(site::_AxisSite) = (site.storage,)                         # for the alias checks
 Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _entry(site, _site_entries(site)[k], I)
 Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_entry!(site, v, _site_entries(site)[k], I)
 
-@inline function Base.copyto!(q::SiteView{T,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T}
-    entries = _site_entries(q.state)
+# One store per entry; the source is read at the position of the entry in the site.
+@inline function Base.copyto!(q::SiteView{T,N,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,N}
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
     source, site, I = Base.Broadcast.preprocess(q, bc), q.state, q.index
-    _static_map((entry, k) -> (@inbounds _set_entry!(site, source[k], entry, I); nothing), entries, _leaf_positions(entries))
+    _static_map(_site_entries(site)) do (leading, trailing)
+        @inbounds _set_entry!(site, source[CartesianIndex(leading..., trailing...)], (leading, trailing), I)
+        nothing
+    end
     return q
 end

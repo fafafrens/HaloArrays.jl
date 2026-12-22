@@ -201,15 +201,29 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         @test_throws DimensionMismatch (q .= SVector(1.0, 2.0))
         @test_throws BoundsError q[N + 1]
 
-        # several axes: the entries of the cell in the order of the array
+        # several axes: the site has their shape, leading then trailing
         b = LocalHaloArray(Float64, (4, 3), 1; leading_axes=(2, 3), trailing_axes=2)
         fill_from_global_indices!(I -> Float64(I[1] + 10I[2] + 100I[3] + 1000I[4] + 10000I[5]), b)
         foreach_block(b) do s
             for I in interior_cells(s)
-                @test sitevector(s, I) == vec(parent(s)[:, :, I, :]) && length(siteview(s, I)) == 12
+                v, q = sitevector(s, I), siteview(s, I)
+                @test v isa SArray{Tuple{2,3,2},Float64} && v == parent(s)[:, :, I, :] == q && size(q) == (2, 3, 2)
             end
-            J = first(interior_cells(s)); siteview(s, J) .= 1:12
-            @test vec(parent(s)[:, :, J, :]) == 1:12
+            J = first(interior_cells(s)); q = siteview(s, J)
+            q .= reshape(1:12, 2, 3, 2); @test vec(parent(s)[:, :, J, :]) == 1:12
+            q[2, 3, 1] = -1.0; @test parent(s)[2, 3, J, 1] == -1.0 == q[6]
+            q .= SVector(10.0, 20.0); @test all(parent(s)[1, :, J, :] .== 10) && all(parent(s)[2, :, J, :] .== 20)
+            @test_throws DimensionMismatch (q .= 1:12)
+        end
+        # a matrix per cell: two leading axes, or one leading and one trailing
+        M = SMatrix{3,3}(1.0:9.0)
+        for kw in ((; leading_axes=(3, 3)), (; leading_axes=3, trailing_axes=3), (; trailing_axes=(3, 3)))
+            m = LocalHaloArray(Float64, (4, 3), 1; kw...); p = similar(m)
+            foreach_block(p, m) do d, s
+                for I in interior_cells(s); siteview(s, I) .= M; end
+                for I in interior_cells(s); siteview(d, I) .= sitevector(s, I) * sitevector(s, I)'; end
+                @test all(I -> sitevector(d, I) === M * M', interior_cells(s))
+            end
         end
         # Float32 storage, and a source of another type
         g = LocalHaloArray(Float32, (4, 3), 1; trailing_axes=3); fill!(g, 1f0)

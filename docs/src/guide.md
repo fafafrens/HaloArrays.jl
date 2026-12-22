@@ -357,8 +357,9 @@ end
 ```
 
 The length comes from the array type, so the read is as fast as on an array of
-static cells. With several field axes the entries of the cell come in the order
-of the array.
+static cells. With several field axes the site has their shape, leading then
+trailing: `leading_axes=(3, 3)`, or one leading and one trailing axis of length
+3, give an `SMatrix{3,3}` from `sitevector(s, I)` and a 3×3 `siteview(d, I)`.
 
 With a trailing axis the component comes last, `s[I, m]`, and the faster loop
 has the components outside. `interior_cells(s, color)` colours by the position
