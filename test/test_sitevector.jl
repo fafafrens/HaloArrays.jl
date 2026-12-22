@@ -289,16 +289,14 @@ end
         @test sitevector(mixed, I) === SVector(0.5, 1.5, 2.5, 3.5)
     end
 
-    @testset "more than 32 fields: no cliff" begin
-        # Base stops specialising tuple operations above 32 elements. A walk
-        # over the field tuple then allocated per cell and ran thousands of
-        # times slower (33 fields: 41 µs and 38 kB per site write).
+    @testset "up to 32 fields: no allocation" begin
+        # the largest collection (Julia stops specialising tuples above 32 elements)
         rd(s, cr) = (a = 0.0; @inbounds for J in interior_cells(cr); a += sum(sitevector(s, J)); end; a)
         rd0(s, cr) = (rd(s, cr); nothing)      # `@allocated` of a call returning a Float64 counts its box on Julia 1.10
         wr!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .= v; end; nothing)
         acc!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .-= v; end; nothing)
         idx!(d, cr, v) = (@inbounds for J in interior_cells(cr); q = siteview(d, J); for k in eachindex(q); q[k] += v[k]; end; end; nothing)
-        for k in (32, 33, 40)
+        for k in (11, 32)
             m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                                fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             cr = CellRanges(m); v = SVector{k}(ntuple(Float64, k)); J = first(interior_cells(cr))
@@ -323,13 +321,13 @@ end
         end
         # threaded fields, on tile storage
         t = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
-                           fields=ntuple(i -> Symbol(:f, i), 33), boundary_condition=:periodic)
-        v = SVector{33}(ntuple(Float64, 33))
+                           fields=ntuple(i -> Symbol(:f, i), 32), boundary_condition=:periodic)
+        v = SVector{32}(ntuple(Float64, 32))
         for tile in 1:2
             J = first(interior_cells(CellRanges(t, tile)))
             siteview(tile_parent(t, tile), J) .= tile .* v
             @test sitevector(tile_parent(t, tile), J) === tile .* v
-            @test all(tile_parent(t[k], tile)[J] == tile * k for k in 1:33)   # component k is field k
+            @test all(tile_parent(t[k], tile)[J] == tile * k for k in 1:32)   # component k is field k
         end
     end
 

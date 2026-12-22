@@ -361,9 +361,12 @@ leading component axis, for a kernel that wants plain numbers of type `E`.
 
 A `MultiHaloArray` keeps one array per field, each with its own boundary
 conditions. A field is reached by name (`state.rho`) or by position
-(`state[k]`), and `fields=ntuple(k -> Symbol(:f, k), n)` names any number of
-them. Its element type is a number, so it is the layout for a state handed to
-OrdinaryDiffEq, to the Krylov solvers or to LinearSolve.
+(`state[k]`), and `fields=ntuple(k -> Symbol(:f, k), n)` names `n` of them. It
+holds at most 32 arrays, counting those of fields that are collections; a
+state of more components is one array with a component dimension of halo
+width 0 (below) or with static cells. Its element type is a number, so it is
+the layout for a state handed to OrdinaryDiffEq, to the Krylov solvers or to
+LinearSolve.
 
 A dimension of halo width 0 has no ghost cells, exchanges nothing and is
 skipped by the boundary conditions, so the copies never see each other; the

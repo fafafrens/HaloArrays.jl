@@ -55,6 +55,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- **Breaking:** a `MultiHaloArray` holds at most 32 arrays, counting those of
+  fields that are collections; a larger one is refused at construction. Julia
+  stops specialising tuples at that length, and a state of that many components
+  is better one array anyway: with a component dimension of halo width 0
+  (`LocalHaloArray(T, (n, nx, ny), (0, 1, 1))`), which is also a solver state,
+  or with static cells (`SVector{n,T}`).
 - The bulk operations (`fill!`, `copyto!`, `map!`, `rmul!`, `lmul!`, `axpy!`,
   `axpby!`, `fill_from_global_indices!`) and the local part of every reduction
   (`sum`, `mapreduce`, `dot`, `norm`, `any`, `all`, `==`) are block loops inside
@@ -85,6 +91,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helpers.
 
 ### Fixed
+- `copyto!` between collections whose fields differ in type (element type or
+  boundary conditions) no longer allocates (288 B for 4 fields, 15 kB for 31).
 - Broadcast into a collection whose fields are collections no longer allocates
   (176 B to 6 kB per call before, depending on the backend).
 - A collection whose fields are collections no longer allocates in `map!` with

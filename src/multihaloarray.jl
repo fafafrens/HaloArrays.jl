@@ -98,6 +98,15 @@ end
 
 # ---- ground-truth constructor ---------------------------------------------
 
+# A collection is a tuple of arrays, and Julia stops specialising tuples above
+# 32 elements (walks over the fields would stop being inferred and allocate).
+# So that is the limit, counting the arrays of fields that are collections.
+const MAX_FIELDS = 32
+_check_field_limit(n) = n <= MAX_FIELDS || throw(ArgumentError(
+    "a MultiHaloArray holds at most $MAX_FIELDS arrays, and this one would hold $n. A state of many " *
+    "components is one array: with a component dimension of halo width 0, " *
+    "`LocalHaloArray(T, ($n, nx, ny), (0, 1, 1))`, or with static cells, `LocalHaloArray(SVector{$n,T}, (nx, ny), 1)`."))
+
 # One field axis over all leaves, then the spatial axes: D == S + 1, whatever
 # the nesting.
 function MultiHaloArray(arrs::NamedTuple)
@@ -105,6 +114,7 @@ function MultiHaloArray(arrs::NamedTuple)
     fields = values(arrs)
     ref = first(fields)
     _check_fields_compatible("MultiHaloArray", ref, pairs(arrs))
+    _check_field_limit(sum(_leaf_count, fields))
     T = promote_type(map(eltype, fields)...)
     S = _spatial_ndims(ref)
     return MultiHaloArray{T, S + 1, S, typeof(arrs)}(arrs)
