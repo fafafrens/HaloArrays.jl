@@ -193,7 +193,7 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         v = sitevector(lead, I)
         @test v isa SVector{N,Float64} && v == SVector{N}(ntuple(m -> f3(m, 3, 4), N)) == sitevector(trail, I)
         q = siteview(lead, I)
-        @test q isa AbstractVector{Float64} && length(q) == N && collect(q) == v && parent(q) === parent(lead)
+        @test q isa AbstractVector{Float64} && length(q) == N && collect(q) == v && parent(q) === (parent(lead),)
         q .+= 1; @test sitevector(lead, I) == v .+ 1
         q[2] = -3.0; @test lead[2, 3, 4] == -3.0 && q[2] == -3.0
         q .= v; @test sitevector(lead, I) == v
