@@ -120,6 +120,20 @@ MPI.Initialized() || MPI.Init()
         @test norm(gx) ≈ norm(hx)
         @test dot(gx, gy) ≈ dot(hx, hy)
         @test mapreduce(abs2, +, gx) ≈ mapreduce(abs2, +, hx)
+        # in two dimensions the interior is not contiguous: `dot` of the two
+        # views fell back to a scalar loop (an error on a GPU array)
+        for T in (Float64, ComplexF64), make in (
+                () -> LocalHaloArray(T, (4, 3), 1; boundary_condition=:periodic),
+                () -> ThreadedHaloArray(T, (2, 3), 1; dims=(2, 1), boundary_condition=:periodic, thread_backend=SerialBackend()))
+            a, b = make(), make()
+            fill_from_global_indices!(I -> T(I[1] + 10 * I[2]), a)
+            fill_from_global_indices!(I -> T(I[1] - I[2]) * (T <: Complex ? T(1im) : one(T)), b)
+            ga, gb = adapt(JLArray, a), adapt(JLArray, b)
+            @test dot(ga, gb) ≈ dot(a, b)
+            @test norm(ga) ≈ norm(a)
+            ca, cb = MultiHaloArray((; p=ga, q=gb)), MultiHaloArray((; p=gb, q=ga))
+            @test dot(ca, cb) ≈ dot(a, b) + dot(b, a)
+        end
         @test fill!(gx, 7.0) === gx
         @test sum(gx) ≈ 5 * 7.0
         copyto!(gy, gx)

@@ -110,6 +110,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   helpers.
 
 ### Fixed
+- `dot` on GPU storage threw "Scalar indexing is disallowed" for an array of
+  two or more dimensions (and so did `cg!` and every solver built on it): the
+  inner product of the two interior views fell back to a scalar loop. It is now
+  one device reduction; `sum` and `norm` were not affected.
 - `copyto!` between collections whose fields differ in type (element type or
   boundary conditions) no longer allocates (288 B for 4 fields, 15 kB for 31).
 - Broadcast into a collection whose fields are collections no longer allocates

@@ -76,8 +76,10 @@ end
 # this preserves the original, device-agnostic behaviour for those parents.
 @inline _interior_acc(f::F, p::AbstractArray, rng::Tuple) where {F} =
     sum(f, @view p[rng...])   # `sum` widens narrow ints like Base (not `mapreduce(f,+)`)
+# (not `LinearAlgebra.dot` of the two views: on device arrays it falls back to a
+# scalar loop, which a GPU array refuses)
 @inline _interior_dot(px::AbstractArray, py::AbstractArray, rng::Tuple) =
-    LinearAlgebra.dot(@view(px[rng...]), @view(py[rng...]))
+    mapreduce(_elt_dot, +, @view(px[rng...]), @view(py[rng...]))
 
 # ---- local parts, written once over the tile drivers -------------------------
 # The "local part" of every reduction — this array's own cells, reduced per
