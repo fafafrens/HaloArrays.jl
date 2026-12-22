@@ -21,6 +21,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with one method for every backend where there were two; timings unchanged.
 
 ### Added
+- Field axes on `LocalHaloArray`: `leading_axes=` and `trailing_axes=` declare
+  dimensions that index the components of a cell (`LocalHaloArray(Float64,
+  (64, 64), 1; leading_axes=(16,))` is one array of size `(16, 64, 64)`). The
+  positional size, the halo width and `boundary_condition=` list the grid
+  dimensions only; a field axis has no ghosts and no boundary condition.
+  `field_axes(u)` returns `(leading, trailing)`. The elements are numbers, so
+  the array is a solver state. First step: the cell loops do not yet treat
+  these dimensions apart, and tiles and MPI arrays do not take the keywords.
 - `interior_view(block)`: the interior of a single-array block as one array,
   for work that is not cell by cell (a broadcast, a BLAS call, a reduction of
   Base) inside `foreach_block` / `mapreduce_block`.
@@ -55,6 +63,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- **Breaking:** `LocalHaloArray`, `HaloArray` and `ThreadedHaloArray` have a new
+  type parameter after the halo widths, the lengths of the field axes
+  (`((), ())` without any). Code that writes out the type parameters by
+  position must add it.
 - A broadcast in place on CPU storage (`u .= u .+ dt .* du`, and every other
   one whose destination is also an operand) is about 1.3 times faster, twice
   for a single operand (256²: `u .= u .* s` 16.5 -> 8.9 µs, `u .= u .+ s .* v`

@@ -35,18 +35,35 @@ g = LocalHaloArray(Float32, (64, 64), 1; boundary_condition=:periodic, storage=M
 See also [`HaloArray`](@ref) (MPI), [`ThreadedHaloArray`](@ref) (threads),
 [`interior_view`](@ref), [`interior_range`](@ref).
 """
-mutable struct LocalHaloArray{T,N,A,Halo,BCondition} <: AbstractSerialHaloArray{T,N}
+mutable struct LocalHaloArray{T,N,A,Halo,Axes,BCondition} <: AbstractSerialHaloArray{T,N}
     data::A
-    boundary_condition::BCondition
+    boundary_condition::BCondition   # one pair per storage dimension (none along a field axis)
 end
 
 @inline halo_backend(::Type{<:LocalHaloArray}) = LocalHaloBackend()
 
-function LocalHaloArray(data::AbstractArray{T,N}, halo::_HaloSpec, boundary_condition) where {T,N}
-    widths = _require_nonnegative_widths(_halo_widths(halo, Val(N)))
-    bc = normalize_boundary_condition(boundary_condition, N)
-    _check_periodic_extent(size(data), widths, bc)
-    return LocalHaloArray{T,N,typeof(data),widths,typeof(bc)}(data, bc)
+# `halo` and `boundary_condition` list the grid dimensions; the field axes
+# are the first `NL` and the last `NT` dimensions of `data`.
+function LocalHaloArray(data::AbstractArray, halo::_HaloSpec, boundary_condition;
+        leading_axes=(), trailing_axes=())
+    return _local_haloarray(data, halo, boundary_condition, _axis_lengths(leading_axes), _axis_lengths(trailing_axes))
+end
+function _local_haloarray(data::AbstractArray{T,N}, halo::_HaloSpec, boundary_condition,
+        leading::NTuple{NL,Int}, trailing::NTuple{NT,Int}) where {T,N,NL,NT}
+    field_axes = (leading, trailing)
+    widths = _require_nonnegative_widths(_halo_widths(halo, Val(N - NL - NT)))
+    _check_field_axes(size(data), field_axes)
+    bc = _with_field_axes(normalize_boundary_condition(boundary_condition, N - NL - NT), field_axes, (NoBoundaryCondition(), NoBoundaryCondition()))
+    _check_periodic_extent(size(data), _with_field_axes(widths, field_axes, 0), bc)
+    return LocalHaloArray{T,N,typeof(data),widths,field_axes,typeof(bc)}(data, bc)
+end
+
+# The storage must have the declared lengths along its field axes.
+function _check_field_axes(fullsize::NTuple{N,Int}, (leading, trailing)::Tuple{NTuple{NL,Int},NTuple{NT,Int}}) where {N,NL,NT}
+    _require_positive_lengths(leading); _require_positive_lengths(trailing)
+    (fullsize[1:NL] == leading && fullsize[N-NT+1:N] == trailing) || throw(DimensionMismatch(
+        "storage of size $fullsize does not have the field axes leading $leading, trailing $trailing"))
+    return nothing
 end
 
 # A periodic ghost slab is a copy of the opposite interior edge, `halo[d]` wide:
@@ -63,9 +80,11 @@ function _check_periodic_extent(fullsize::NTuple{N,Int}, halo::NTuple{N,Int}, bc
 end
 
 function LocalHaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec;
-        boundary_condition=:repeating, storage=zeros) where {T,N}
+        boundary_condition=:repeating, storage=zeros, leading_axes=(), trailing_axes=()) where {T,N}
+    field_axes = (_require_positive_lengths(_axis_lengths(leading_axes)), _require_positive_lengths(_axis_lengths(trailing_axes)))
     widths = _halo_widths(halo, Val(N))
-    return LocalHaloArray(_padded_storage(storage, T, owned_dims, widths), widths, boundary_condition)
+    data = _padded_storage(storage, T, (field_axes[1]..., map(Int, owned_dims)..., field_axes[2]...), _with_field_axes(widths, field_axes, 0))
+    return _local_haloarray(data, widths, boundary_condition, field_axes...)
 end
 
 LocalHaloArray(owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec; kwargs...) where {N} =
@@ -74,6 +93,7 @@ LocalHaloArray(owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec; kwargs...) wher
 is_root(::LocalHaloArray; root::Integer=0) = (root == 0)
 
 @inline halo_width(::Type{<:LocalHaloArray{T,N,A,Halo}}) where {T,N,A,Halo} = Halo
+@inline field_axes(::Type{<:LocalHaloArray{T,N,A,Halo,Axes}}) where {T,N,A,Halo,Axes} = Axes
 
 # ---- the single-block kinds: one storage block per process ------------
 # LocalHaloArray and HaloArray differ in their topology (none / MPI) and in
@@ -93,16 +113,23 @@ tile id: `interior_view(u, tile_id)`. See also [`interior_range`](@ref).
 """
 @inline interior_view(halo::_SingleBlock) = @views halo.data[interior_range(halo)...]
 
-function Base.similar(halo::LocalHaloArray{T,N,A,Halo,BCondition}, ::Type{AA},
-        dims::Dims{M}) where {T,N,A,Halo,BCondition,AA,M}
+function Base.similar(halo::LocalHaloArray{T,N,A,Halo,Axes,BCondition}, ::Type{AA},
+        dims::Dims{M}) where {T,N,A,Halo,Axes,BCondition,AA,M}
     M == N || throw(DimensionMismatch("LocalHaloArray similar dims must have $N dimensions"))
-    fullsize = ntuple(i -> Int(dims[i]) + 2 * halo_width(halo, i), Val(N))
+    fullsize = ntuple(i -> Int(dims[i]) + 2 * _storage_halo_width(halo, i), Val(N))
     data = similar(parent(halo), AA, fullsize)
-    return LocalHaloArray(data, halo_width(halo), halo.boundary_condition)
+    return _like(halo, data, halo.boundary_condition)
+end
+# Another array with the layout of `halo` (halo widths, field axes) on the given
+# storage; the boundary conditions are per storage dimension, as stored.
+function _like(halo::LocalHaloArray{T,N,A,Halo,Axes}, data::AbstractArray{S,N}, bc) where {T,N,A,Halo,Axes,S}
+    _check_field_axes(size(data), Axes)
+    _check_periodic_extent(size(data), _storage_halo_width(halo), bc)
+    return LocalHaloArray{S,N,typeof(data),Halo,Axes,typeof(bc)}(data, bc)
 end
 
 global_to_storage_index(halo::LocalHaloArray, global_idx::NTuple{N,<:Integer}) where {N} =
-    all(i -> 1 <= global_idx[i] <= interior_size(halo, i), 1:N) ? ntuple(i -> global_idx[i] + halo_width(halo, i), Val(N)) : nothing
+    all(i -> 1 <= global_idx[i] <= interior_size(halo, i), 1:N) ? ntuple(i -> global_idx[i] + _storage_halo_width(halo, i), Val(N)) : nothing
 _global_size(halo::LocalHaloArray) = interior_size(halo)
 
 # Scalar indexing by GLOBAL index on the single-block kinds. The explicit
@@ -144,14 +171,14 @@ _show_topology(io::IO, u::HaloArray) = println(io, "  topology: ", u.topology)
 
 function Base.show(io::IO, u::_SingleBlock)
     println(io, nameof(typeof(u)), " of global size ", size(u), " (interior size: ", interior_size(u),
-            ", storage size: ", storage_size(u), "), halo width: ", halo_width(u))
+            ", storage size: ", storage_size(u), "), halo width: ", halo_width(u), _field_axes_note(u))
     println(io, "  eltype: ", eltype(u))
     _show_topology(io, u)
     println(io, "  boundary_condition: ", u.boundary_condition)
 end
 
 function Base.show(io::IO, mime::MIME"text/plain", u::_SingleBlock)
-    println(io, nameof(typeof(u)), " (storage size: ", storage_size(u), ", halo width: ", halo_width(u), ")")
+    println(io, nameof(typeof(u)), " (storage size: ", storage_size(u), ", halo width: ", halo_width(u), _field_axes_note(u), ")")
     println(io, "  eltype: ", eltype(u))
     _show_topology(io, u)
     println(io, "  boundary_condition: ", u.boundary_condition)

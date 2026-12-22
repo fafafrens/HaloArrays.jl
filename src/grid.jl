@@ -166,16 +166,16 @@ _zeros_like(a::AbstractArray, ::Type{T}) where {T} = fill!(similar(a, T), zero(T
 
 function _geometry_field(u::LocalHaloArray, ::Type{T}, value) where {T}
     bc = _geometry_bc(infer_periodicity(u.boundary_condition), value)
-    return LocalHaloArray(_zeros_like(parent(u), T), halo_width(u), bc)
+    return _like(u, _zeros_like(parent(u), T), bc)
 end
 function _geometry_field(u::HaloArray, ::Type{T}, value) where {T}
     bc = _geometry_bc(u.topology.periodic_boundary_condition, value)
     return build_haloarray_from_data(_zeros_like(parent(u), T), halo_width(u), u.topology, bc)
 end
-function _geometry_field(u::ThreadedHaloArray{S,N,A,Halo}, ::Type{T}, value) where {S,N,A,Halo,T}
+function _geometry_field(u::ThreadedHaloArray{S,N,A,Halo,Axes}, ::Type{T}, value) where {S,N,A,Halo,Axes,T}
     bc   = _geometry_bc(u.topology.periodic_boundary_condition, value)
     data = [_zeros_like(tile_parent(u, t), T) for t in 1:tile_count(u)]
-    return ThreadedHaloArray{T,N,eltype(data),Halo,typeof(u.topology),typeof(bc),typeof(u.backend)}(
+    return ThreadedHaloArray{T,N,eltype(data),Halo,Axes,typeof(u.topology),typeof(bc),typeof(u.backend)}(
         data, tile_size(u), u.topology, bc, u.backend)
 end
 
