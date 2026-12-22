@@ -36,7 +36,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collection, so one kernel runs on both; with several field axes the site has
   their shape, leading then trailing (`leading_axes=(3, 3)`: an `SMatrix{3,3}`) (16 components, flux difference:
   2.1 ns per component leading, 2.2 trailing, 5.7 on a collection).
-  `field_axes(block)` gives the lengths in a kernel. Tiles and MPI arrays do not take the keywords yet; `linear_cell_window`
+  `field_axes(block)` gives the lengths in a kernel. `ThreadedHaloArray` takes the same keywords (the tiles divide the grid, each holds all components of its cells); an MPI `HaloArray` does not yet; `linear_cell_window`
   and a `MultiHaloArray` of such fields are refused.
 - `interior_view(block)`: the interior of a single-array block as one array,
   for work that is not cell by cell (a broadcast, a BLAS call, a reduction of
