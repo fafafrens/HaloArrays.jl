@@ -519,10 +519,9 @@
         @test gather_haloarray(map(sqrt, u)) == gather_haloarray(map(sqrt, lu))
         @test gather_haloarray(map(+, u, v)) == gather_haloarray(map(+, lu, LocalHaloArray(v)))
 
-        # halo widths may differ, the tiling may not
+        # neither the halo widths nor the tiling may differ
         narrow = ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 2), boundary_condition=:periodic)
-        @test map!(identity, narrow, u) === narrow
-        @test gather_haloarray(narrow) == gather_haloarray(u)
+        @test_throws DimensionMismatch map!(identity, narrow, u)
         other = ThreadedHaloArray(Float64, (4, 3), 1; dims=(1, 2), boundary_condition=:periodic)
         @test_throws DimensionMismatch map!(identity, other, u)
 

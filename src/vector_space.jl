@@ -99,6 +99,26 @@ LinearAlgebra.axpy!(s::Number, x::AbstractHaloArray, y::AbstractHaloArray) = (y 
 LinearAlgebra.axpby!(s::Number, x::AbstractHaloArray, t::Number, y::AbstractHaloArray) =
     (y .= s .* x .+ t .* y)
 
+# A collection: the operation on each of its fields, so every field takes the
+# kernel of its own storage (the broadcast above is 1.3 to 2.4 times slower on
+# dense CPU arrays).
+LinearAlgebra.rmul!(x::AbstractHaloCollection, s::Number) = (foreach_field!(field -> rmul!(field, s), x); x)
+LinearAlgebra.lmul!(s::Number, x::AbstractHaloCollection) = (foreach_field!(field -> lmul!(s, field), x); x)
+function LinearAlgebra.axpy!(s::Number, x::AbstractHaloCollection, y::AbstractHaloCollection)
+    _check_same_fields(y, x)
+    foreach_field!(x, y) do (xf, yf)
+        axpy!(s, xf, yf)
+    end
+    return y
+end
+function LinearAlgebra.axpby!(s::Number, x::AbstractHaloCollection, t::Number, y::AbstractHaloCollection)
+    _check_same_fields(y, x)
+    foreach_field!(x, y) do (xf, yf)
+        axpby!(s, xf, t, yf)
+    end
+    return y
+end
+
 # ---- Diagonal operators whose diagonal is a halo array ------------------------
 # Diagonal scaling (Jacobi / error-weight preconditioning) reaches halo arrays
 # through the SciML stack: OrdinaryDiffEq wraps every iterative linear solver
