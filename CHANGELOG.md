@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- `==` between a `LocalHaloArray` and a `ThreadedHaloArray`, and between two
+  `ThreadedHaloArray`s cut into different tiles, returned `false` for equal
+  cells: it compared a whole interior, or a tile, against a tile of another
+  shape. It now compares the cells: tile against tile when the tiles are cut
+  alike, the assembled interiors otherwise. Between a `ThreadedHaloArray` and
+  an MPI `HaloArray` it throws an `ArgumentError` (compare `gather_haloarray`).
+
 ## [0.20.0] — 2026-12-23
 
 ### Documentation

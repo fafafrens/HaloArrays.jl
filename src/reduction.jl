@@ -139,8 +139,24 @@ _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
 _local_any(f::F, u) where {F} = _local_mapreduce_block(b -> any(f, interior_view(b)), |, u)
 _local_all(f::F, u) where {F} = _local_mapreduce_block(b -> all(f, interior_view(b)), &, u)
-# (on the interior views of the arrays themselves: equal interiors are equal whatever the halo widths)
-_local_equal(x, y) = _mapreduce_tile(t -> interior_view(x, t) == interior_view(y, t), &, x)
+# Equal interiors are equal whatever the halo widths, so `==` compares the
+# interior views of the arrays themselves. What is compared depends on how the
+# two arrays hold their cells:
+#
+# one storage each: the two interiors;
+_local_equal(x::_SingleBlock, y::_SingleBlock) = interior_view(x) == interior_view(y)
+# tiles cut alike: tile against tile, on the thread backend; cut differently: the assembled interiors;
+_local_equal(x::ThreadedHaloArray, y::ThreadedHaloArray) =
+    x.topology.dims == y.topology.dims ? _mapreduce_tile(t -> interior_view(x, t) == interior_view(y, t), &, x) :
+                                         gather_haloarray(x) == gather_haloarray(y)
+# one storage against tiles: the interior against the assembled tiles;
+_local_equal(x::LocalHaloArray, y::ThreadedHaloArray) = interior_view(x) == gather_haloarray(y)
+_local_equal(x::ThreadedHaloArray, y::LocalHaloArray) = _local_equal(y, x)
+# tiles against the block of an MPI rank: no common cells to compare.
+_local_equal(x::ThreadedHaloArray, y::HaloArray) = _throw_tiles_against_ranks()
+_local_equal(x::HaloArray, y::ThreadedHaloArray) = _throw_tiles_against_ranks()
+@noinline _throw_tiles_against_ranks() = throw(ArgumentError(
+    "`==` between a ThreadedHaloArray and an MPI HaloArray is not defined: compare `gather_haloarray` of both on the root rank"))
 
 # ---- the global combine: one seam for every backend -----------------------
 # A reduction is the local part (per tile, contiguous-aware, above) followed by
