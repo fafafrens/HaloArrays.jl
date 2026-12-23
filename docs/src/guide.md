@@ -368,9 +368,10 @@ share the grid loop together whether they have field axes or not (a state and
 a scalar coefficient). `fill_from_global_indices!(f, u)` still visits every
 entry: `f` receives the index of the entry, component included.
 
-`ThreadedHaloArray` takes the same two keywords: `tile_size`, the halo width and
-`dims` list the grid dimensions, and every tile holds all the components of its
-cells. An MPI `HaloArray` does not take them yet. Not available on such an array:
+`ThreadedHaloArray` and the MPI `HaloArray` take the same two keywords: the
+per-block size, the halo width, `dims` or the topology list the grid dimensions,
+and every tile or rank holds all the components of its cells. Not available on
+such an array:
 `linear_cell_window`, and being a field of a `MultiHaloArray`.
 
 For position-dependent initial conditions, use

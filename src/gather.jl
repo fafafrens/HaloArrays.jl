@@ -47,7 +47,7 @@ function gather_haloarray(halo::HaloArray; root::Int=0)
         global_array = Array{T}(undef, gsize)
 
         for r in 0:nproc-1
-            coords_r = MPI.Cart_coords(comm, r) |> Tuple
+            coords_r = _with_field_axes(Tuple(MPI.Cart_coords(comm, r)), field_axes(halo), 0)
             offset = ntuple(i -> coords_r[i] * owned_shape[i], Val(N))
             inds = ntuple(i -> (offset[i]+1):(offset[i]+owned_shape[i]), Val(N))
 

@@ -170,7 +170,7 @@ function _geometry_field(u::LocalHaloArray, ::Type{T}, value) where {T}
 end
 function _geometry_field(u::HaloArray, ::Type{T}, value) where {T}
     bc = _geometry_bc(u.topology.periodic_boundary_condition, value)
-    return build_haloarray_from_data(_zeros_like(parent(u), T), halo_width(u), u.topology, bc)
+    return _like(u, _zeros_like(parent(u), T), bc)
 end
 function _geometry_field(u::ThreadedHaloArray{S,N,A,Halo,Axes}, ::Type{T}, value) where {S,N,A,Halo,Axes,T}
     bc   = _geometry_bc(u.topology.periodic_boundary_condition, value)

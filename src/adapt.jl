@@ -25,8 +25,7 @@ Adapt.adapt_structure(to, h::LocalHaloArray) =
     _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
 
 Adapt.adapt_structure(to, h::HaloArray) =
-    build_haloarray_from_data(Adapt.adapt(to, h.data), halo_width(h),
-                              h.topology, Adapt.adapt(to, h.boundary_condition))
+    _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
 
 # ThreadedHaloArray: adapt each tile's storage. The outer `Vector` stays a host
 # vector — it just holds device-array handles, one per tile.
