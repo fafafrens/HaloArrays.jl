@@ -418,35 +418,54 @@ topologies.
 
 ### Choosing a layout for several components
 
-Several numbers per cell can be stored in three ways. They differ in what sits
+Several numbers per cell can be stored in five ways. They differ in what sits
 next to what in memory, and in which solvers accept the result as a state.
 
 | The components are | Use | Example |
 |---|---|---|
-| used together at each cell (a vector, a matrix, the unknowns of one stencil) | one halo array with static cells | `LocalHaloArray(SVector{4,Float32}, (nx, ny), 1; boundary_condition=:periodic)` |
-| separate or named fields, or the state of a solver | a [`MultiHaloArray`](@ref) | `MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:rho, :mx, :my), boundary_condition=:periodic)` |
-| independent copies of one field (replicas, ensemble members) | one more dimension of halo width 0 | `LocalHaloArray(Float64, (nx, ny, R), (1, 1, 0); boundary_condition=:periodic)` |
+| read together at each cell (the unknowns of a flux, the nodes of an element, a matrix) | a **leading** field axis | `LocalHaloArray(Float64, (nx, ny), 1; leading_axes=4)` |
+| many, updated mostly by whole-array operations, or looped one at a time on a GPU | a **trailing** field axis | `LocalHaloArray(Float64, (nx, ny), 1; trailing_axes=4)` |
+| different things: own names, own boundary conditions, own element types | a [`MultiHaloArray`](@ref) | `MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:rho, :mx, :my))` |
+| one object with its own algebra (a link matrix, a spinor) | static cells | `LocalHaloArray(SVector{4,Float32}, (nx, ny), 1)` |
+| independent copies of one field (replicas, ensemble members) | one more grid dimension of halo width 0 | `LocalHaloArray(Float64, (nx, ny, R), (1, 1, 0))` |
 
-With static cells the components of a cell are contiguous and a stencil reads
-one array: prefer them when a kernel reads most components of a cell at once.
-`reinterpret(reshape, E, tile_parent(u, t))` gives the same storage with a
-leading component axis, for a kernel that wants plain numbers of type `E`.
+Start from a leading field axis. The components of a cell are contiguous, a
+kernel reads them as one static vector with `sitevector(s, I)`, and the
+elements are numbers, so the array is also a state for OrdinaryDiffEq, the
+Krylov solvers and LinearSolve. The same kernel runs on the other layouts:
+`sitevector` and `siteview` are the two functions on all of them.
+
+What each layout costs, measured on one core. The kernel is a flux difference
+that reads all components of two neighbours; the bulk operation is
+`u .= u .+ dt .* du`.
+
+| ns per component | leading axis | trailing axis | static cells | `MultiHaloArray` |
+|---|---|---|---|---|
+| kernel, 4 components | 1.2 | 1.3 | 1.1 | 1.9 |
+| kernel, 16 components | 2.3 | 2.7 | 2.2 | 8.1 |
+| broadcast, 3 components | 0.33 | 0.19 | | 0.19 |
+| broadcast, 16 components | 0.15 | 0.21 | | 0.19 |
+
+Two things to read from it:
+
+- In a kernel the leading axis equals static cells, the trailing axis is 10 to
+  20% behind, and a `MultiHaloArray` falls behind as the components grow: each
+  field is its own array, so one cell is read from as many places.
+- A whole-array broadcast or `axpy!` is 2 to 3 times slower per
+  entry on a **short** leading axis (a few components): the innermost loop
+  runs over those few components. From about 16 components it is as fast as a
+  plain array. `sum`, `norm` and `dot` are not affected. If the bulk
+  operations dominate a short-axis problem, use a trailing axis.
 
 A `MultiHaloArray` keeps one array per field, each with its own boundary
 conditions. A field is reached by name (`state.rho`) or by position
 (`state[k]`), and `fields=ntuple(k -> Symbol(:f, k), n)` names `n` of them. It
-holds at most 32 arrays, counting those of fields that are collections; a
-state of more components is one array with a component dimension of halo
-width 0 (below) or with static cells. Its element type is a number, so it is
-the layout for a state handed to OrdinaryDiffEq, to the Krylov solvers or to
-LinearSolve.
+holds at most 32 arrays, counting those of fields that are collections; more
+components go on a field axis. A field of a collection cannot itself have
+field axes.
 
-A dimension of halo width 0 has no ghost cells, exchanges nothing and is
-skipped by the boundary conditions, so the copies never see each other; the
-stencil runs over the other dimensions and the array is still one block per
-tile or rank.
-
-Two limits of static cells:
+Static cells keep the type of the object: `U[I] * U[I + e]` multiplies two
+matrices. Two limits come with them:
 
 - A halo array with static cells cannot be the state of an OrdinaryDiffEq
   integrator. `solve` refuses it up front with SciML's `NonNumberEltypeError`.
@@ -454,6 +473,15 @@ Two limits of static cells:
   LinearSolve problem need a scalar element type. `cg!`, `dot`, `norm`, broadcast, the halo exchange,
   boundary rules, reductions, HDF5 output and gather work
   with static cells.
+
+A field axis has neither limit. `reinterpret(reshape, E, tile_parent(u, t))`
+shows the storage of static cells with a leading component axis, for a kernel
+that wants plain numbers of type `E`.
+
+A grid dimension of halo width 0 has no ghost cells, exchanges nothing and is
+skipped by the boundary conditions, so the copies never see each other. It is
+still a dimension of the grid: the cell loops run over it, where a field axis
+is hidden from them.
 
 ## Reductions
 
