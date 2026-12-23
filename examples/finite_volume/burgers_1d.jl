@@ -16,13 +16,15 @@ function burgers_rhs!(du, u, dx)
     synchronize_halo!(u)
 
     invdx = inv(dx)
-    foreach_block(du, u) do d, s
-        e = unit_vector(s, 1)
-        @inbounds for IL in interior_faces(s, 1)
-            IR = IL + e
-            flux = rusanov_flux(s[IL], s[IR]) * invdx
-            d[IL] -= flux
-            d[IR] += flux
+    # one colour at a time: two faces of one colour share no cell, so blocks
+    # that share their storage (`chunks=`) never write the same one
+    for color in 0:1
+        foreach_block(du, u) do d, s
+            @inbounds for (IL, IR) in face_pairs(s, 1, color)
+                flux = rusanov_flux(s[IL], s[IR]) * invdx
+                d[IL] -= flux
+                d[IR] += flux
+            end
         end
     end
 
@@ -76,12 +78,8 @@ function run_local_burgers(; nx=200, steps=300, cfl=0.4)
     return u, info, initial_mass, final_mass
 end
 
-function run_threaded_burgers(; nx=200, tile_dims=(4,), steps=300, cfl=0.4)
-    nx % tile_dims[1] == 0 ||
-        throw(ArgumentError("nx=$nx must be divisible by tile_dims[1]=$(tile_dims[1])"))
-
-    tile_size = (nx ÷ tile_dims[1],)
-    u = ThreadedHaloArray(Float64, tile_size, 1; dims=tile_dims, boundary_condition=:periodic)
+function run_threaded_burgers(; nx=200, chunks=4, steps=300, cfl=0.4)
+    u = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:periodic, chunks, thread_backend=ThreadsBackend())
     fill_burgers_initial_condition!(u)
     initial_mass = sum(u)
     info = solve_burgers!(u; steps, cfl)
@@ -108,8 +106,8 @@ function main()
     print_summary("LocalHaloArray", local_u, local_info, local_m0, local_m1)
 
     threaded_u, threaded_info, threaded_m0, threaded_m1 =
-        run_threaded_burgers(; nx, tile_dims=(4,), steps, cfl)
-    print_summary("ThreadedHaloArray", threaded_u, threaded_info, threaded_m0, threaded_m1)
+        run_threaded_burgers(; nx, chunks=4, steps, cfl)
+    print_summary("LocalHaloArray, 4 chunks", threaded_u, threaded_info, threaded_m0, threaded_m1)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

@@ -20,8 +20,8 @@
 #     left-hand side     →  α = +iΔt/2,   β = 1
 #
 # so `shifted_hamiltonian!` below is the single piece of numerics, and the
-# same code runs unchanged on LocalHaloArray (serial) and ThreadedHaloArray
-# (one tile per thread). The checks at the end use three pieces of physics:
+# same code runs unchanged on a LocalHaloArray in one block (serial) and in
+# chunks of its cells on threads. The checks at the end use three pieces of physics:
 # probability and energy are conserved, and the packet centre follows the
 # classical circular harmonic-oscillator orbit.
 # ============================================================
@@ -43,8 +43,8 @@ const DIRICHLET_2D = (
 Compute `out = β*ψ + α*H*ψ` in one sweep, without a temporary for `H*ψ`.
 `H` is the finite-difference Hamiltonian: 5-point Laplacian plus the trap
 potential stored in `p.potential`. First refresh the ghost cells, then apply
-the stencil block by block — a `LocalHaloArray` is a single block, a
-`ThreadedHaloArray` has one block per tile, run on its thread backend.
+the stencil block by block: a `LocalHaloArray` is a single block, or one
+block per chunk when it is built with `chunks=`, run on its thread backend.
 """
 function shifted_hamiltonian!(out, ψ, p, α, β)
     out === ψ && throw(ArgumentError("the Hamiltonian application is not alias-safe"))
@@ -148,16 +148,11 @@ end
 
 function main(;
         n = 48, lengths = (12.0, 12.0), ω = 1.0, dt = 0.025, steps = 32,
-        tile_dims = (1, 4), centre = (1.4, 0.0)
+        chunks = 4, centre = (1.4, 0.0)
     )
-    all(n % d == 0 for d in tile_dims) ||
-        throw(ArgumentError("n=$n must be divisible by each tile dimension $tile_dims"))
-
     local_ψ = LocalHaloArray(ComplexF64, (n, n), 1; boundary_condition = DIRICHLET_2D)
-    threaded_ψ = ThreadedHaloArray(
-        ComplexF64, (n ÷ tile_dims[1], n ÷ tile_dims[2]), 1;
-        dims = tile_dims, boundary_condition = DIRICHLET_2D,
-    )
+    threaded_ψ = LocalHaloArray(ComplexF64, (n, n), 1; boundary_condition = DIRICHLET_2D,
+                                chunks, thread_backend = ThreadsBackend())
 
     local_result = solve_backend(local_ψ; lengths, ω, dt, steps, centre)
     threaded_result = solve_backend(threaded_ψ; lengths, ω, dt, steps, centre)
@@ -194,7 +189,7 @@ function main(;
     backend_l2_error = sqrt(
         local_result.cell_area * mapreduce(
             (a, b) -> abs2(a - b), +,
-            local_result.ψ, LocalHaloArray(threaded_result.ψ),
+            interior_view(local_result.ψ), interior_view(threaded_result.ψ),
         )
     )
     @printf("Local/Threaded weighted L2 difference: %.3e\n", backend_l2_error)

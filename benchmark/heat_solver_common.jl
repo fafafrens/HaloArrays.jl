@@ -18,7 +18,7 @@ function heat_initial_value(I, problem_size)
 end
 
 # One kernel for every backend: `foreach_block` hands it the block of `dest` and
-# of `src` (one per tile on a threaded array, run on its thread backend).
+# of `src` (one per chunk of an array built with `chunks=`, run on its thread backend).
 @inline function _heat_step_block!(d, s, alpha, dt, dxs, ::Val{N}) where {N}
     offsets = unit_vector(s)
     @inbounds for I in interior_cells(s)

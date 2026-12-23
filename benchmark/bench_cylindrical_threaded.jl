@@ -5,9 +5,10 @@
 #
 # Times the SSP-RK2 step (synchronize + geometric source + Rusanov flux) of the
 # (N,M,E) ultrarelativistic cylindrical blast, for a serial LocalHaloArray state
-# and a ThreadedHaloArray state tiled into Threads.nthreads() tiles, at equal
-# problem size. Prints one row per process: threads, ms/step (serial),
-# ms/step (threaded), speedup.
+# and a threaded one at equal problem size. "threaded" is the same state built
+# with `chunks=Threads.nthreads()` and `ThreadsBackend()`: one block of storage,
+# the loops in chunks along the radius. Prints one row per process: threads,
+# ms/step (serial), ms/step (threaded), speedup.
 # ============================================================
 
 using HaloArrays
@@ -68,9 +69,12 @@ end
     return 0.5 * (physical_flux(eos, UL) + physical_flux(eos, UR)) - 0.5 * smax * (UR - UL)
 end
 
-# ── RHS: geometric source, then the Rusanov flux divergence. One kernel per
-# block for the serial and the threaded state (a LocalHaloArray is one block),
-# reading and writing all fields through sitevector / siteview.
+# ── RHS: geometric source, then the Rusanov flux divergence. The same kernels
+# for the serial and the threaded state (a block is the whole storage, or one
+# chunk of it), reading and writing all fields through sitevector / siteview.
+# The chunks share their storage: the source writes the cell it visits, and the
+# flux, which writes the two cells of a face, goes one face colour at a time
+# (two faces of one colour have no cell in common).
 function rel_rhs!(du, u, eos, r_min, dr)
     synchronize_halo!(u)
     foreach_block(du, u) do d, s
@@ -79,11 +83,15 @@ function rel_rhs!(du, u, eos, r_min, dr)
             r = r_min + (global_index(s, I)[1] - 0.5) * dr
             siteview(d, I) .= SVector(U[1] * v, U[2] * v, U[2]) * (-GEOMETRY / r)
         end
-        scale = inv(dr)
-        @inbounds for (IL, IR) in face_pairs(s, 1)                # du += -∂_r F
-            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
-            siteview(d, IL) .-= F
-            siteview(d, IR) .+= F
+    end
+    scale = inv(dr)
+    for color in 0:1
+        foreach_block(du, u) do d, s
+            @inbounds for (IL, IR) in face_pairs(s, 1, color)     # du += -∂_r F
+                F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+                siteview(d, IL) .-= F
+                siteview(d, IR) .+= F
+            end
         end
     end
     return du
@@ -124,7 +132,6 @@ end
 function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, nsteps=30)
     eos = UltraRelGas(A)
     nt  = Threads.nthreads()
-    nx -= nx % nt                          # make divisible by tile count
     dr  = (r_max - r_min) / nx; dt = cfl * dr
 
     prim(r) = r < r_mid ? (1.0, 1.0) : (0.125, 0.1)
@@ -138,8 +145,8 @@ function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, 
     fill_ic!(us, ic)
     serial_ms = 1e3 * time_steps(rel_rhs!, us, similar(us), similar(us), eos, r_min, dr, dt, nsteps)
 
-    # threaded state (nt tiles)
-    ut = MultiHaloArray(ThreadedHaloArray, Float64, (nx ÷ nt,), 1; dims=(nt,), boundary_conditions=(
+    # threaded state (nt chunks of the same block)
+    ut = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; chunks=nt, thread_backend=ThreadsBackend(), boundary_conditions=(
         N=((:reflecting, :repeating),), M=((:antireflecting, :repeating),),
         E=((:reflecting, :repeating),)))
     fill_ic!(ut, ic)

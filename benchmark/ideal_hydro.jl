@@ -4,21 +4,27 @@ include(joinpath(@__DIR__, "..", "examples", "hydro", "common.jl"))
 using Printf
 using Test
 
-# 2-D ideal hydro on a MultiHaloArray, local / threaded / MPI. The case
+# 2-D ideal hydro on a MultiHaloArray: local, chunks (threads on one block),
+# threaded (tiles) and MPI. The case
 # `<backend>_steps` times `--steps` fixed Tsit5 steps and nothing else: the
 # state, the ODE problem and the integrator are built once, and before every
 # sample the integrator is reset to the same initial state outside the clock.
 #
-#   julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,threaded --nx=128 --ny=128 --tile-dims=2,2
+#   julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,chunks,threaded --nx=128 --ny=128 --chunks=8 --tile-dims=2,2
 #   julia --project=examples benchmark/run_mpi.jl 4 ideal_hydro.jl --cases=mpi --nx=128 --ny=128
 
 function _option_cases(options)
-    raw = lowercase(option_string(options, "cases", "local,threaded,mpi"))
+    raw = lowercase(option_string(options, "cases", "local,chunks,threaded,mpi"))
     return Set(Symbol.(split(raw, ",")))
 end
 
 function _ideal_hydro_local_state(nx, ny, halo, boundary_condition)
     return MultiHaloArray(LocalHaloArray, Float64, (nx, ny), halo;
+        boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
+end
+
+function _ideal_hydro_chunks_state(nx, ny, halo, chunks, boundary_condition)
+    return MultiHaloArray(LocalHaloArray, Float64, (nx, ny), halo; chunks, thread_backend=ThreadsBackend(),
         boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
 end
 
@@ -150,6 +156,7 @@ function main()
     gamma = parse(Float64, option_string(options, "gamma", "1.4"))
     boundary_condition = Symbol(option_string(options, "boundary", "periodic"))
     tile_dims = option_tuple(options, "tile-dims", 2, (2, 2))
+    chunks = option_int(options, "chunks", Threads.nthreads())
 
     if rank == 0
         println("Ideal hydro benchmark")
@@ -163,6 +170,7 @@ function main()
         println("  cases:                ", join(sort!(collect(cases)), ","))
         println("  ranks:                ", nproc)
         println("  Julia threads/rank:   ", Threads.nthreads())
+        println("  chunks:               ", chunks)
         println("  threaded tile dims:   ", tile_dims)
         println()
     end
@@ -176,6 +184,7 @@ function main()
         "ranks" => nproc,
         "threads_per_rank" => Threads.nthreads(),
         "tile_dims" => joined_tuple(tile_dims),
+        "chunks" => chunks,
     )
     rows = Dict{String,Any}[]
 
@@ -184,6 +193,16 @@ function main()
             rows,
             "local",
             () -> _ideal_hydro_local_state(nx, ny, halo, boundary_condition),
+            metadata,
+            options,
+        )
+    end
+
+    if rank == 0 && (:chunks in cases)
+        _benchmark_ideal_hydro_case!(
+            rows,
+            "chunks",
+            () -> _ideal_hydro_chunks_state(nx, ny, halo, chunks, boundary_condition),
             metadata,
             options,
         )

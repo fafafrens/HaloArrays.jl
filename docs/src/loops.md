@@ -3,9 +3,10 @@
 A sweep over a halo array is written once, as a kernel on one **block**.
 [`foreach_block`](@ref) runs the kernel on every block and hands it one
 [`HaloBlock`](@ref) per array: the padded storage of that block together with
-its loop regions. A `LocalHaloArray` or an MPI `HaloArray` is one block; a
-`ThreadedHaloArray` has one block per tile, run on its thread backend. The
-kernel is the same on all three and never sees a tile number:
+its loop regions. A `LocalHaloArray` or an MPI `HaloArray` is one block, or,
+built with `chunks=`, one block per chunk of its cells, run on its thread
+backend; a `ThreadedHaloArray` has one block per tile. The kernel is the same
+on all of them and never sees a chunk or tile number:
 
 ```julia
 function laplacian!(du, u, inv_h2)
@@ -303,8 +304,8 @@ end
 
 The values are built once, outside the loop, so a buffer costs no allocation
 per sweep. A `LocalHaloArray` and each MPI rank are one block (seed by rank
-yourself, `seed + MPI.Comm_rank(comm)`); a `ThreadedHaloArray` has one per
-tile. The random stream therefore follows the decomposition: for numbers that
+yourself, `seed + MPI.Comm_rank(comm)`), or one per chunk when built with
+`chunks=`; a `ThreadedHaloArray` has one per tile. The random stream therefore follows the decomposition: for numbers that
 do not depend on it, key a counter-based generator on
 [`global_index`](@ref)`(s, I)`, as in [Global position in a kernel](@ref).
 [`mapreduce_block`](@ref) takes a `PerBlock` in the same way.

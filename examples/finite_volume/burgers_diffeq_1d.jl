@@ -20,12 +20,12 @@ end
 run_local_burgers_diffeq(; nx=200, steps=300, cfl=0.4) =
     _fv_run_local_1d(fill_burgers_initial_condition!, solve_burgers_diffeq; nx, steps, cfl)
 
-run_threaded_burgers_diffeq(; nx=200, tile_dims=(4,), steps=300, cfl=0.4) =
+run_threaded_burgers_diffeq(; nx=200, chunks=4, steps=300, cfl=0.4) =
     _fv_run_threaded_1d(
         fill_burgers_initial_condition!,
         solve_burgers_diffeq;
         nx,
-        tile_dims,
+        chunks,
         steps,
         cfl,
     )
@@ -43,9 +43,9 @@ function main()
     _fv_root_print_summary("OrdinaryDiffEq LocalHaloArray", local_u, local_sol, local_info, local_m0, local_m1)
 
     threaded_u, threaded_sol, threaded_info, threaded_m0, threaded_m1 =
-        run_threaded_burgers_diffeq(; nx, tile_dims=(4,), steps, cfl)
+        run_threaded_burgers_diffeq(; nx, chunks=4, steps, cfl)
     _fv_root_print_summary(
-        "OrdinaryDiffEq ThreadedHaloArray",
+        "OrdinaryDiffEq LocalHaloArray, 4 chunks",
         threaded_u,
         threaded_sol,
         threaded_info,

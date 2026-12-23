@@ -14,7 +14,7 @@
 #   3. Solving a scalar decay ODE (LocalHaloArray)
 #   4. Heat equation with Tsit5 (adaptive time-stepping)
 #   5. Multi-field ODE state (MultiHaloArray)
-#   6. ThreadedHaloArray as ODE state
+#   6. A threaded array as ODE state (chunks)
 #   7. Comparing DiffEq with manual time-stepping
 # ============================================================
 
@@ -140,8 +140,8 @@ err = run_decay_example()
 # The RHS evaluates the finite-difference Laplacian in a block
 # loop: foreach_block hands the kernel the blocks of du and u, and
 # u[I ± e] reaches into the ghost layer at the edge of a block.
-# The same RHS serves LocalHaloArray, ThreadedHaloArray and MPI
-# HaloArray states.  The solver picks its own time steps based on
+# The same RHS serves a LocalHaloArray (in one block or in chunks
+# on threads) and an MPI HaloArray.  The solver picks its own time steps based on
 # the error tolerance.
 
 println()
@@ -260,29 +260,30 @@ end
 run_reaction_diffusion()
 
 # ============================================================
-# 6. ThreadedHaloArray AS ODE STATE
+# 6. A THREADED ARRAY AS ODE STATE
 # ============================================================
 #
-# ThreadedHaloArray works as an ODE state too — the solver uses the
-# same similar / copyto! / broadcast interface, and a RHS written as
-# a block loop needs no change: foreach_block runs the kernel once
-# per tile, on the array's thread backend.  (What does NOT carry
-# over is a stencil on parent(u): a ThreadedHaloArray keeps one
-# padded array per tile, so parent(u) is the tile container, not a
-# grid.)
+# An array built with `chunks=` and a thread backend is an ODE state
+# like the serial one (it is the same type): the solver's similar /
+# copyto! / broadcast keep the chunks and run chunk by chunk, and a
+# RHS written as a block loop needs no change: foreach_block runs the
+# kernel once per chunk, on the array's thread backend.  This RHS
+# writes only the cell it visits, so the chunks never meet; one that
+# scatters fluxes over faces must do it by face colour
+# (tutorials/threaded.jl).
 #
 # Run with several threads to evaluate the RHS in parallel:
 #   julia --project=examples -t 4 examples/tutorials/diffeq.jl
 
 println()
 println("=" ^ 60)
-println("Section 6 — ThreadedHaloArray as ODE state")
+println("Section 6 — A threaded array as ODE state")
 println("=" ^ 60)
 
 # RHS for the 1-D heat equation, for any backend.
 function heat_rhs_1d!(du, u, p, _t)
     alpha, dx = p
-    synchronize_halo!(u)            # tile ghost exchange + BCs
+    synchronize_halo!(u)            # ghosts: BCs (and the rank exchange on MPI)
     foreach_block(du, u) do d, s
         e = unit_vector(s, 1)
         for I in interior_cells(s)
@@ -294,16 +295,12 @@ end
 
 function run_heat_diffeq_threaded(;
         nx=32, alpha=0.01, tspan=(0.0, 0.2),
-        tile_dims=(max(1, Threads.nthreads()),))
+        chunks=max(1, Threads.nthreads()))
 
-    nx % tile_dims[1] == 0 ||
-        throw(ArgumentError("nx must be divisible by tile_dims[1]"))
-
-    tile_size = (nx ÷ tile_dims[1],)
     dx = 1.0 / nx
 
-    u0 = ThreadedHaloArray(Float64, tile_size, 1;
-        dims=tile_dims, boundary_condition=:periodic)
+    u0 = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:periodic,
+        chunks, thread_backend=ThreadsBackend())
     fill_from_global_indices!(I -> exp(-50*((I[1]/nx) - 0.5)^2), u0)
 
     p    = (alpha, dx)
@@ -311,8 +308,8 @@ function run_heat_diffeq_threaded(;
     sol  = solve(prob, Tsit5(); reltol=1e-5, abstol=1e-7, save_everystep=false)
 
     u_end = sol.u[end]
-    @printf("  threaded heat: nx=%d  tiles=%d  peak=%.4f\n",
-        nx, tile_count(u_end), maximum(u_end))
+    @printf("  threaded heat: nx=%d  chunks=%d  peak=%.4f\n",
+        nx, length(PerBlock(identity, u_end)), maximum(u_end))
     return sol
 end
 

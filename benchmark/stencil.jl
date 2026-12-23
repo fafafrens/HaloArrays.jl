@@ -1,4 +1,6 @@
-# Stencil throughput: LocalHaloArray vs ThreadedHaloArray.
+# Stencil throughput: LocalHaloArray, serial vs threaded. "Threaded" is the
+# same array built with `chunks=Threads.nthreads()` and `ThreadsBackend()`: one
+# block of storage, the stencil loop cut into chunks along the last dimension.
 #
 # Reuses the heat kernels from examples/heat/common.jl (same code paths a user
 # runs), timing `synchronize_halo!` + one explicit Euler step per iteration and
@@ -47,20 +49,16 @@ function run_local(n)
 end
 
 function run_threaded(n)
-    nt   = Threads.nthreads()
-    dims = (1, nt)   # split along the last dim: keeps dim 1 contiguous (see docs tip)
-    if !all(n .% dims .== 0)
-        @printf("  Threaded %-12s  skipped: %d threads do not divide size %d\n", string(n), nt, n[2])
-        return
-    end
-    tile = (n[1] ÷ dims[1], n[2] ÷ dims[2])
-    u  = ThreadedHaloArray(Float64, tile, 1; dims, boundary_condition=:periodic)
+    nt = Threads.nthreads()
+    # one chunk per thread, cut along the last dim: dim 1 stays contiguous
+    u  = LocalHaloArray(Float64, n, 1; boundary_condition=:periodic,
+                        chunks=nt, thread_backend=ThreadsBackend())
     dx = ntuple(d -> 1.0 / n[d], Val(length(n)))
     fill_centered_gaussian!(u)
     nsteps = steps_for(prod(n))
     t = bench_steps!(u; dx, nsteps)
-    @printf("  Threaded %-12s  %6d steps  %8.3f s  %9.1f Mcell/s   (%d tiles, %d threads)\n",
-        string(n), nsteps, t, prod(n) * nsteps / t / 1e6, tile_count(u), nt)
+    @printf("  Threaded %-12s  %6d steps  %8.3f s  %9.1f Mcell/s   (%d chunks, %d threads)\n",
+        string(n), nsteps, t, prod(n) * nsteps / t / 1e6, nt, nt)
 end
 
 function main()

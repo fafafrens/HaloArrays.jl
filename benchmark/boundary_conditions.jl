@@ -2,6 +2,11 @@ include("common.jl")
 
 using Base.Threads: nthreads
 
+# `boundary_condition!` and `synchronize_halo!` per boundary mode. "threaded" is
+# a LocalHaloArray whose loops run in `--chunks` pieces (default: one per Julia
+# thread) on `ThreadsBackend()`. It is one block of storage, so its ghost fill
+# is the one of the `local_*` cases: the two should read the same.
+
 function boundary_modes(options)
     raw = option_string(options, "modes", "repeating,reflecting,antireflecting,periodic")
     modes = Symbol.(strip.(split(raw, ",")))
@@ -17,9 +22,9 @@ function mode_topology(::Val{N}, comm, mode::Symbol) where {N}
     return CartesianTopology(comm, Tuple(Int.(dims)); periodic=ntuple(_ -> is_periodic, Val(N)))
 end
 
-function make_threaded_boundary_halo(::Val{N}, interior_size, halo_width, tile_dims, mode::Symbol) where {N}
-    tile_size = tile_size_from_owned_size(interior_size, tile_dims)
-    return ThreadedHaloArray(Float64, tile_size, halo_width; dims=tile_dims, boundary_condition=mode)
+function make_threaded_boundary_halo(interior_size, halo_width, chunks, mode::Symbol)
+    return LocalHaloArray(Float64, interior_size, halo_width; boundary_condition=mode,
+        chunks, thread_backend=ThreadsBackend())
 end
 
 function local_case!(rows, name, f, samples, warmups, timer, metadata)
@@ -40,10 +45,10 @@ function mpi_case!(rows, name, f, samples, warmups, metadata; comm, rank)
     return nothing
 end
 
-function run_rank_local_cases!(rows, ::Val{N}, interior_size, halo_width, tile_dims, modes, samples, warmups, timer, metadata) where {N}
+function run_rank_local_cases!(rows, interior_size, halo_width, chunks, modes, samples, warmups, timer, metadata)
     for mode in modes
         local_u = LocalHaloArray(Float64, interior_size, halo_width; boundary_condition=mode)
-        threaded_u = make_threaded_boundary_halo(Val(N), interior_size, halo_width, tile_dims, mode)
+        threaded_u = make_threaded_boundary_halo(interior_size, halo_width, chunks, mode)
 
         fill_benchmark_data!(local_u)
         fill_benchmark_data!(threaded_u)
@@ -92,7 +97,7 @@ function main()
     samples = option_int(options, "samples", 30)
     warmups = option_int(options, "warmups", 5)
     interior_size = option_owned_size(options, ndims, 64)
-    tile_dims = option_tuple(options, "tile-dims", ndims, 2)
+    chunks = option_chunks(options)
     modes = boundary_modes(options)
     timer = Symbol(option_string(options, "timer", "manual"))
 
@@ -101,8 +106,7 @@ function main()
         println("  ranks:       ", nproc)
         println("  ndims:       ", ndims)
         println("  owned size:  ", interior_size)
-        println("  tile dims:   ", tile_dims)
-        println("  tile size:   ", tile_size_from_owned_size(interior_size, tile_dims))
+        println("  chunks:      ", chunks)
         println("  Julia threads: ", nthreads())
         println("  halo width:  ", halo_width)
         println("  modes:       ", join(modes, ", "))
@@ -117,14 +121,13 @@ function main()
         "ndims" => ndims,
         "interior_size" => joined_tuple(interior_size),
         "halo_width" => halo_width,
-        "tile_dims" => joined_tuple(tile_dims),
-        "tile_size" => joined_tuple(tile_size_from_owned_size(interior_size, tile_dims)),
+        "chunks" => chunks,
         "threads" => nthreads(),
     )
     rows = Dict{String,Any}[]
 
     if rank == 0
-        run_rank_local_cases!(rows, Val(ndims), interior_size, halo_width, tile_dims, modes, samples, warmups, timer, metadata)
+        run_rank_local_cases!(rows, interior_size, halo_width, chunks, modes, samples, warmups, timer, metadata)
     end
 
     MPI.Barrier(comm)

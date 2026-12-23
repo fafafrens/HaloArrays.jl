@@ -3,7 +3,7 @@
 One directory, two tiers:
 
 - **Quick-start harnesses** — `stencil.jl` (single-process stencil throughput,
-  Mcell/s, `LocalHaloArray` vs `ThreadedHaloArray`) and `exchange_mpi.jl`
+  Mcell/s, a `LocalHaloArray` serial vs threaded with `chunks=`) and `exchange_mpi.jl`
   (MPI halo-exchange cost vs message size and how much the split
   `start_/finish_halo_exchange!` overlap hides; launched via `run_mpi.jl`).
   No options to think about — start here.
@@ -49,6 +49,20 @@ The unreleased state that becomes 0.19.0 (0.18.0 plus the removals listed in
 the changelog), Julia 1.13.3, macOS 26.7, 2026-12-17. One run each, on a
 machine doing nothing else, so read them as indicative, not as a scaling study.
 
+**Threaded numbers on this page.** Since 2026-12-23 the "threaded" case of the
+scripts is a `LocalHaloArray` built with `chunks=n,
+thread_backend=ThreadsBackend()` (one block of storage, its loops in chunks),
+no longer a `ThreadedHaloArray` (tiles). The threaded reference numbers below
+were measured on tiles and have not been re-measured. Chunks against tiles,
+same day and same machine state (2026-12-23, machine not idle, one run each;
+`stencil.jl`, Mcell/s, chunks / tiles): 4 threads 256² 2581 / 2357, 1024²
+4209 / 4035, 2048² 3340 / 2980; 8 threads 256² 1757 / 2316, 1024² 6942 /
+6572, 2048² 4995 / 5369. Full steps, 8 threads: relativistic 1024² 25.3 /
+24.5 ms, cylindrical `nx=12000` 1.49 / 1.42 ms, ideal hydro 128² 10.0 / 9.7
+to 11.1 ms. So read the threaded numbers below as valid for chunks within
+about 10 %, except for what the halo refresh costs: on chunks it is the
+serial refresh of one block.
+
 `stencil.jl`, 2-D heat stencil, halo 1, Float64, periodic, in **Mcell/s**:
 
 | size | Local | Threaded 1 | 2 threads | 4 threads | 8 threads | 16 threads |
@@ -57,12 +71,10 @@ machine doing nothing else, so read them as indicative, not as a scaling study.
 | 1024² | 1573 | 1644 | 3035 | 5243 | 8758 | 6251 |
 | 2048² | 1553 | 1365 | 2886 | 5338 | 9926 | 10221 |
 
-At 2048² eight tiles run 6.4× the local array. One tile costs about 12 % against
-`LocalHaloArray` at 2048² and nothing at the smaller sizes. Sixteen threads
-spill onto the efficiency cores and gain nothing; at 256² the 16-row tiles make
-it 1.7 times slower than serial. The
-tile split is `(1, nthreads)`, so with a thread count that does not divide the
-size (12 here) the threaded case is skipped and the script prints a line saying so.
+(Measured on tiles, see the note above.) At 2048² eight threads run 6.4× the
+local array. Sixteen threads spill onto the efficiency cores and gain nothing;
+at 256² they are 1.7 times slower than serial. The script now cuts the array
+into one chunk per thread along the last dimension, so any thread count runs.
 
 `run_mpi.jl` (`exchange_mpi.jl`), 3-D exchange, halo 1, Float64, periodic,
 MPICH 5.0.2 from `MPICH_jll` (the benchmark environment's default, not the
@@ -138,13 +150,13 @@ microbenchmark.
 
 ## Reductions
 
-Benchmarks `mapreduce`, `all`, and `any` for `HaloArray`, `LocalHaloArray`,
-`ThreadedHaloArray`, and compatible `MultiHaloArray` cases. The `mpi_*` cases
+Benchmarks `mapreduce`, `all`, and `any` for `HaloArray`, `LocalHaloArray`
+(serial, and threaded with `chunks=`), and compatible `MultiHaloArray` cases. The `mpi_*` cases
 are collective; the `local_*` and `threaded_*` cases are rank-local and run on
 rank 0 alone with the plain timer. The script prints the thread count.
 
 ```sh
-julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --owned-size=128,128 --tile-dims=2,2
+julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --owned-size=128,128 --chunks=4
 ```
 
 Reference (4 ranks, 128², one thread; median): `mpi_mapreduce` ~29 µs,
@@ -155,7 +167,7 @@ the serial backends and ~59–64 µs on MPI.
 ## Ideal Hydro
 
 Benchmarks the 2D ideal-hydrodynamics example with a `MultiHaloArray` of
-local, threaded, and MPI fields. The case `<backend>_steps` times `--steps`
+local, chunked (`chunks`: threads on one block), tiled (`threaded`) and MPI fields. The case `<backend>_steps` times `--steps`
 (default 6) fixed Tsit5 steps: the state, the ODE problem and the integrator
 are built once, and before each sample the integrator is reset to the same
 initial state outside the clock. The output includes the allocation bytes of
@@ -166,7 +178,7 @@ Run from the `examples` environment (the hydro solver pulls in DiffEqBase /
 OrdinaryDiffEq):
 
 ```sh
-julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,threaded --nx=128 --ny=128 --tile-dims=2,2
+julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,chunks,threaded --nx=128 --ny=128 --chunks=8 --tile-dims=2,2
 julia --project=examples benchmark/run_mpi.jl 4 ideal_hydro.jl --cases=mpi --nx=128 --ny=128
 ```
 
@@ -238,24 +250,28 @@ julia --project=benchmark -e 'using HDF5; HDF5.API.set_libraries!("/opt/homebrew
 
 Compares the `ThreadBackend` implementations — `ThreadsBackend` (default),
 `SerialBackend` and `PolyesterBackend` — on the operations that dispatch through
-the trait (`tile_foreach` / `tile_mapreduce`): `synchronize_halo!(u; threads=true)`,
-`boundary_condition!(u; threads=true)`, `fill!`, `mapreduce`, and broadcast. Each case
+the trait (`tile_foreach` / `tile_mapreduce`), on a `LocalHaloArray` in
+chunks: `fill!`, `mapreduce` and broadcast. (`synchronize_halo!` and
+`boundary_condition!` are timed too, but on chunks they are the serial refresh
+of one block and do not depend on the backend.) Each case
 reports timing and per-call allocations. **Start Julia with `-t N`** or the
 backends cannot be distinguished.
 
 ```sh
-julia --project=benchmark -t 4 benchmark/thread_backends.jl --owned-size=256,256 --tile-dims=4,1
+julia --project=benchmark -t 4 benchmark/thread_backends.jl --owned-size=256,256 --chunks=4
 ```
 
 Useful options:
 
 - `--backends=threads,serial,polyester` (subset/order to run)
-- `--tile-dims=4,1` (set `prod(tile_dims)` to the thread count for best parallelism)
+- `--chunks=4` (the thread count, for best parallelism)
 - `--owned-size=256,256`, `--samples=30`, `--warmups=5`
 - `--csv=/tmp/thread_backends.csv`
 
-Reference (4 threads, 256×256, `tile-dims=4,1`; median µs,
-allocation per call):
+Reference (4 threads, 256×256, measured on 4×1 tiles; median µs,
+allocation per call). On chunks the first two rows are about 0.3 µs and 0 B
+for every backend; the other three were re-read on 2026-12-23 (machine not
+idle) at 15.9 / 6.0 / 2.4, 26.5 / 44.7 / 11.5 and 16.3 / 9.75 / 2.5 µs:
 
 | operation | `threads` | `serial` | `polyester` |
 |---|---|---|---|
@@ -270,12 +286,11 @@ one-call-per-sample timer reads 5.1 µs for that case alone (2.0 µs with
 `@btime` outside the script).
 
 `PolyesterBackend` has the lowest overhead and near-zero allocation on the small
-per-tile kernels, while the task-based `ThreadsBackend`
+per-chunk kernels, while the task-based `ThreadsBackend`
 pays a fixed ~13–15 µs spawn and about 1.3 KB per call, more than the serial loop
 costs on everything here except `mapreduce`. On `mapreduce` every parallel
 backend beats `SerialBackend`, which cannot parallelize the reduction. Choose
-the backend per workload via the `thread_backend=` keyword on
-`ThreadedHaloArray`.
+the backend per workload via the `thread_backend=` keyword of the array.
 
 ## Metal Colored Cells
 
@@ -421,25 +436,24 @@ for small tiles and thin halos. `PolyesterBackend` has no such fixed cost (see
 
 ## Boundary Conditions
 
-Benchmarks `boundary_condition!` and `synchronize_halo!` for `LocalHaloArray`,
-`ThreadedHaloArray`, and MPI `HaloArray`. The output includes allocation bytes,
+Benchmarks `boundary_condition!` and `synchronize_halo!` for `LocalHaloArray`
+(serial, and built with `chunks=`), and MPI `HaloArray`. The output includes allocation bytes,
 reported as the maximum across MPI ranks for MPI cases.
 
 ```sh
-julia --project=benchmark -t 8 benchmark/boundary_conditions.jl --owned-size=128,128 --tile-dims=2,2 --modes=repeating,reflecting,antireflecting,periodic
-julia --project=benchmark benchmark/run_mpi.jl 4 boundary_conditions.jl --owned-size=128,128 --tile-dims=2,2 --modes=repeating,periodic
+julia --project=benchmark -t 8 benchmark/boundary_conditions.jl --owned-size=128,128 --modes=repeating,reflecting,antireflecting,periodic
+julia --project=benchmark benchmark/run_mpi.jl 4 boundary_conditions.jl --owned-size=128,128 --modes=repeating,periodic
 ```
 
-Use `--timer=benchmarktools` for the rank-local `LocalHaloArray` and
-`ThreadedHaloArray` cases. MPI cases always use the manual max-over-ranks
+Use `--timer=benchmarktools` for the rank-local `LocalHaloArray` cases. MPI cases always use the manual max-over-ranks
 timer.
 
 Reference (128², 8 threads; median, 0 B alloc for every case):
-local `synchronize_halo!` ~0.13–0.21 µs in every mode, threaded (2×2 tiles)
-~0.46 µs (periodic ~0.62 µs), a one-rank MPI `HaloArray` ~0.25–0.29 µs (periodic
+local `synchronize_halo!` ~0.13–0.21 µs in every mode (the `threaded_*` rows
+now time the same refresh: an array in chunks is one block; 2×2 tiles read
+~0.46 µs, periodic ~0.62 µs), a one-rank MPI `HaloArray` ~0.25–0.29 µs (periodic
 ~0.83 µs). With the per-cell rules the modes cost the same; none stands out.
-The threaded sync is a small constant factor slower because it walks the tile
-collection serially. On 4 ranks the MPI `synchronize_halo!` is ~21 µs, all of
+On 4 ranks the MPI `synchronize_halo!` is ~21 µs, all of
 it the exchange: `boundary_condition!` alone is ~0.1–0.5 µs.
 
 ## MPI Diagnostics
@@ -463,7 +477,7 @@ periodic `halo_exchange!` ~20 µs, start/finish ~22 µs, `synchronize_halo!`
 ## MPI Heat Solver
 
 Solves the same periodic heat equation workload with MPI `HaloArray`,
-`LocalHaloArray`, and `ThreadedHaloArray`. `--owned-size` is the MPI owned size
+`LocalHaloArray`, and a `LocalHaloArray` in chunks on threads. `--owned-size` is the MPI owned size
 per rank; the local and threaded cases use the equivalent global problem size.
 For example, with 2 MPI ranks and topology `(2, 1)`, `--owned-size=256,512`
 gives global problem size `(512, 512)`.
@@ -471,26 +485,26 @@ The output includes both the full `--steps` solve and single-step split timings
 for halo synchronization, stencil work, and synchronization plus stencil.
 
 ```sh
-julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl --owned-size=256,512 --tile-dims=2,1 --steps=10
+julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl --owned-size=256,512 --chunks=2 --steps=10
 ```
 
 Reference (512² global, 10 steps; median): local 1.60 ms, MPI
 on 2 ranks 0.85 ms (1.9×; one run of three read 1.16 ms), threaded on 2 tiles
-1.15 ms (1.4×). Per step: the stencil is ~157 µs local, ~79 µs per MPI rank,
+1.15 ms (1.4×; measured on tiles). Per step: the stencil is ~157 µs local, ~79 µs per MPI rank,
 ~115 µs threaded; the halo synchronisation is 0.6 µs local, 1.6 µs threaded,
 3–17 µs on MPI.
 
 ## Local And Threaded Heat Solver
 
-Compares `LocalHaloArray` and `ThreadedHaloArray` without MPI. Here `--size`
+Compares a `LocalHaloArray` serial and in chunks on threads, without MPI. Here `--size`
 is the full local problem size, so there is no owned/global distinction.
 (`stencil.jl` above answers the same question with fewer knobs; this variant
 adds split timings and the CLI/CSV machinery.)
 
 ```sh
-JULIA_NUM_THREADS=2 julia --project=benchmark benchmark/heat_solver_local_threaded.jl --size=512,512 --tile-dims=2,1 --timer=benchmarktools
+JULIA_NUM_THREADS=2 julia --project=benchmark benchmark/heat_solver_local_threaded.jl --size=512,512 --chunks=2 --timer=benchmarktools
 ```
 
 Reference (10 steps; median): local 1.55 ms, threaded on 2
-tiles 1.12 ms (1.4×), results identical (max error 0.0). The manual and
+tiles 1.12 ms (1.4×; measured on tiles), results identical (max error 0.0). The manual and
 BenchmarkTools timers agree to 3 %.

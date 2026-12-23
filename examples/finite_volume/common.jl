@@ -13,8 +13,10 @@ end
 #   du_i/dt = −(F_{i+½} − F_{i−½}) / dx,   F_{i+½} = numerical_flux(u_i, u_{i+1}, args...)
 #
 # The halo exchange is posted first and `du` is cleared while it is in flight.
-# The face loop runs once per block: each face subtracts its flux from the cell
-# below it and adds it to the cell above.
+# The face loop runs on every block: each face subtracts its flux from the cell
+# below it and adds it to the cell above. The faces go one colour at a time
+# (two faces of one colour share no cell), so that blocks which share their
+# storage, the chunks of an array built with `chunks=`, never write one cell.
 function _fv_rhs_1d!(du, u, numerical_flux::F, dx, args...) where {F}
     start_halo_exchange!(u)
     fill!(du, zero(eltype(du)))
@@ -22,13 +24,13 @@ function _fv_rhs_1d!(du, u, numerical_flux::F, dx, args...) where {F}
     boundary_condition!(u)
 
     invdx = inv(dx)
-    foreach_block(du, u) do d, s
-        e = unit_vector(s, 1)
-        @inbounds for IL in interior_faces(s, 1)
-            IR = IL + e
-            flux = numerical_flux(s[IL], s[IR], args...) * invdx
-            d[IL] -= flux
-            d[IR] += flux
+    for color in 0:1
+        foreach_block(du, u) do d, s
+            @inbounds for (IL, IR) in face_pairs(s, 1, color)
+                flux = numerical_flux(s[IL], s[IR], args...) * invdx
+                d[IL] -= flux
+                d[IR] += flux
+            end
         end
     end
 
@@ -66,23 +68,13 @@ function _fv_run_threaded_1d(
         fill_initial!,
         solve_problem!;
         nx,
-        tile_dims=(4,),
+        chunks=4,
         halo=1,
         boundary_condition=:periodic,
         kwargs...,
 )
-    length(tile_dims) == 1 ||
-        throw(ArgumentError("1D examples require one tile dimension, got $tile_dims"))
-    nx % tile_dims[1] == 0 ||
-        throw(ArgumentError("nx=$nx must be divisible by tile_dims[1]=$(tile_dims[1])"))
-
-    u0 = ThreadedHaloArray(
-        Float64,
-        (nx ÷ tile_dims[1],),
-        halo;
-        dims=tile_dims,
-        boundary_condition,
-    )
+    # one block of storage, its loops in `chunks` pieces on the thread backend
+    u0 = LocalHaloArray(Float64, (nx,), halo; boundary_condition, chunks, thread_backend=ThreadsBackend())
     fill_initial!(u0)
     initial_mass = _fv_mass(u0)
     u, sol, info = solve_problem!(u0; kwargs...)

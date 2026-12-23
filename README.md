@@ -8,7 +8,7 @@
 *One halo-array API for serial, shared-memory, and distributed stencil & PDE codes in Julia.*
 
 HaloArrays.jl gives you arrays with **ghost (halo) cells** and a uniform interface
-for filling them — whether the data lives in one process, is tiled across threads,
+for filling them — whether the data lives in one process, runs on several threads,
 or is decomposed across MPI ranks. Write a stencil once against `interior_view`,
 `synchronize_halo!`, and global `size`/`axes`, and run it **unchanged on any
 backend**. `synchronize_halo!` is the only place halos are filled, so the hot path
@@ -23,9 +23,10 @@ so your kernel is just a loop over arrays with no framework to fight.
 
 ## Features
 
-- **Three interchangeable backends behind one API** — `LocalHaloArray` (single
-  process), `ThreadedHaloArray` (shared-memory tiles), `HaloArray` (MPI over a
-  `CartesianTopology`).
+- **One API for serial, threaded and distributed arrays** — `LocalHaloArray`
+  (one block of storage; `chunks=` runs its loops on threads) and `HaloArray`
+  (MPI over a `CartesianTopology`, with the same `chunks=` inside a rank).
+  `ThreadedHaloArray` (shared-memory tiles) is the older way to use threads.
 - **Explicit semantics** — global `size`/`axes`, `interior_size`/`interior_view`,
   `parent`; no hidden communication in `getindex`.
 - **A halo width per dimension**, including width 0 for a dimension that needs
@@ -34,7 +35,7 @@ so your kernel is just a loop over arrays with no framework to fight.
 - **Boundary conditions** — periodic, reflecting, antireflecting, repeating,
   custom, and *coupled* (characteristic) conditions across fields.
 - **Global reductions** — `sum`/`maximum`/`dot`/`norm` Allreduce (MPI) or
-  tile-reduce (threaded) automatically; plus `gather` and HDF5 output.
+  reduce over the chunks (threaded) automatically; plus `gather` and HDF5 output.
 - **GPU-ready** via KernelAbstractions and `Adapt` (`cu(halo)`); pluggable thread
   backends (Base threads / Serial / Polyester); composes as an OrdinaryDiffEq state
   and a matrix-free Krylov vector.
@@ -58,13 +59,14 @@ synchronize_halo!(u)         # fill ghost cells (here: periodic wrap)
 ```
 
 A stencil written against `interior_view`/`synchronize_halo!` goes from serial to
-threaded to distributed **just by swapping the constructor** — the loop body never
+threaded to distributed **just by changing the constructor** — the loop body never
 changes:
 
 ```julia
 LocalHaloArray(Float64, (128, 128), 1; boundary_condition=:periodic)
-# size is per tile: 2×2 tiles of 64×64 give a 128×128 domain
-ThreadedHaloArray(Float64, (64, 64), 1; dims=(2, 2), boundary_condition=:periodic)
+# threads: the loops run in chunks of the cells; storage and halo refresh are those of one block
+LocalHaloArray(Float64, (128, 128), 1; boundary_condition=:periodic,
+               chunks=Threads.nthreads(), thread_backend=ThreadsBackend())
 # size is per rank: the domain is (128, 128) .* the process grid
 HaloArray(Float64, (128, 128), 1, CartesianTopology(comm, (0, 0); periodic=(true, true));
           boundary_condition=:periodic)
@@ -79,7 +81,7 @@ three backends (and a CPU-vs-GPU KernelAbstractions version).
 - **[examples/](examples/)** — worked solvers: heat, finite volume, hydro,
   relativistic hydro, lattice field theory, Poisson, and Schrödinger dynamics.
 
-Every exported symbol has a docstring — in the REPL try `?synchronize_halo!`, `?ThreadedHaloArray`.
+Every exported symbol has a docstring — in the REPL try `?synchronize_halo!`, `?LocalHaloArray`.
 
 ## Performance
 
@@ -89,8 +91,11 @@ stencil with `synchronize_halo!` every step, Float64:
 | 2048² domain | Mcell/s |
 |---|---|
 | `LocalHaloArray` | 1550 |
-| `ThreadedHaloArray`, 4 tiles | 5340 |
-| `ThreadedHaloArray`, 8 tiles | 9930 |
+| 4 threads (measured on `ThreadedHaloArray` tiles) | 5340 |
+| 8 threads (measured on `ThreadedHaloArray` tiles) | 9930 |
+
+A `LocalHaloArray` in chunks runs within about 10 % of the tiled array (see the
+benchmark page).
 
 A blocking 3-D MPI halo exchange of a 64³ block (32 KiB faces) takes about 60 µs
 on 2 ranks and 75 µs on 4. See [`benchmark/`](benchmark/README.md) for the

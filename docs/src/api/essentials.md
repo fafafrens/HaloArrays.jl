@@ -8,9 +8,11 @@ common API isn't buried among the advanced kernel and threading internals.
 
 - Single-process: [`LocalHaloArray`](@ref)
 - Distributed (MPI): [`HaloArray`](@ref) on a [`CartesianTopology`](@ref)
-- Shared-memory tiles: [`ThreadedHaloArray`](@ref)
+- Threads: the same two, built with `chunks=n, thread_backend=ThreadsBackend()`
+  (their loops run in chunks of the cells); [`ThreadedHaloArray`](@ref) is the
+  older tiled array
 - Several fields on one grid: [`MultiHaloArray`](@ref) — built per backend with
-  `MultiHaloArray(LocalHaloArray, …)` / `MultiHaloArray(ThreadedHaloArray, …)`; a
+  `MultiHaloArray(LocalHaloArray, …)` / `MultiHaloArray(HaloArray, …)`; a
   field is reached by name or by position
 
 ## Reading and sizing the data

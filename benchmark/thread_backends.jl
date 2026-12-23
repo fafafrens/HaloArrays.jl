@@ -3,11 +3,13 @@ include("common.jl")
 using Polyester              # enables PolyesterBackend (HaloArraysPolyesterExt)
 using Base.Threads: nthreads
 
-# Compare the ThreadBackend implementations on the operations that route through
-# the trait (tile_foreach / tile_mapreduce dispatched on thread_backend(u)):
-# synchronize, boundary condition, fill!, mapreduce, and broadcast. Run with
-# several Julia threads to see the difference, e.g.
-#   julia --project=benchmark -t 4 benchmark/thread_backends.jl --tile-dims=4,1
+# Compare the ThreadBackend implementations on a LocalHaloArray whose loops run
+# in `--chunks` pieces (default: one per Julia thread): fill!, mapreduce and
+# broadcast run the chunks on `thread_backend(u)`. The array is one block of
+# storage, so synchronize and boundary condition are the serial ones whatever
+# the backend; they are kept as the reference. Run with several Julia threads
+# to see the difference, e.g.
+#   julia --project=benchmark -t 4 benchmark/thread_backends.jl --chunks=4
 
 const _BACKENDS = Dict{Symbol,Any}(
     :threads     => ThreadsBackend(),
@@ -24,19 +26,18 @@ function backend_names(options)
     return names
 end
 
-function make_halo(interior_size, halo_width, tile_dims, backend)
-    tile_size = tile_size_from_owned_size(interior_size, tile_dims)
-    halo = ThreadedHaloArray(Float64, tile_size, halo_width;
-        dims=tile_dims, boundary_condition=:repeating, thread_backend=backend)
+function make_halo(interior_size, halo_width, chunks, backend)
+    halo = LocalHaloArray(Float64, interior_size, halo_width;
+        boundary_condition=:repeating, chunks, thread_backend=backend)
     fill_benchmark_data!(halo)
     return halo
 end
 
-# Each case is a trait-routed operation whose dispatch depends on the backend.
+# The last three cases run their chunks on the backend of the array.
 function backend_cases(halo, dest)
     return (
-        ("synchronize", () -> synchronize_halo!(halo; threads=true)),
-        ("boundary",    () -> boundary_condition!(halo; threads=true)),
+        ("synchronize", () -> synchronize_halo!(halo)),
+        ("boundary",    () -> boundary_condition!(halo)),
         ("fill",        () -> fill!(halo, 1.0)),
         ("mapreduce",   () -> mapreduce(abs2, +, halo)),
         ("broadcast",   () -> (dest .= halo .* 2)),
@@ -50,15 +51,14 @@ function main()
     samples = option_int(options, "samples", 30)
     warmups = option_int(options, "warmups", 5)
     interior_size = option_owned_size(options, ndims, 128)
-    tile_dims = option_tuple(options, "tile-dims", ndims, 2)
+    chunks = option_chunks(options)
     timer = Symbol(option_string(options, "timer", "manual"))
     backends = backend_names(options)
 
     println("ThreadBackend comparison benchmark")
     println("  ndims:         ", ndims)
     println("  owned size:    ", interior_size)
-    println("  tile dims:     ", tile_dims)
-    println("  tile size:     ", tile_size_from_owned_size(interior_size, tile_dims))
+    println("  chunks:        ", chunks)
     println("  halo width:    ", halo_width)
     println("  Julia threads: ", nthreads())
     println("  backends:      ", join(backends, ", "))
@@ -71,7 +71,7 @@ function main()
 
     rows = Dict{String,Any}[]
     for name in backends
-        halo = make_halo(interior_size, halo_width, tile_dims, _BACKENDS[name])
+        halo = make_halo(interior_size, halo_width, chunks, _BACKENDS[name])
         dest = similar(halo)
         fill!(dest, 0.0)
 
@@ -79,8 +79,7 @@ function main()
             "backend" => string(name),
             "ndims" => ndims,
             "interior_size" => joined_tuple(interior_size),
-            "tile_dims" => joined_tuple(tile_dims),
-            "tile_size" => joined_tuple(tile_size_from_owned_size(interior_size, tile_dims)),
+            "chunks" => chunks,
             "halo_width" => halo_width,
             "threads" => nthreads(),
         )

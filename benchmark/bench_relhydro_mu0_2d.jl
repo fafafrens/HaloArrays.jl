@@ -11,6 +11,8 @@
 # evals, each a Rusanov flux divergence in x and y: an explicit face loop over
 # `sitevector` / `siteview` on the blocks `foreach_block` hands out.
 # Prints serial vs the parallel backend with the speedup at this rank/thread count.
+# "threaded" is a LocalHaloArray state built with `chunks=Threads.nthreads()` and
+# `ThreadsBackend()`: one block of storage, the loops in chunks along y.
 # ============================================================
 
 using HaloArrays, MPI, Printf, StaticArrays
@@ -52,14 +54,18 @@ end
 end
 
 # ── RHS: one explicit face loop per direction, the same kernel on every
-# backend (a Local or MPI state is one block, a threaded one a block per tile).
+# backend (a block is the storage of a rank, or one chunk of it on a threaded
+# state). A face writes the two cells it separates and the chunks share their
+# storage, so the faces go one colour at a time: two faces of one colour have
+# no cell in common.
 function rhs!(du, u, dx, dy)
     fill!(du, 0.0)
     synchronize_halo!(u)
-    foreach_block(du, u) do d, s
-        for (dim, scale) in ((1, inv(dx)), (2, inv(dy)))
-            @inbounds for (IL, IR) in face_pairs(s, dim)
-                F  = scale * rusanov(sitevector(s, IL), sitevector(s, IR), dim)
+    scale = (inv(dx), inv(dy))
+    for dim in 1:2, color in 0:1
+        foreach_block(du, u) do d, s
+            @inbounds for (IL, IR) in face_pairs(s, dim, color)
+                F  = scale[dim] * rusanov(sitevector(s, IL), sitevector(s, IR), dim)
                 siteview(d, IL) .-= F
                 siteview(d, IR) .+= F
             end
@@ -128,8 +134,8 @@ function main(; G=(1024, 1024))
         us = MultiHaloArray(LocalHaloArray, Float64, G, 1; boundary_conditions=bcs); fill_ic!(us)
         t_ser = time_step(rhs!, us, dx, dy, dt)
         if T > 1
-            G[2] % T == 0 || error("grid y=$(G[2]) not divisible by threads=$T")
-            ut = MultiHaloArray(ThreadedHaloArray, Float64, (G[1], G[2] ÷ T), 1; dims=(1, T), boundary_conditions=bcs)
+            ut = MultiHaloArray(LocalHaloArray, Float64, G, 1; chunks=T, thread_backend=ThreadsBackend(),
+                boundary_conditions=bcs)
             fill_ic!(ut)
             t_thr = time_step(rhs!, ut, dx, dy, dt)
             @printf("THR  threads=%-2d           serial=%7.3f ms  threaded=%7.3f ms  speedup=%.2fx  (grid %dx%d)\n",
