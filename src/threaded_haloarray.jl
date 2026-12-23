@@ -70,7 +70,8 @@ array, or an array of fields sharing one topology.
 
 """
     ThreadedHaloArray(T, tile_size, halo; dims, boundary_condition=:repeating,
-                      thread_backend=ThreadsBackend(), storage=zeros)
+                      thread_backend=ThreadsBackend(), storage=zeros,
+                      leading_axes=(), trailing_axes=())
 
 A shared-memory halo array: the global grid is split into a `dims` layout of
 rectangular tiles, each stored as its own padded array with `halo` ghost cells.
@@ -96,6 +97,10 @@ each tile can be updated independently on its own thread.
   [`PolyesterBackend`](@ref)). Retrieve it with [`thread_backend`](@ref).
 - `storage`: the allocator for each tile's padded block, `storage(T, sizes...)`
   (`zeros` by default).
+- `leading_axes`, `trailing_axes`: field axes, the components of a cell, as on
+  a [`LocalHaloArray`](@ref). `tile_size`, `halo`, `dims` and the boundary
+  conditions list the grid dimensions only; every tile holds the whole of each
+  field axis.
 
 Work on a tile with [`tile_parent`](@ref)`(u, tile_id)` (a plain padded array)
 over the shared [`interior_range`](@ref)`(u)`; iterate `1:`[`tile_count`](@ref)`(u)`.
@@ -136,21 +141,28 @@ function ThreadedHaloArray(::Type{T}, tile_size::NTuple{N,<:Integer}, halo::_Hal
         dims::NTuple{N,<:Integer} = ntuple(d -> d == N ? Threads.nthreads() : 1, Val(N)),
         boundary_condition=:repeating,
         thread_backend::ThreadBackend=ThreadsBackend(),
-        storage=zeros) where {T,N}
+        storage=zeros, leading_axes=(), trailing_axes=()) where {T,N}
     widths = _require_nonnegative_widths(_halo_widths(halo, Val(N)))
+    field_axes = (_require_positive_lengths(_axis_lengths(leading_axes)), _require_positive_lengths(_axis_lengths(trailing_axes)))
 
-    owned_tile_size = ntuple(d -> Int(tile_size[d]), Val(N))
-    all(d -> d > 0, owned_tile_size) || throw(ArgumentError("tile_size entries must be positive"))
-    all(owned_tile_size .>= widths) ||
+    grid_tile_size = ntuple(d -> Int(tile_size[d]), Val(N))
+    all(d -> d > 0, grid_tile_size) || throw(ArgumentError("tile_size entries must be positive"))
+    all(grid_tile_size .>= widths) ||
         throw(ArgumentError("each tile_size entry must be at least the halo width of its dimension"))
 
     _require_thread_backend(thread_backend)
-    bc = normalize_boundary_condition(boundary_condition, N)
-    topology = ThreadedCartesianTopology(dims; periodic=infer_periodicity(bc))
+    # Along a field axis every tile holds the whole axis: one tile, no ghosts,
+    # no boundary condition. The tiles divide the grid only.
+    owned_tile_size = (field_axes[1]..., grid_tile_size..., field_axes[2]...)
+    storage_widths  = _with_field_axes(widths, field_axes, 0)
+    tile_layout     = _with_field_axes(map(Int, dims), field_axes, 1)
+    bc = _with_field_axes(normalize_boundary_condition(boundary_condition, N), field_axes,
+                          (NoBoundaryCondition(), NoBoundaryCondition()))
+    topology = ThreadedCartesianTopology(tile_layout; periodic=infer_periodicity(bc))
     validate_boundary_condition(topology, bc)
-    data = [_padded_storage(storage, T, owned_tile_size, widths) for _ in 1:tile_count(topology)]
+    data = [_padded_storage(storage, T, owned_tile_size, storage_widths) for _ in 1:tile_count(topology)]
 
-    return ThreadedHaloArray{T,N,typeof(data[1]),widths,((), ()),typeof(topology),typeof(bc),typeof(thread_backend)}(
+    return ThreadedHaloArray{T,length(owned_tile_size),typeof(data[1]),widths,field_axes,typeof(topology),typeof(bc),typeof(thread_backend)}(
         data, owned_tile_size, topology, bc, thread_backend,
     )
 end
@@ -188,9 +200,9 @@ conditions; in-process, no communication.
 """
 function LocalHaloArray(u::ThreadedHaloArray{T,N,A,Halo}) where {T,N,A,Halo}
     isz  = interior_size(u)
-    full = ntuple(d -> isz[d] + 2Halo[d], Val(N))
+    full = ntuple(d -> isz[d] + 2 * _storage_halo_width(u, d), Val(N))
     data = fill!(similar(tile_parent(u, 1), T, full), zero(T))   # device follows the source
-    out  = LocalHaloArray(data, Halo, u.boundary_condition)
+    out  = _local_haloarray(data, Halo, _grid_part(u.boundary_condition, field_axes(u)), field_axes(u)...)
     ov   = interior_view(out)
     ts   = tile_size(u)
     for tid in 1:tile_count(u)
@@ -209,17 +221,18 @@ next [`synchronize_halo!`](@ref)). `interior_size(u)` must be divisible by
 `dims`. Same element type, halo width, and boundary conditions; in-process, no
 communication.
 """
-function ThreadedHaloArray(u::LocalHaloArray{T,N,A,Halo,((), ())};          # (field axes: not on tiles yet)
-        dims::NTuple{N,<:Integer}=ntuple(d -> d == N ? Threads.nthreads() : 1, Val(N)),
+function ThreadedHaloArray(u::LocalHaloArray{T,N,A,Halo};
+        dims::Tuple{Vararg{Integer}}=ntuple(d -> d == length(Halo) ? Threads.nthreads() : 1, length(Halo)),
         thread_backend::ThreadBackend=ThreadsBackend()) where {T,N,A,Halo}
-    isz = interior_size(u)
-    all(d -> isz[d] % dims[d] == 0, 1:N) ||
+    leading, trailing = field_axes(u)
+    isz = _grid_part(interior_size(u), field_axes(u))            # the grid; `dims` tiles it
+    length(dims) == length(isz) && all(isz .% dims .== 0) ||
         throw(ArgumentError("interior size $isz is not divisible by the tile layout $dims"))
-    ts  = ntuple(d -> isz[d] ÷ Int(dims[d]), Val(N))
     out = _on_device_of(parent(u),
-        ThreadedHaloArray(T, ts, Halo; dims=dims,
-            boundary_condition=u.boundary_condition, thread_backend=thread_backend))
+        ThreadedHaloArray(T, isz .÷ map(Int, dims), Halo; dims=dims, leading_axes=leading, trailing_axes=trailing,
+            boundary_condition=_grid_part(u.boundary_condition, field_axes(u)), thread_backend=thread_backend))
     iv  = interior_view(u)
+    ts  = tile_size(out)
     for tid in 1:tile_count(out)
         rng = _tile_interior_range(tile_coordinates(out, tid), ts)
         @views interior_view(out, tid) .= iv[rng...]
@@ -280,7 +293,7 @@ _block_origin(::ThreadedHaloArray, ::Nothing) = throw(ArgumentError(
     idx = _check_global_scalar_indices(halo, I)
     owned_tile_size = tile_size(halo)
     tile_coord = ntuple(d -> ((idx[d] - 1) ÷ owned_tile_size[d]) + 1, Val(N))
-    tile_local_idx = ntuple(d -> ((idx[d] - 1) % owned_tile_size[d]) + 1 + halo_width(halo, d), Val(N))
+    tile_local_idx = ntuple(d -> ((idx[d] - 1) % owned_tile_size[d]) + 1 + _storage_halo_width(halo, d), Val(N))
     tile_id = LinearIndices(halo.topology.dims)[CartesianIndex(tile_coord)]
     return tile_id, tile_local_idx
 end
@@ -297,11 +310,11 @@ function Base.setindex!(halo::ThreadedHaloArray, value, I::Vararg{Integer})
 end
 
 @inline function storage_size(halo::ThreadedHaloArray)
-    return ntuple(d -> tile_size(halo)[d] + 2 * halo_width(halo, d), Val(ndims(halo)))
+    return ntuple(d -> tile_size(halo)[d] + 2 * _storage_halo_width(halo, d), Val(ndims(halo)))
 end
 
 @inline function interior_range(halo::ThreadedHaloArray)
-    h = halo_width(halo)
+    h = _storage_halo_width(halo)
     return ntuple(d -> (h[d] + 1):(h[d] + tile_size(halo)[d]), Val(ndims(halo)))
 end
 
@@ -397,7 +410,7 @@ finish_halo_exchange!(halo::ThreadedHaloArray) = halo
 function Base.similar(halo::ThreadedHaloArray{T,N,A,Halo,Axes,Topo,BCondition}, ::Type{AA},
         dims::Dims{M}) where {T,N,A,Halo,Axes,Topo,BCondition,AA,M}
     tile_dims = _global_to_block_dims(halo, halo.topology.dims, dims)
-    full_tile_size = ntuple(d -> tile_dims[d] + 2 * halo_width(halo, d), Val(N))
+    full_tile_size = ntuple(d -> tile_dims[d] + 2 * _storage_halo_width(halo, d), Val(N))
     data = [similar(tile_parent(halo, 1), AA, full_tile_size) for _ in 1:tile_count(halo)]
     return ThreadedHaloArray{AA,N,typeof(data[1]),Halo,Axes,typeof(halo.topology),typeof(halo.boundary_condition),typeof(halo.backend)}(
         data, tile_dims, halo.topology, halo.boundary_condition, halo.backend,
@@ -424,7 +437,7 @@ end
 function Base.show(io::IO, obj::ThreadedHaloArray)
     print(io, "ThreadedHaloArray{", eltype(obj), ",", ndims(obj), "}(global ",
           size(obj), ", ", tile_count(obj), " tiles of ", tile_size(obj),
-          ", halo=", halo_width(obj), ")")
+          ", halo=", halo_width(obj), _field_axes_note(obj), ")")
 end
 
 function Base.show(io::IO, mime::MIME"text/plain", obj::ThreadedHaloArray)

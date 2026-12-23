@@ -274,3 +274,71 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         @test !occursin("field axes", sprint(show, LocalHaloArray(Float64, (16, 12), 1)))
     end
 end
+
+@testset "field axes (ThreadedHaloArray)" begin
+    f(I) = Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I)))
+    # ONE kernel: a stencil on all components of a cell
+    function stencil!(du, u)
+        foreach_block(du, u) do d, s
+            e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+            @inbounds for I in interior_cells(s)
+                siteview(d, I) .= sitevector(s, I + e1) .- sitevector(s, I - e1) .+ 2 .* sitevector(s, I + e2) .- sitevector(s, I - e2)
+            end
+        end
+        return du
+    end
+    layouts = (((3,), ()), ((), (3,)), ((2,), (3,)), ((2, 2), ()))
+    @testset "leading $lead trailing $trail, $(nameof(typeof(tb)))" for (lead, trail) in layouts, tb in (SerialBackend(), ThreadsBackend())
+        kw = (; leading_axes=lead, trailing_axes=trail)
+        for bc in (:periodic, ((Reflecting(), Repeating()), (Extrapolation(2), Antireflecting())))
+            loc = LocalHaloArray(Float64, (8, 12), (2, 1); kw..., boundary_condition=bc)
+            th = ThreadedHaloArray(Float64, (4, 6), (2, 1); dims=(2, 2), kw..., boundary_condition=bc, thread_backend=tb)
+            @test size(th) == size(loc) && field_axes(th) === (lead, trail) && halo_width(th) === (2, 1)
+            @test tile_count(th) == 4 && tile_size(th) == (lead..., 4, 6, trail...)
+            fill_from_global_indices!(f, loc); fill_from_global_indices!(f, th)
+            @test gather_haloarray(th) == gather_haloarray(loc)
+            synchronize_halo!(loc); synchronize_halo!(th)
+            dl, dt = stencil!(similar(loc), loc), stencil!(similar(th), th)       # reads face ghosts only
+            @test gather_haloarray(dt) == gather_haloarray(dl) && !iszero(norm(dt))
+            @test sum(th) ≈ sum(loc) && norm(th) ≈ norm(loc) && dot(th, dt) ≈ dot(loc, dl) && maximum(th) == maximum(loc)
+            w = similar(th); w .= th .+ 2 .* dt; axpy!(0.5, dt, w)
+            @test gather_haloarray(w) ≈ gather_haloarray(loc) .+ 2.5 .* gather_haloarray(dl)
+            @test field_axes(w) === (lead, trail)
+            one_entry = (map(_ -> 1, lead)..., 3, 7, map(_ -> 1, trail)...)
+            @test th[one_entry...] == loc[one_entry...]
+            # the two single-process layouts convert into each other
+            split = ThreadedHaloArray(loc; dims=(2, 2), thread_backend=tb)
+            @test gather_haloarray(split) == gather_haloarray(loc) && field_axes(split) === (lead, trail)
+            joined = LocalHaloArray(th)
+            @test gather_haloarray(joined) == gather_haloarray(loc) && field_axes(joined) === (lead, trail)
+            @test joined.boundary_condition == loc.boundary_condition
+        end
+    end
+
+    @testset "grid loops and colours on tiles" begin
+        th = ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 2), leading_axes=3, boundary_condition=:periodic, thread_backend=SerialBackend())
+        seen = zeros(Int, 8, 12)
+        foreach_block(th) do s
+            @test length(unit_vector(s, 1)) == 2 && field_axes(s) === ((3,), ())
+            for color in 0:1, cells in interior_cells(s, color), I in cells
+                g = global_index(s, I); @test iseven(sum(Tuple(g))) == (color == 0); seen[g] += 1
+            end
+            @test length(collect(face_pairs(s, 1))) == 5 * 6 && length(collect(face_pairs(s, 2))) == 4 * 7
+        end
+        @test all(==(1), seen)
+        @test_throws ArgumentError unit_vector(th, 3)
+        @test_throws ArgumentError ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 2), leading_axes=0)
+        @test_throws ArgumentError ThreadedHaloArray(LocalHaloArray(Float64, (8, 12), 1; leading_axes=3); dims=(3, 2))
+        @test occursin("field axes: leading (3,), trailing ()", sprint(show, th))
+    end
+
+    @testset "no allocation on serial tiles" begin
+        th = ThreadedHaloArray(Float64, (8, 8), 1; dims=(2, 2), leading_axes=4, boundary_condition=:periodic, thread_backend=SerialBackend())
+        d = similar(th); fill!(th, 1.0)
+        refresh(u) = (synchronize_halo!(u); nothing)
+        kernel(d, u) = (stencil!(d, u); nothing)
+        update(d, u) = (d .= d .+ 0.5 .* u; nothing)
+        refresh(th); kernel(d, th); update(d, th)
+        @test (@allocated refresh(th)) == 0 && (@allocated kernel(d, th)) == 0 && (@allocated update(d, th)) == 0
+    end
+end
