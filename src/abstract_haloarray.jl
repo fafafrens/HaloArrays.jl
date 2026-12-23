@@ -319,6 +319,7 @@ halo_width(u)    # (1, 1)
 
 # the value of `field_axes` without any, for dispatch
 const _NoFieldAxes = Tuple{Tuple{},Tuple{}}
+const _no_field_axes = ((), ())
 # for `show`: nothing to say without field axes
 _field_axes_note(u) = _field_axes_note(field_axes(u)...)
 _field_axes_note(::Tuple{}, ::Tuple{}) = ""

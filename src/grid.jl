@@ -162,21 +162,31 @@ end
 # Zero-initialised storage on the source's device: corner ghosts are never
 # written by an exchange or boundary condition (as for every field), so they
 # must at least be deterministic.
-_zeros_like(a::AbstractArray, ::Type{T}) where {T} = fill!(similar(a, T), zero(T))
+# The geometry lives on the GRID of `u`: with field axes the storage of a field
+# has the grid dimensions only, one coordinate per cell whatever its components.
+_zeros_like(a::AbstractArray, ::Type{T}, axes) where {T} =
+    fill!(similar(a, T, _grid_part(size(a), axes)), zero(T))
 
 function _geometry_field(u::LocalHaloArray, ::Type{T}, value) where {T}
-    bc = _geometry_bc(infer_periodicity(u.boundary_condition), value)
-    return _like(u, _zeros_like(parent(u), T), bc)
+    axes = field_axes(u)
+    bc = _geometry_bc(_grid_part(infer_periodicity(u.boundary_condition), axes), value)
+    return _local_haloarray(_zeros_like(parent(u), T, axes), halo_width(u), bc, (), ())
 end
 function _geometry_field(u::HaloArray, ::Type{T}, value) where {T}
-    bc = _geometry_bc(u.topology.periodic_boundary_condition, value)
-    return _like(u, _zeros_like(parent(u), T), bc)
+    axes = field_axes(u)
+    topology = _grid_topology(u.topology, axes)
+    bc = _geometry_bc(topology.periodic_boundary_condition, value)
+    return _haloarray(_zeros_like(parent(u), T, axes), halo_width(u), _no_field_axes, topology, bc)
 end
-function _geometry_field(u::ThreadedHaloArray{S,N,A,Halo,Axes}, ::Type{T}, value) where {S,N,A,Halo,Axes,T}
-    bc   = _geometry_bc(u.topology.periodic_boundary_condition, value)
-    data = [_zeros_like(tile_parent(u, t), T) for t in 1:tile_count(u)]
-    return ThreadedHaloArray{T,N,eltype(data),Halo,Axes,typeof(u.topology),typeof(bc),typeof(u.backend)}(
-        data, tile_size(u), u.topology, bc, u.backend)
+function _geometry_field(u::ThreadedHaloArray, ::Type{T}, value) where {T}
+    axes = field_axes(u)
+    periodic = _grid_part(u.topology.periodic_boundary_condition, axes)
+    topology = ThreadedCartesianTopology(_grid_part(u.topology.dims, axes); periodic)
+    bc   = _geometry_bc(periodic, value)
+    data = [_zeros_like(tile_parent(u, t), T, axes) for t in 1:tile_count(u)]
+    grid_tile_size = _grid_part(tile_size(u), axes)
+    return ThreadedHaloArray{T,length(grid_tile_size),eltype(data),halo_width(u),_no_field_axes,typeof(topology),typeof(bc),typeof(u.backend)}(
+        data, grid_tile_size, topology, bc, u.backend)
 end
 
 """
@@ -233,7 +243,8 @@ holding `2N` scalar fields on `u`'s layout: the coordinates named by
 [`coordinate_names`](@ref)`(system, Val(N))` followed by the widths (`hx`, `hr`,
 …). `axes` gives one [`AbstractAxis`](@ref) per spatial dimension of `u`, in
 terms of global cell indices; `u` may be any single halo array or collection
-(the field dimensions of a collection are ignored).
+(the field dimensions of a collection are ignored, and so are the field axes of
+an array: the geometry has one value per cell of the grid).
 
 The interior is filled from the global index on every rank and tile and the
 ghosts are completed by one [`synchronize_halo!`](@ref): across ranks, tiles
@@ -258,10 +269,10 @@ end
 function cell_geometry(u::AbstractHaloArray, axes::Tuple;
         system::CoordinateSystem=Cartesian(), T::Type=Float64)
     ref = _geometry_field_source(u)
-    N   = ndims(ref)
+    N   = _spatial_ndims(ref)
     length(axes) == N || throw(DimensionMismatch("$(length(axes)) axes for a $N-dimensional grid"))
     all(a -> a isa AbstractAxis, axes) || throw(ArgumentError("axes must be AbstractAxis values"))
-    n = size(ref)
+    n = _grid_part(size(ref), field_axes(ref))
     foreach(d -> _axis_count(axes[d], n[d]), 1:N)
     names = coordinate_names(system, Val(N))
     fields = ntuple(Val(2N)) do k

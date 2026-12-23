@@ -19,7 +19,7 @@ end
 function exercise_siteview(state, I)
     q = @inferred siteview(state, I)
     @test q isa AbstractVector{Float64}
-    @test parent(q) === state
+    @test parent(q) isa NTuple{4,Array{Float64}}          # the arrays of the site, one per field
     @test size(q) == (4,)
     @test size(q, 2) == 1
     @test axes(q) == (Base.OneTo(4),)
@@ -184,7 +184,7 @@ end
         storage = site_storage(state)
         q = @inferred siteview(state, I)
         @test q isa AbstractVector{Float64}
-        @test parent(q) === state
+        @test parent(q) === (storage,)
         @test size(q) == (1,)
         @test axes(q) == (Base.OneTo(1),)
         q[1] = 3
@@ -214,7 +214,13 @@ end
         collection_view = siteview(one_field(state), I)
         @test Base.mightalias(q, collection_view)
         @test Base.mightalias(collection_view, q)
-        @test_throws ArgumentError q .= collection_view
+        # The site of a field and of a one-field collection holding it is the same
+        # view: assigning it to itself is allowed. Another cell of the same array
+        # is refused without a copy.
+        @test q === collection_view
+        q .= collection_view; @test q[1] == 7
+        other_cell = siteview(one_field(state), I + oneunit(I))
+        @test_throws ArgumentError q .= other_cell
         q .= copy(collection_view)
         @test q[1] == 7
         site_allocations(state, I, out)

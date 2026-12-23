@@ -36,8 +36,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collection, so one kernel runs on both; with several field axes the site has
   their shape, leading then trailing (`leading_axes=(3, 3)`: an `SMatrix{3,3}`) (16 components, flux difference:
   2.1 ns per component leading, 2.2 trailing, 5.7 on a collection).
-  `field_axes(block)` gives the lengths in a kernel. `ThreadedHaloArray` and the MPI `HaloArray` take the same keywords (tiles and ranks divide the grid, each holds all components of its cells; the topology is that of the grid); `linear_cell_window`
-  and a `MultiHaloArray` of such fields are refused.
+  `field_axes(block)` gives the lengths in a kernel. `ThreadedHaloArray` and the MPI `HaloArray` take the same keywords (tiles and ranks divide the grid, each holds all components of its cells; the topology is that of the grid).
+  `cell_geometry(u, axes)` of such an array is the geometry of its grid (one axis per grid dimension, plain fields), and
+  `linear_cell_window(u)` / `linear_cell_window(block)` address a cell by the linear index of its first entry, with
+  `sitevector(s, i)` / `siteview(d, i)` on that index; `linear_cell_window(ranges, data)` takes `field_axes=`.
+  `sum`, `norm` and `dot` run over the leading axes and the first grid dimension as one contiguous run
+  (3 components leading, 256²: `norm` 0.57 -> 0.13 ns per entry, the speed of a plain array).
+  A `MultiHaloArray` of such fields is refused.
 - `interior_view(block)`: the interior of a single-array block as one array,
   for work that is not cell by cell (a broadcast, a BLAS call, a reduction of
   Base) inside `foreach_block` / `mapreduce_block`.
@@ -72,6 +77,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `interior_faces` (`face_area(g, 1, I)`).
 
 ### Changed
+- **Breaking:** `parent(siteview(x, I))` returns the arrays of the site as a
+  tuple, one per component (for an array with field axes, that one array),
+  whatever `x` was: a halo array, a collection, tile storage or a block. It
+  returned `x` itself for a halo array or a collection. Site access is now
+  written once on storage; a halo array is converted at the entry. The site of
+  a single field and of a one-field collection holding it are the same view.
 - **Breaking:** `LocalHaloArray`, `HaloArray` and `ThreadedHaloArray` have a new
   type parameter after the halo widths, the lengths of the field axes
   (`((), ())` without any). Code that writes out the type parameters by

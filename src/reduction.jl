@@ -47,25 +47,39 @@ end
 @inline _sqnorm_zero(::Type{T}) where {T} = zero(Base.promote_op(_elt_abs2, T))
 @inline _dot_zero(::Type{X}, ::Type{Y}) where {X,Y} = zero(Base.promote_op(_elt_dot, X, Y))
 
-# Fast CPU path — a dense `Array` parent: @simd over the contiguous leading dim.
-@inline function _interior_acc(f::F, p::Array, rng::Tuple) where {F}
-    inner = rng[1]
-    outer = CartesianIndices(Base.tail(rng))
+# Fast CPU path, a dense `Array` parent: @simd over the contiguous run of each
+# column. The run is the first grid dimension together with the leading field
+# axes ahead of it, which the interior spans whole: with a short leading axis
+# (3 components) the run is still as long as the row of cells, not 3 entries.
+# `head` are the ranges of the run, `outer` the indices of the other dimensions.
+@inline _contiguous_run(rng::Tuple, ::Val{0}) = (rng[1],), Base.tail(rng)
+@inline function _contiguous_run(rng::Tuple, ::Val{L}) where {L}
+    head, rest = _contiguous_run(Base.tail(rng), Val(L - 1))
+    return (rng[1], head...), rest
+end
+@inline function _runs(p::Array, rng::Tuple, leading::Val)
+    head, rest = _contiguous_run(rng, leading)
+    return map(first, head), prod(map(length, head)), CartesianIndices(rest), LinearIndices(p)
+end
+
+@inline function _interior_acc(f::F, p::Array, rng::Tuple, leading::Val) where {F}
+    run_start, n, outer, lin = _runs(p, rng, leading)
     s = _acc_zero(f, eltype(p))
     @inbounds for J in outer
-        @simd for i in inner
-            s += f(p[i, J])
+        k0 = lin[run_start..., J]
+        @simd for k in k0:k0+n-1
+            s += f(p[k])
         end
     end
     return s
 end
-@inline function _interior_dot(px::Array, py::Array, rng::Tuple)
-    inner = rng[1]
-    outer = CartesianIndices(Base.tail(rng))
+@inline function _interior_dot(px::Array, py::Array, rng::Tuple, leading::Val)
+    run_start, n, outer, lin = _runs(px, rng, leading)
     s = _dot_zero(eltype(px), eltype(py))   # scalar; matches Base's `dot` accumulator
     @inbounds for J in outer
-        @simd for i in inner
-            s += _elt_dot(px[i, J], py[i, J])
+        k0 = lin[run_start..., J]
+        @simd for k in k0:k0+n-1
+            s += _elt_dot(px[k], py[k])
         end
     end
     return s
@@ -74,11 +88,11 @@ end
 # the interior *view* so the array type's own (GPU) kernels run. The scalar-indexed
 # @simd loop above would throw under `allowscalar(false)` or crawl on a GPUArray;
 # this preserves the original, device-agnostic behaviour for those parents.
-@inline _interior_acc(f::F, p::AbstractArray, rng::Tuple) where {F} =
+@inline _interior_acc(f::F, p::AbstractArray, rng::Tuple, leading::Val) where {F} =
     sum(f, @view p[rng...])   # `sum` widens narrow ints like Base (not `mapreduce(f,+)`)
 # (not `LinearAlgebra.dot` of the two views: on device arrays it falls back to a
 # scalar loop, which a GPU array refuses)
-@inline _interior_dot(px::AbstractArray, py::AbstractArray, rng::Tuple) =
+@inline _interior_dot(px::AbstractArray, py::AbstractArray, rng::Tuple, leading::Val) =
     mapreduce(_elt_dot, +, @view(px[rng...]), @view(py[rng...]))
 
 # ---- local parts, written once over the tile drivers -------------------------
@@ -108,7 +122,7 @@ end
 @inline _apply_init(op::OP, r, kws) where {OP} =
     haskey(kws, :init) ? op(kws[:init], r) : r
 _local_sum(f::F, u) where {F} =
-    _local_mapreduce_block(b -> _interior_acc(f, parent(b), _interior_range(b)), +, u)
+    _local_mapreduce_block(b -> _interior_acc(f, parent(b), _interior_range(b), _leading_dims(b)), +, u)
 # A collection's local sum is the sum over its fields (recursively: a field
 # may itself be a collection), so `norm` on a state combines across ranks once.
 _local_sum(f::F, c::AbstractHaloCollection) where {F} = _static_mapreduce(field -> _local_sum(f, field), +, eachfield(c))
@@ -117,7 +131,7 @@ _local_sum(f::F, c::AbstractHaloCollection) where {F} = _static_mapreduce(field 
 # where Base's `dot` throws). Covers `dot` on every backend (MPI included).
 function _local_dot(x, y)
     _check_same_geometry(x, y, "dot")
-    return _local_mapreduce_block((bx, by) -> _interior_dot(parent(bx), parent(by), _interior_range(bx)), +, x, y)
+    return _local_mapreduce_block((bx, by) -> _interior_dot(parent(bx), parent(by), _interior_range(bx), _leading_dims(bx)), +, x, y)
 end
 # A collection's local product is the sum over fields; the tuple broadcast
 # rejects a field-count mismatch, as `dot` on collections does.

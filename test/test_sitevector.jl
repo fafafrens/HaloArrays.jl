@@ -118,7 +118,7 @@ end
             v = @inferred siteview(s, It)
             @test v == q
             @test size(v) == (3,) && eltype(v) == Float64
-            @test parent(v) === s
+            @test parent(v) === values(s)                    # the arrays of the site
         end
 
         # Writes reach the fields; a tuple of arrays works like a NamedTuple.
