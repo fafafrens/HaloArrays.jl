@@ -10,8 +10,8 @@
 #   3. Allocating broadcast (out-of-place)
 #   4. Mixing halo arrays with scalars and plain arrays
 #   5. MultiHaloArray broadcast (per-field dispatch)
-#   6. ThreadedHaloArray broadcast (per-tile dispatch)
-#   7. What is intentionally NOT supported
+#   6. Broadcast on threads (chunks)
+#   7. What broadcast does not do
 # ============================================================
 
 using HaloArrays
@@ -207,29 +207,27 @@ result = state .* 0.5
 println("typeof(result) : ", typeof(result))
 
 # ============================================================
-# 6. ThreadedHaloArray BROADCAST
+# 6. BROADCAST ON THREADS
 # ============================================================
 #
-# ThreadedHaloArray uses a separate broadcast style
-# (ThreadedHaloArrayStyle).  The broadcast is dispatched tile by
-# tile, each tile's interior being updated concurrently on the array's
-# thread backend (`ThreadsBackend` by default).
+# An array built with `chunks=` and a thread backend assigns chunk by
+# chunk: each chunk its rows of the destination and of every operand,
+# on the array's thread backend.
 #
-# From the user's perspective the behaviour is identical to
-# LocalHaloArray — only the execution is parallel.
+# From the user's perspective the behaviour is identical to the serial
+# array: only the execution is parallel.
 
 println()
-println("Section 6 — ThreadedHaloArray broadcast")
+println("Section 6 — Broadcast on threads")
 println("-" ^ 40)
 
-nthreads  = max(1, Threads.nthreads())
-tile_size = (8,)
-tile_dims = (nthreads,)
+nchunks = max(1, Threads.nthreads())
+threads = (; chunks=nchunks, thread_backend=ThreadsBackend())
 
-tu = ThreadedHaloArray(Float64, tile_size, 1; dims=tile_dims, boundary_condition=:periodic)
-tv = ThreadedHaloArray(Float64, tile_size, 1; dims=tile_dims, boundary_condition=:periodic)
+tu = LocalHaloArray(Float64, (8 * nchunks,), 1; boundary_condition=:periodic, threads...)
+tv = similar(tu)               # keeps the chunks
 
-# Fill via broadcast (operates on every tile's interior in parallel)
+# Fill via broadcast (every chunk's cells, in parallel)
 tu .= 1.0
 tv .= 2.0
 
@@ -239,10 +237,8 @@ println("tu .+= tv → max : ", maximum(tu))   # should be 3.0
 result_t = tu .* tv .+ 1.0    # parallel out-of-place
 println("tu*tv+1 → max   : ", maximum(result_t))   # should be 7.0
 
-# A MultiHaloArray of ThreadedHaloArray fields broadcasts the same way: one
-# parallel sweep over the tiles, every field of a tile in the same task:
-tstate = MultiHaloArray(ThreadedHaloArray, Float64, tile_size, 1;
-    dims=tile_dims,
+# A MultiHaloArray of such fields broadcasts the same way, field by field:
+tstate = MultiHaloArray(LocalHaloArray, Float64, (8 * nchunks,), 1; threads...,
     boundary_conditions=(
         a=((Repeating(), Repeating()),),
         b=((Repeating(), Repeating()),),
@@ -254,28 +250,15 @@ println("tstate.a *=2 : ", maximum(tstate.a))   # 6.0
 println("tstate.b *=2 : ", maximum(tstate.b))   # 8.0
 
 # ============================================================
-# 7. WHAT IS INTENTIONALLY NOT SUPPORTED
+# 7. WHAT BROADCAST DOES NOT DO
 # ============================================================
 
 println()
-println("Section 7 — Unsupported patterns")
+println("Section 7 — Halos are not refreshed")
 println("-" ^ 40)
 
-# a) Mixing ThreadedHaloArray and (Local/MPI)HaloArray in one broadcast
-#    is unsupported and throws: a tiled array has no single interior_view,
-#    so the operation fails loudly instead of silently doing the wrong thing.
-println("Mixed-backend broadcast throws:")
-u_loc = LocalHaloArray(Float64, tile_size, 1; boundary_condition=:periodic)
-u_thr = ThreadedHaloArray(Float64, tile_size, 1; dims=(1,), boundary_condition=:periodic)
-try
-    u_loc .= u_thr .+ 1.0
-catch e
-    println("  caught: ", sprint(showerror, e))   # robust for any exception type
-end
-
-# b) Broadcast does NOT refresh halos — you must call synchronize_halo!
+# Broadcast does NOT refresh halos# b) Broadcast does NOT refresh halos — you must call synchronize_halo!
 #    yourself before any stencil that reads ghost cells.
-println()
 println("Correct stencil pattern (halo not implicit in broadcast):")
 println("  1. interior_view(u) .= ...   # or u .= ...  (sets interior)")
 println("  2. synchronize_halo!(u)       # fill ghost cells")

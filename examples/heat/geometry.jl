@@ -154,10 +154,11 @@ function main()
     @printf("polar disk Local:    dt=%.3e  heat content %.12f -> %.12f  (rel. change %.1e)\n",
         dt, b, a, (a - b) / b)
 
-    tu, tb, ta, _ = disk_run(ThreadedHaloArray(Float64, (48, 32), 1; dims=(1, 2), boundary_condition=DISK_BC))
-    diff = maximum(abs.(interior_view(LocalHaloArray(tu)) .- interior_view(lu)))
-    @printf("polar disk Threaded: tiles=%d  heat content %.12f -> %.12f  |threaded − local| = %.2e\n",
-        tile_count(tu), tb, ta, diff)
+    tu, tb, ta, _ = disk_run(LocalHaloArray(Float64, (48, 64), 1; boundary_condition=DISK_BC,
+                                            chunks=2, thread_backend=ThreadsBackend()))
+    diff = maximum(abs.(interior_view(tu) .- interior_view(lu)))
+    @printf("polar disk Threaded: chunks=2  heat content %.12f -> %.12f  |threaded − local| = %.2e\n",
+        tb, ta, diff)
     return nothing
 end
 

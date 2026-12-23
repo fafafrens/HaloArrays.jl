@@ -37,12 +37,12 @@ run_local_advection_diffeq(; nx=256, velocity=1.0, steps=200, cfl=0.4) =
         cfl,
     ))
 
-run_threaded_advection_diffeq(; nx=256, tile_dims=(4,), velocity=1.0, steps=200, cfl=0.4) =
+run_threaded_advection_diffeq(; nx=256, chunks=4, velocity=1.0, steps=200, cfl=0.4) =
     _with_exact_error(_fv_run_threaded_1d(
         fill_advection_initial_condition!,
         solve_advection_diffeq;
         nx,
-        tile_dims,
+        chunks,
         velocity,
         steps,
         cfl,
@@ -77,9 +77,9 @@ function main()
     )
 
     threaded_u, threaded_sol, threaded_info, threaded_m0, threaded_m1, threaded_err =
-        run_threaded_advection_diffeq(; nx, tile_dims=(4,), velocity, steps, cfl)
+        run_threaded_advection_diffeq(; nx, chunks=4, velocity, steps, cfl)
     _fv_root_print_summary(
-        "OrdinaryDiffEq ThreadedHaloArray",
+        "OrdinaryDiffEq LocalHaloArray, 4 chunks",
         threaded_u,
         threaded_sol,
         threaded_info,

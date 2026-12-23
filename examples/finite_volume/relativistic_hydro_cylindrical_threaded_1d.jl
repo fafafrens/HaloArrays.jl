@@ -6,21 +6,21 @@
 #
 # Threaded counterpart of relativistic_hydro_cylindrical_1d.jl. Same physics
 # (ultrarelativistic gas, conserved (N, M, E), geometric source S=-(α/r)(Nv,Mv,M),
-# axis BC), but the state is a ThreadedHaloArray decomposed into tiles along the
-# radius, and the per-cell work (source + flux) runs per tile in parallel.
+# axis BC), but the loops over the state run in chunks of its cells along the
+# radius, one chunk per thread (`chunks=`, `thread_backend=`).
 #
 # What changes versus relativistic_hydro_cylindrical_1d.jl:
-#  * Threading does NOT hide communication — the inter-tile halo exchange is a
-#    synchronous shared-memory copy (no async transfer to overlap). The win is
-#    parallelism of the per-cell loops: `foreach_block` runs the kernel on every
-#    tile, on the state's thread backend.
-#  * Source and flux are done in ONE pass over each tile, after the ghosts are
-#    filled, instead of two passes around a split exchange.
+#  * The array is still one block of storage: the halo refresh is the serial
+#    one. The win is parallelism of the per-cell loops: `foreach_block` runs
+#    the kernel on every chunk, on the state's thread backend.
+#  * The chunks share that storage, and a face writes the two cells it
+#    separates. So the source is one loop (each cell writes itself) and the
+#    flux goes one face colour at a time: two faces of one colour share no cell.
 #  * Each cell's radius needs its GLOBAL index: `global_index(s, I)`, the same
-#    call on a tile, on a single block and on an MPI rank.
-#  * The inter-tile face flux is not double-counted: each tile updates only its
-#    owned cells, so a shared face contributes -F to one tile's last cell and +F
-#    to the neighbour's first cell — exactly conservative.
+#    call on a chunk, on a single block and on an MPI rank.
+#  * A face between two chunks is visited once, by the chunk below it: it
+#    contributes -F to that chunk's last cell and +F to the first cell of the
+#    next one. Exactly conservative.
 #
 # Self-contained: HaloArrays, MPI, Printf, StaticArrays.
 # ============================================================
@@ -122,18 +122,21 @@ end
     return d
 end
 
-# ─── RHS: source + flux, one pass per tile, tiles in parallel ─────────────────
+# ─── RHS: source, then flux by face colour, chunks in parallel ────────────────
 
 function rel_rhs!(du, u, eos, r_min, dr)
-    synchronize_halo!(u)                       # inter-tile copies + axis/outflow BC
+    synchronize_halo!(u)                       # axis/outflow BC
     foreach_block(du, u) do d, s
         set_geometric_source!(d, s, eos, r_min, dr)     # du = S(U, r)
-        e, scale = unit_vector(s, 1), inv(dr)
-        @inbounds for IL in interior_faces(s, 1)        # du += -∂_r F
-            IR = IL + e
-            F  = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
-            siteview(d, IL) .-= F
-            siteview(d, IR) .+= F
+    end
+    scale = inv(dr)
+    for color in 0:1
+        foreach_block(du, u) do d, s
+            @inbounds for (IL, IR) in face_pairs(s, 1, color)   # du += -∂_r F
+                F = scale * rusanov_flux(eos, sitevector(s, IL), sitevector(s, IR))
+                siteview(d, IL) .-= F
+                siteview(d, IR) .+= F
+            end
         end
     end
     return du
@@ -147,7 +150,7 @@ function ssprk2_step!(u, u1, du, eos, r_min, dr, dt)
     return u
 end
 
-# ─── Diagnostics (area-weighted integrals, reduced over the tiles) ────────────
+# ─── Diagnostics (area-weighted integrals, reduced over the chunks) ────────────
 
 # (∫N r dr, ∫E r dr, max |v|) of one block; the radius comes from the global
 # cell index.
@@ -181,14 +184,13 @@ function blast_state(eos, r, r_mid)
     return cons_from_prim(eos, T, μ, 0.0)
 end
 
-function run_cylindrical_blast_threaded(; A=1.0, nx=400, ntiles=max(1, Threads.nthreads()),
+function run_cylindrical_blast_threaded(; A=1.0, nx=400, chunks=max(1, Threads.nthreads()),
         cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, t_end=0.40)
-    nx % ntiles == 0 || error("nx=$nx must be divisible by ntiles=$ntiles")
     eos = UltraRelGas(A)
     dr  = (r_max - r_min) / nx
 
     # Axis (inner): N, E even → reflecting; M odd → antireflecting. Outer: outflow.
-    u  = MultiHaloArray(ThreadedHaloArray, Float64, (nx ÷ ntiles,), 1; dims=(ntiles,),
+    u  = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; chunks, thread_backend=ThreadsBackend(),
         boundary_conditions=(
             N=((:reflecting, :repeating),),
             M=((:antireflecting, :repeating),),
@@ -201,8 +203,8 @@ function run_cylindrical_blast_threaded(; A=1.0, nx=400, ntiles=max(1, Threads.n
     synchronize_halo!(u)
 
     q0, e0, _ = diagnostics(u, eos, r_min, dr)
-    @printf("Relativistic radial blast — cylindrical, THREADED (%d tiles, %d threads)\n",
-        tile_count(u), Threads.nthreads())
+    @printf("Relativistic radial blast — cylindrical, THREADED (%d chunks, %d threads)\n",
+        chunks, Threads.nthreads())
     @printf("  nx=%d  r∈[%.2f,%.2f]  t_end=%.2f\n", nx, r_min, r_max, t_end)
     @printf("  initial  ∫N r dr=%.6f  ∫E r dr=%.6f\n", q0, e0)
 

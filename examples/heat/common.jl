@@ -1,7 +1,7 @@
 using HaloArrays
 
 # Shared pieces of the heat examples. Everything here is written once and runs
-# on a LocalHaloArray, a ThreadedHaloArray and an MPI HaloArray alike.
+# on a LocalHaloArray (in one block or in chunks on threads) and an MPI HaloArray alike.
 
 _as_tuple(x::Number, ::Val{N}) where {N} = ntuple(_ -> x, Val(N))
 _as_tuple(x, ::Val{N}) where {N} = Tuple(x)

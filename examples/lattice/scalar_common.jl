@@ -18,10 +18,11 @@ heatbath_parameters(; mass2=1.0, kappa=1.0) = (;
 # dimension, if the array has one, is a replica index: nothing couples across it.
 @inline neighbor_sum_2d(data, I, e1, e2) = data[I - e1] + data[I + e1] + data[I - e2] + data[I + e2]
 
-# One colour of one field: the same kernel on a LocalHaloArray, on the tiles of
-# a ThreadedHaloArray and on each rank of an MPI HaloArray. `interior_cells(s,
-# color)` is the global checkerboard (parity of the global index), so cells of
-# one colour are independent whatever the decomposition. `rngs` is a PerBlock:
+# One colour of one field: the same kernel on a LocalHaloArray, on its chunks
+# when it is built with `chunks=`, and on each rank of an MPI HaloArray.
+# `interior_cells(s, color)` is the global checkerboard (parity of the global
+# index): a cell of one colour reads only cells of the other, so the blocks may
+# update one colour at the same time, also when they share their storage. `rngs` is a PerBlock:
 # the kernel receives the generator of its block.
 function update_color!(phi::HaloArrays.AbstractSingleHaloArray, rngs::PerBlock, color::Integer, p)
     foreach_block(phi, rngs) do s, rng
@@ -82,16 +83,20 @@ function exact_free_scalar_phi2(n::NTuple{2,<:Integer}, p)
     return total / prod(n)
 end
 
-# One generator per block of the field: a LocalHaloArray and each rank of an MPI
-# HaloArray are one block, a ThreadedHaloArray has one per tile.
-heatbath_rng(phi::LocalHaloArray, seed) = PerBlock(_ -> MersenneTwister(seed), phi)
-heatbath_rng(phi::HaloArray, seed) =
-    PerBlock(_ -> MersenneTwister(seed + MPI.Comm_rank(communicator(phi))), phi)
-heatbath_rng(phi::ThreadedHaloArray, seed) = PerBlock(b -> MersenneTwister(seed + b), phi)
+# One generator per block of the field: a LocalHaloArray has one block per
+# chunk (one by default), and so has each rank of an MPI HaloArray. The stream
+# is seeded with the whole (seed, field, rank, block) tuple, so no two blocks
+# of any field on any rank share one.
+heatbath_stream(seed, field, rank, block) = MersenneTwister(UInt32[seed, field, rank, block])
+heatbath_rng(phi::LocalHaloArray, seed, field=0) = PerBlock(b -> heatbath_stream(seed, field, 0, b), phi)
+function heatbath_rng(phi::HaloArray, seed, field=0)
+    rank = MPI.Comm_rank(communicator(phi))
+    return PerBlock(b -> heatbath_stream(seed, field, rank, b), phi)
+end
 
 function heatbath_rng(fields::MultiHaloArray, seed)
     names = keys(field_storages(fields))
-    rngs = ntuple(i -> heatbath_rng(fields[names[i]], seed + 1000 * i), Val(length(names)))
+    rngs = ntuple(i -> heatbath_rng(fields[names[i]], seed, i), Val(length(names)))
     return NamedTuple{names}(rngs)
 end
 

@@ -49,14 +49,11 @@ function rusanov_flux(UL, UR, dim, gamma)
            0.5 * speed * (UR - UL)
 end
 
-# Conservative face sweep along `dim` on one block: each face subtracts its
-# Rusanov flux from the cell below it and adds it to the cell above, for all
-# four conserved fields at once.
-function apply_hydro_fluxes!(d, s, dim, scale, gamma)
-    e = unit_vector(s, dim)
-
-    @inbounds for IL in interior_faces(s, dim)
-        IR = IL + e
+# Conservative face sweep along `dim` on one block: each face of one colour
+# subtracts its Rusanov flux from the cell below it and adds it to the cell
+# above, for all four conserved fields at once.
+function apply_hydro_fluxes!(d, s, dim, color, scale, gamma)
+    @inbounds for (IL, IR) in face_pairs(s, dim, color)
         F = scale * rusanov_flux(sitevector(s, IL), sitevector(s, IR), dim, gamma)
         siteview(d, IL) .-= F
         siteview(d, IR) .+= F
@@ -65,14 +62,19 @@ function apply_hydro_fluxes!(d, s, dim, scale, gamma)
     return d
 end
 
-# dU/dt = −∂_x F_x − ∂_y F_y: an x sweep and a y sweep on every block.
+# dU/dt = −∂_x F_x − ∂_y F_y: an x sweep and a y sweep on every block. A face
+# writes the two cells it separates, and blocks may share their storage (an
+# array built with `chunks=`), so the faces go one colour at a time: two faces
+# of one colour have no cell in common.
 function ideal_hydro_rhs!(du, u, p, t)
     fill!(du, zero(eltype(du)))
     synchronize_halo!(u)
 
-    foreach_block(du, u) do d, s
-        apply_hydro_fluxes!(d, s, 1, inv(p.dx), p.gamma)
-        apply_hydro_fluxes!(d, s, 2, inv(p.dy), p.gamma)
+    scale = (inv(p.dx), inv(p.dy))
+    for dim in 1:2, color in 0:1
+        foreach_block(du, u) do d, s
+            apply_hydro_fluxes!(d, s, dim, color, scale[dim], p.gamma)
+        end
     end
 
     return du

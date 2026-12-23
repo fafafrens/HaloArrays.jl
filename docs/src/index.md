@@ -3,8 +3,8 @@
 *One halo-array API for serial, shared-memory, and distributed stencil & PDE codes in Julia.*
 
 HaloArrays.jl gives you arrays with **ghost (halo) cells** and a single, uniform
-interface for filling them — whether the data lives in one process, is tiled
-across threads, or is decomposed across MPI ranks. Write a stencil or solver
+interface for filling them — whether the data lives in one process, runs on
+several threads, or is decomposed across MPI ranks. Write a stencil or solver
 once against `interior_view`, `synchronize_halo!`, and global `size`/`axes`
 semantics, and run it **unchanged on any backend**.
 
@@ -14,10 +14,10 @@ validity is predictable and the hot path stays local.
 
 ## Features
 
-- **Three interchangeable backends behind one API**
-  - [`LocalHaloArray`](@ref) — single process, no MPI
-  - [`ThreadedHaloArray`](@ref) — shared memory, tiled across threads
-  - [`HaloArray`](@ref) — distributed over an MPI [`CartesianTopology`](@ref)
+- **One API for serial, threaded and distributed arrays**
+  - [`LocalHaloArray`](@ref) — one block of storage, no MPI; `chunks=` runs its loops on threads
+  - [`HaloArray`](@ref) — distributed over an MPI [`CartesianTopology`](@ref), with the same `chunks=` inside a rank
+  - [`ThreadedHaloArray`](@ref) — shared memory, tiled across threads (the older way to use threads)
 - **Explicit semantics** — global `size`/`axes`, [`interior_size`](@ref)/[`interior_axes`](@ref),
   [`interior_view`](@ref), `parent`; no hidden communication in `getindex`.
 - **Multi-field containers** ([`MultiHaloArray`](@ref) on any backend) that
@@ -25,7 +25,7 @@ validity is predictable and the hot path stays local.
 - **Boundary conditions** — periodic, reflecting, antireflecting, repeating,
   custom, and *coupled* (characteristic) conditions across fields.
 - **Global reductions** — `sum`, `maximum`, `minimum`, `dot`, `norm`, … that
-  Allreduce (MPI) or tile-reduce (threaded) automatically — plus `gather` and HDF5 output.
+  Allreduce (MPI) or reduce over the chunks (threaded) automatically — plus `gather` and HDF5 output.
 - **Cell & face loop helpers** and kernel regions, GPU-ready via KernelAbstractions.
 - **Composes with the ecosystem** — a halo array is an `AbstractArray` with global
   reductions, so it works as an OrdinaryDiffEq state and as the vector in a

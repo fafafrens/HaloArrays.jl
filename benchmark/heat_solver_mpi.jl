@@ -3,6 +3,10 @@ include("heat_solver_common.jl")
 
 using Base.Threads: nthreads
 
+# Explicit heat steps on MPI ranks, and on rank 0 the same global problem on a
+# LocalHaloArray, serial and threaded. "threaded" is that array built with
+# `chunks=` (`--chunks`, default: one per Julia thread) and `ThreadsBackend()`.
+
 function compare_backends!(mpi_u, mpi_tmp, local_u, local_tmp, threaded_u, threaded_tmp,
         problem_size; steps, alpha, dt, dx, comm, rank)
     fill_heat_initial!(mpi_u, problem_size)
@@ -47,7 +51,7 @@ function main()
     local_timer = Symbol(option_string(options, "timer", "manual"))
     local_timer in (:manual, :benchmarktools) || error("--timer must be manual or benchmarktools")
     owned_size_per_rank = option_owned_size(options, nd, 64)
-    tile_dims = option_tuple(options, "tile-dims", nd, 2)
+    chunks = option_chunks(options)
 
     topology = make_periodic_topology(comm, nd)
     problem_size = problem_size_from_topology(owned_size_per_rank, topology.dims)
@@ -62,9 +66,8 @@ function main()
         local_u = LocalHaloArray(Float64, problem_size, halo_width_value; boundary_condition=:periodic)
         local_tmp = similar(local_u)
 
-        threaded_tile_size = tile_size_from_owned_size(problem_size, tile_dims)
-        threaded_u = ThreadedHaloArray(Float64, threaded_tile_size, halo_width_value;
-            dims=tile_dims, boundary_condition=:periodic)
+        threaded_u = LocalHaloArray(Float64, problem_size, halo_width_value; boundary_condition=:periodic,
+            chunks, thread_backend=ThreadsBackend())
         threaded_tmp = similar(threaded_u)
     end
 
@@ -75,7 +78,7 @@ function main()
         println("  ndims:                ", nd)
         println("  MPI owned size/rank:  ", owned_size_per_rank)
         println("  global problem size:  ", problem_size)
-        println("  threaded tile dims:   ", tile_dims)
+        println("  threaded chunks:      ", chunks)
         println("  Julia threads:        ", nthreads())
         println("  halo width:           ", halo_width_value)
         println("  steps per sample:     ", steps)
@@ -100,7 +103,7 @@ function main()
         "ndims" => nd,
         "owned_size_per_rank" => joined_tuple(owned_size_per_rank),
         "global_size" => joined_tuple(problem_size),
-        "tile_dims" => joined_tuple(tile_dims),
+        "chunks" => chunks,
         "threads" => nthreads(),
         "halo_width" => halo_width_value,
         "steps" => steps,

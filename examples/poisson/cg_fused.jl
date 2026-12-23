@@ -39,7 +39,7 @@
 # coordinate-free — which is why the textbook version remains the reference.
 #
 # mapreduce_block is global like `dot` and `norm`: the per-block results are
-# summed over the tiles and, on the MPI backend, over the ranks.
+# summed over the chunks and, on the MPI backend, over the ranks.
 # ============================================================
 
 using HaloArrays
@@ -53,8 +53,8 @@ include("krylov_solvers.jl")        # the textbook cg! we compare against
 # The operator: -∇² with the p·Ap inner product fused in
 # ------------------------------------------------------------
 # Antireflecting (odd) ghosts ⇒ homogeneous Dirichlet ⇒ SPD, so CG applies.
-# The block loop covers every backend: a Local/MPI array is one block, a
-# ThreadedHaloArray has one block per tile, run on its thread backend.
+# The block loop covers every backend: a Local/MPI array is one block, or one
+# block per chunk when it is built with `chunks=`, run on its thread backend.
 
 struct FusedLaplacian{U}
     tmp::U          # halo scratch: the input with refreshed ghosts
@@ -176,10 +176,9 @@ function main(; n = 1024, maxiter = 200)
         Threads.nthreads(), " thread(s)")
     run_case("Local", () -> LocalHaloArray(Float64, (n, n), 1;
             boundary_condition = :antireflecting); n, maxiter)
-    if Threads.nthreads() > 1 && n % Threads.nthreads() == 0
-        nt = Threads.nthreads()
-        run_case("Threaded", () -> ThreadedHaloArray(Float64, (n, n ÷ nt), 1;
-                dims = (1, nt), boundary_condition = :antireflecting); n, maxiter)
+    if Threads.nthreads() > 1
+        run_case("Threaded", () -> LocalHaloArray(Float64, (n, n), 1; boundary_condition = :antireflecting,
+                chunks = Threads.nthreads(), thread_backend = ThreadsBackend()); n, maxiter)
     end
     return nothing
 end

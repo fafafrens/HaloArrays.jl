@@ -5,10 +5,12 @@ using Base.Threads: nthreads
 # `mapreduce`, `all`, `any` on one array and on a 2-field MultiHaloArray.
 # The `mpi_*` cases are collective: every rank runs them and a sample is the
 # maximum over ranks. The `local_*` and `threaded_*` cases are rank-local: they
-# run on rank 0 alone, with the plain timer.
+# run on rank 0 alone, with the plain timer. "threaded" is a LocalHaloArray
+# whose loops run in `--chunks` pieces (default: one per Julia thread) on
+# `ThreadsBackend()`.
 #
-#   julia --project=benchmark -t 4 benchmark/reductions.jl --owned-size=128,128 --tile-dims=2,2
-#   julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --owned-size=128,128 --tile-dims=2,2
+#   julia --project=benchmark -t 4 benchmark/reductions.jl --owned-size=128,128 --chunks=4
+#   julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --owned-size=128,128 --chunks=1
 
 function benchmark_case!(rows, name, f, samples, warmups, metadata; comm=nothing, rank=0)
     sink = Ref{Any}()
@@ -23,9 +25,9 @@ function benchmark_case!(rows, name, f, samples, warmups, metadata; comm=nothing
     return sink[]
 end
 
-function make_threaded_halo(::Val{N}, interior_size, halo_width, tile_dims) where {N}
-    tile_size = tile_size_from_owned_size(interior_size, tile_dims)
-    return ThreadedHaloArray(Float64, tile_size, halo_width; dims=tile_dims, boundary_condition=:periodic)
+function make_threaded_halo(interior_size, halo_width, chunks)
+    return LocalHaloArray(Float64, interior_size, halo_width; boundary_condition=:periodic,
+        chunks, thread_backend=ThreadsBackend())
 end
 
 function main()
@@ -39,7 +41,7 @@ function main()
     samples = option_int(options, "samples", 30)
     warmups = option_int(options, "warmups", 5)
     interior_size = option_owned_size(options, ndims, 64)
-    tile_dims = option_tuple(options, "tile-dims", ndims, 2)
+    chunks = option_chunks(options)
 
     topology = make_periodic_topology(comm, ndims)
 
@@ -47,7 +49,7 @@ function main()
     mpi_v = similar(mpi_u)
     local_u = LocalHaloArray(Float64, interior_size, halo_width; boundary_condition=:periodic)
     local_v = similar(local_u)
-    threaded_u = make_threaded_halo(Val(ndims), interior_size, halo_width, tile_dims)
+    threaded_u = make_threaded_halo(interior_size, halo_width, chunks)
     threaded_v = similar(threaded_u)
 
     for halo in (mpi_u, mpi_v, local_u, local_v, threaded_u, threaded_v)
@@ -65,7 +67,7 @@ function main()
         println("  ndims:       ", ndims)
         println("  owned size:  ", interior_size)
         println("  halo width:  ", halo_width)
-        println("  tile dims:   ", tile_dims)
+        println("  chunks:      ", chunks)
         println("  Julia threads: ", nthreads())
         println("  samples:     ", samples)
         println("  warmups:     ", warmups)
@@ -78,7 +80,7 @@ function main()
         "ndims" => ndims,
         "interior_size" => joined_tuple(interior_size),
         "halo_width" => halo_width,
-        "tile_dims" => joined_tuple(tile_dims),
+        "chunks" => chunks,
         "threads" => nthreads(),
     )
     rows = Dict{String,Any}[]

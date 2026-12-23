@@ -8,10 +8,10 @@
 #     similar, copy, copyto!, fill!, broadcasting,
 #     LinearAlgebra.dot, LinearAlgebra.norm, and mul!(y, A, x)
 #
-# so they run unchanged on a plain Array, a LocalHaloArray, an MPI
-# HaloArray, or a ThreadedHaloArray. Because HaloArrays.jl defines dot/norm
-# as GLOBAL reductions (MPI Allreduce / threaded tile reduce), every solve
-# here is automatically correct across ranks and tiles — no flat vector and
+# so they run unchanged on a plain Array, a LocalHaloArray (in one block or in
+# chunks on threads) or an MPI HaloArray. Because HaloArrays.jl defines dot/norm
+# as GLOBAL reductions (MPI Allreduce / threaded reduce over the chunks), every
+# solve here is automatically correct across ranks and chunks — no flat vector and
 # no special distributed handling. `A` may be a matrix or any object with
 # mul! + size (e.g. a SciMLOperators.FunctionOperator).
 # ============================================================

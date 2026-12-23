@@ -184,14 +184,16 @@ between them falls back to scalar indexing.
 ## With threads
 
 - Threads on one array: `LocalHaloArray(...; chunks=Threads.nthreads(),
-  thread_backend=ThreadsBackend())` (or the same keywords on the MPI `HaloArray`). The halo refresh stays that of one
-  block. Loops that write a neighbour or update in place need colours; the
-  library does not check it.
-- Keep dimension 1 whole: `dims[1] = 1`, balance the rest. Splitting the
-  contiguous axis turns the inter-tile copies into strided gathers.
-- Leave `synchronize_halo!(u)` serial unless a benchmark shows that
-  `threads=true` wins; the edge slabs are thin, and the spawn cost often
-  dominates.
+  thread_backend=ThreadsBackend())`, or the same keywords on the MPI
+  `HaloArray`. The halo refresh stays that of one block. Loops that write a
+  neighbour or update in place need colours; the library does not check it.
+- Write face scatters by colour from the start
+  (`for dim in 1:N, color in 0:1`, `face_pairs(s, dim, color)`): the loop is
+  then correct on one block, on chunks and on ranks, and measured no slower
+  on a serial array.
+- On a `ThreadedHaloArray` (tiles): keep dimension 1 whole, `dims[1] = 1`,
+  and leave `synchronize_halo!(u)` serial unless a benchmark shows that
+  `threads=true` wins.
 - Choose the [`ThreadBackend`](@ref) by per-call overhead: `ThreadsBackend` by
   default, `PolyesterBackend` for many small calls, `SerialBackend` to debug a
   race.

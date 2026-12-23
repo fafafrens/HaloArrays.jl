@@ -5,7 +5,7 @@
 #
 #   julia --project=benchmark benchmark/run_mpi.jl 4                    # exchange_mpi.jl
 #   julia --project=benchmark benchmark/run_mpi.jl 4 reductions.jl --samples=20
-#   julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl --tile-dims=2,1
+#   julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl --chunks=2
 #
 # The script is looked up in this directory first, then as a path. Every rank
 # runs with the project and the thread count of this launcher.

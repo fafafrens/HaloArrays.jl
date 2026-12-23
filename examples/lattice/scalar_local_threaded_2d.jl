@@ -13,13 +13,12 @@ function main()
     print_free_scalar_check("LocalHaloArray", local_phi, local_obs, p)
     print_magnetization_trace("LocalHaloArray", local_history)
 
-    tile_dims = (2, 2)
-    tile_cells = ntuple(d -> n[d] ÷ tile_dims[d], Val(2))
-    threaded_phi = ThreadedHaloArray(Float64, tile_cells, 1; dims=tile_dims, boundary_condition=:periodic)
+    # The same lattice with its loops in four chunks, one generator per chunk.
+    threaded_phi = LocalHaloArray(Float64, n, 1; boundary_condition=:periodic, chunks=4, thread_backend=ThreadsBackend())
     run_heatbath!(threaded_phi, heatbath_rng(threaded_phi, 1234), p; sweeps)
     threaded_obs = observables(threaded_phi)
-    print_observables("ThreadedHaloArray", threaded_phi, threaded_obs)
-    print_free_scalar_check("ThreadedHaloArray", threaded_phi, threaded_obs, p)
+    print_observables("LocalHaloArray, 4 chunks", threaded_phi, threaded_obs)
+    print_free_scalar_check("LocalHaloArray, 4 chunks", threaded_phi, threaded_obs, p)
 
     local_fields = MultiHaloArray(LocalHaloArray, Float64, n, 1;
         boundary_conditions=(phi=:periodic, chi=:periodic))

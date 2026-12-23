@@ -25,9 +25,9 @@
 # The solvers (examples/poisson/krylov_solvers.jl) are coordinate-free: they touch
 # the unknown only through mul!, dot, norm and broadcast, and HaloArrays.jl
 # defines dot/norm as GLOBAL reductions. The operator below is one block loop
-# (foreach_block), which runs on every backend. So swapping LocalHaloArray for
-# a ThreadedHaloArray or an MPI HaloArray in `setup` gives a threaded or a
-# distributed solve with no change to the solvers or to the operator.
+# (foreach_block), which runs on every backend. So building the LocalHaloArray
+# with `chunks=` and a thread backend, or swapping it for an MPI HaloArray, in
+# `setup` gives a threaded or a distributed solve with no change to the solvers or to the operator.
 # ============================================================
 
 using HaloArrays

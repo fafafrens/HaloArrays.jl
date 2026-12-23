@@ -29,6 +29,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   chunks or thread backends.
 
 ### Changed
+- Examples, tutorials, benchmarks and the first pages of the manual use
+  threads through `chunks=` on a `LocalHaloArray`, no longer a
+  `ThreadedHaloArray`. Kernels that scatter over faces (the finite-volume and
+  hydro examples, the two relativistic benchmarks) do it one face colour at a
+  time, so one kernel is correct on one block, on chunks and on ranks;
+  measured no slower serially (ideal hydro 128², 6 steps: 18.3 ms against
+  21.7) and equal to the tiled array on threads (10.0 against 9.7 to 11.1 ms).
+  `tutorials/threaded.jl` is rewritten around chunks. Benchmark options:
+  `--chunks=n` replaces `--tile-dims` (kept only by `ideal_hydro.jl`, which
+  times both, and by `threaded_sync_variants.jl`). The threaded reference
+  numbers in `benchmark/README.md` are still those of the tiled array; a
+  same-day comparison there puts chunks within about 10 % of them.
 - Internal, no behaviour change: places that asked small per-kind helper
   functions or tested a type inside one body are one method per kind of
   array. `CellRanges` (a single array, a collection), the HDF5 writer (a rank

@@ -1,7 +1,7 @@
 # su2_wilson_local_threaded_2d.jl
 #
 # 2D pure SU(2) Wilson plaquette action, checkerboard Metropolis, on a
-# LocalHaloArray and on a ThreadedHaloArray with the same kernel.
+# LocalHaloArray in one block and in chunks on threads, with the same kernel.
 #
 # A link is a unit quaternion, U = a0 I + i a1 σ1 + i a2 σ2 + i a3 σ3, stored
 # as ONE cell: an `SVector{4,Float32}`. The state is a `MultiHaloArray` with a
@@ -62,17 +62,10 @@ function cold_su2_links(FT, block_size::NTuple{2,Int}, halo; kwargs...)
     return U
 end
 
-initialize_su2_links_2d(::Type{LocalHaloArray}, n::NTuple{2,Int}, halo) =
-    cold_su2_links(LocalHaloArray, n, halo)
-
-# The tiles need not match the thread count: the array's thread backend
-# spreads them over the threads there are.
-function initialize_su2_links_2d(::Type{ThreadedHaloArray}, n::NTuple{2,Int}, halo;
-        tile_dims=(1, Base.Threads.nthreads()))
-    all(iszero, n .% tile_dims) ||
-        throw(ArgumentError("problem size $n is not divisible by tile_dims $tile_dims"))
-    return cold_su2_links(ThreadedHaloArray, n .÷ tile_dims, halo; dims=tile_dims)
-end
+# `kwargs` are those of the array: `chunks=` and `thread_backend=` run the
+# loops over the lattice in chunks on threads.
+initialize_su2_links_2d(::Type{LocalHaloArray}, n::NTuple{2,Int}, halo; kwargs...) =
+    cold_su2_links(LocalHaloArray, n, halo; kwargs...)
 
 # ─── Metropolis update ───────────────────────────────────────────────────────
 
@@ -182,20 +175,20 @@ function run_local_su2_wilson_2d(; n=(32, 32), nsweeps=100, measure_every=20,
     return run_sweeps!("local", U, rngs, params; nsweeps, measure_every)
 end
 
-# The Markov chain depends on the tiling: tile `t` draws from its own stream,
-# seeded `seed + t`, so another `tile_dims` (or thread count, through the
-# default) gives other numbers with the same statistics. For a fixed
-# `tile_dims` the run is reproducible whatever the number of threads.
+# The Markov chain depends on the chunks: chunk `b` draws from its own stream,
+# seeded `seed + b`, so another number of chunks (or thread count, through the
+# default) gives other numbers with the same statistics. For a fixed number
+# of chunks the run is reproducible whatever the number of threads.
 function run_threaded_su2_wilson_2d(; n=(32, 32), nsweeps=100, measure_every=20,
         beta=2.0f0, proposal_eps=0.35f0, seed=1234,
-        tile_dims=(1, Base.Threads.nthreads()))
-    U = initialize_su2_links_2d(ThreadedHaloArray, n, 1; tile_dims)
-    rngs = PerBlock(t -> MersenneTwister(seed + t), U)
+        chunks=Base.Threads.nthreads())
+    U = initialize_su2_links_2d(LocalHaloArray, n, 1; chunks, thread_backend=ThreadsBackend())
+    rngs = PerBlock(b -> MersenneTwister(seed + b), U)
     params = SU2WilsonCPUParams(beta=Float32(beta), proposal_eps=Float32(proposal_eps))
 
-    @printf("2D pure SU(2) Wilson Metropolis with ThreadedHaloArray\n")
-    @printf(" lattice: %d x %d tile_dims=%s threads=%d beta=%.4f eps=%.4f\n",
-        n[1], n[2], string(tile_dims), Base.Threads.nthreads(), params.beta, params.proposal_eps)
+    @printf("2D pure SU(2) Wilson Metropolis with LocalHaloArray in chunks\n")
+    @printf(" lattice: %d x %d chunks=%d threads=%d beta=%.4f eps=%.4f\n",
+        n[1], n[2], chunks, Base.Threads.nthreads(), params.beta, params.proposal_eps)
 
     return run_sweeps!("threaded", U, rngs, params; nsweeps, measure_every)
 end

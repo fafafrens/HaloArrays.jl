@@ -70,14 +70,14 @@ mpiexec -n 4 julia --project=examples examples/heat/mpi.jl
 scheme on a `cell_geometry`: the same kernel runs on a uniform Cartesian grid
 (where it reproduces the stencil above to round-off) and on a polar disk with a
 graded radial axis (where it conserves the heat content exactly), on a
-`LocalHaloArray` and a `ThreadedHaloArray`:
+`LocalHaloArray` in one block and in chunks on threads:
 
 ```bash
 julia --project=examples -t 2 examples/heat/geometry.jl
 ```
 
-`heat/local_vs_threaded.jl` solves the same 2-D problem on a `LocalHaloArray` and
-a `ThreadedHaloArray`, both by hand (explicit Euler) and via OrdinaryDiffEq:
+`heat/local_vs_threaded.jl` solves the same 2-D problem on a `LocalHaloArray` in
+one block and with its loops in chunks on threads, both by hand (explicit Euler) and via OrdinaryDiffEq:
 
 ```bash
 julia --project=examples -t 4 examples/heat/local_vs_threaded.jl
@@ -161,7 +161,7 @@ julia --project=examples examples/finite_volume/relativistic_hydro_1d.jl        
 julia --project=examples examples/finite_volume/relativistic_hydro_mu0_1d.jl        # conformal, charge-free (closed form)
 julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_1d.jl        # conserved charge, (T,μ) primitives
 julia --project=examples examples/finite_volume/relativistic_hydro_cylindrical_1d.jl
-julia --project=examples -t 4 examples/finite_volume/relativistic_hydro_cylindrical_threaded_1d.jl   # the same on tiles
+julia --project=examples -t 4 examples/finite_volume/relativistic_hydro_cylindrical_threaded_1d.jl   # the same in chunks on threads
 julia --project=examples examples/finite_volume/relativistic_hydro_repeating_1d.jl     # repeating (outflow) walls
 julia --project=examples examples/finite_volume/relativistic_hydro_Tmu_diffeq_1d.jl    # (T,μ) scheme stepped by OrdinaryDiffEq
 
@@ -192,9 +192,9 @@ mpiexec -n 4 julia --project=examples examples/hydro/mpi_2d.jl
 julia --project=examples examples/hydro/plot_2d.jl   # writes an SVG comparing initial/final fields
 ```
 
-The threaded run picks by default a 2-D tile decomposition with one tile per
-thread; any `tile_dims` that divides the grid works, since the array's thread
-backend spreads the tiles over the threads there are.
+The threaded run is the local array with its loops in one chunk per thread
+(`chunks=`, `thread_backend=ThreadsBackend()`); the kernel is the same, since
+it scatters its fluxes one face colour at a time.
 
 ## Lattice field theory (`lattice/`)
 
@@ -218,11 +218,10 @@ julia --project=examples examples/lattice/phi4_metal_philox_2d.jl
 julia --project=examples examples/lattice/su2_wilson_metal_2d.jl
 ```
 
-2-D pure SU(2) Wilson plaquette Metropolis on the CPU with both `LocalHaloArray`
-and `ThreadedHaloArray`. A gauge link is one cell of type `SVector{4,Float32}`
+2-D pure SU(2) Wilson plaquette Metropolis on the CPU, on a `LocalHaloArray`
+in one block and in chunks on threads. A gauge link is one cell of type `SVector{4,Float32}`
 (a unit quaternion), and the two link directions are the fields `x` and `y` of a
-`MultiHaloArray`; the Metal version uses the same layout. Choose a lattice size
-divisible by the tile grid:
+`MultiHaloArray`; the Metal version uses the same layout:
 
 ```bash
 julia --project=examples examples/lattice/su2_wilson_local_threaded_2d.jl
@@ -260,7 +259,7 @@ preconditioning and reusable workspaces.
 
 `poisson/cg_fused.jl` is the performance counterpoint: the same CG with its six
 per-iteration array sweeps fused into three (the `p·Ap` inner product computed
-inside the stencil sweep; `x`/`r` updates and `‖r‖²` in one pass per tile).
+inside the stencil sweep; `x`/`r` updates and `‖r‖²` in one pass per chunk).
 Fewer memory sweeps and half the task barriers make the threaded backend the
 fastest configuration (1.3–1.4× reproducibly on a laptop at 1024², up to 3×
 when thread placement punishes the unfused version); the script self-checks
@@ -275,8 +274,8 @@ julia --project=examples -t 4 examples/poisson/cg_fused.jl
 `crank_nicolson_2d.jl` evolves a coherent Gaussian wave packet in a 2-D
 harmonic trap. Each Crank–Nicolson step is a complex, matrix-free
 `LinearProblem` solved directly on the halo array with a cached `HaloGMRES`
-workspace. The identical Hamiltonian runs on `LocalHaloArray` and
-`ThreadedHaloArray`; the example checks conservation of probability and energy,
+workspace. The identical Hamiltonian runs on a `LocalHaloArray` in one block
+and in chunks on threads; the example checks conservation of probability and energy,
 the packet's classical circular orbit, and agreement between both backends.
 
 ```bash

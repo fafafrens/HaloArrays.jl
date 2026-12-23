@@ -3,6 +3,10 @@ include("heat_solver_common.jl")
 
 using Base.Threads: nthreads
 
+# Explicit heat steps on a LocalHaloArray, serial and threaded. "threaded" is
+# the same array built with `chunks=` (`--chunks`, default: one per Julia thread)
+# and `ThreadsBackend()`: one block of storage, the stencil loop in chunks.
+
 option_problem_size(options, ndims, default) = option_tuple(options, "size", ndims, default)
 
 function compare_backends!(local_u, local_tmp, threaded_u, threaded_tmp, problem_size;
@@ -32,23 +36,21 @@ function main()
     timer = Symbol(option_string(options, "timer", "manual"))
     timer in (:manual, :benchmarktools) || error("--timer must be manual or benchmarktools")
     problem_size = option_problem_size(options, nd, 64)
-    tile_dims = option_tuple(options, "tile-dims", nd, 2)
+    chunks = option_chunks(options)
     dx = ntuple(d -> 1.0 / problem_size[d], nd)
     dt = stable_heat_dt(alpha, cfl, dx)
 
     local_u = LocalHaloArray(Float64, problem_size, halo_width_value; boundary_condition=:periodic)
     local_tmp = similar(local_u)
 
-    threaded_tile_size = tile_size_from_owned_size(problem_size, tile_dims)
-    threaded_u = ThreadedHaloArray(Float64, threaded_tile_size, halo_width_value;
-        dims=tile_dims, boundary_condition=:periodic)
+    threaded_u = LocalHaloArray(Float64, problem_size, halo_width_value; boundary_condition=:periodic,
+        chunks, thread_backend=ThreadsBackend())
     threaded_tmp = similar(threaded_u)
 
     println("Local/threaded heat solver benchmark")
     println("  ndims:                ", nd)
     println("  problem size:         ", problem_size)
-    println("  threaded tile dims:   ", tile_dims)
-    println("  threaded tile size:   ", threaded_tile_size)
+    println("  threaded chunks:      ", chunks)
     println("  Julia threads:        ", nthreads())
     println("  halo width:           ", halo_width_value)
     println("  steps per sample:     ", steps)
@@ -68,7 +70,7 @@ function main()
     metadata = Dict{String,Any}(
         "ndims" => nd,
         "global_size" => joined_tuple(problem_size),
-        "tile_dims" => joined_tuple(tile_dims),
+        "chunks" => chunks,
         "threads" => nthreads(),
         "halo_width" => halo_width_value,
         "steps" => steps,

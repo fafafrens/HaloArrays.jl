@@ -31,8 +31,8 @@ ic(x) = 0.1 + 0.8 * exp(-50 * (x - 0.5)^2)          # a localized bump
 
 # Backend-agnostic RHS. The stencil is written for one block; `foreach_block`
 # runs it on the single block of a LocalHaloArray or of a distributed HaloArray
-# (this rank's block) and on every tile of a ThreadedHaloArray, on its thread
-# backend. `synchronize_halo!` fills ghosts (also on the ForwardDiff Duals
+# (this rank's block), and on every chunk of one built with `chunks=`, on its
+# thread backend. `synchronize_halo!` fills ghosts (also on the ForwardDiff Duals
 # during the Jacobian-vector products).
 function rhs!(du, u, p, t)
     dx2inv = p
@@ -70,12 +70,12 @@ function main()
     fill_from_global_indices!(I -> ic((I[1] - 0.5) / nx), u_local)
     solve_stiff(u_local, rhs!; nx = nx, label = "LocalHaloArray")
 
-    ntiles = max(2, Threads.nthreads())
-    tile = 64
-    gnx = ntiles * tile
-    u_threaded = ThreadedHaloArray(Float64, (tile,), 1; dims = (ntiles,), boundary_condition = :periodic)
+    chunks = max(2, Threads.nthreads())
+    gnx = 64 * chunks
+    u_threaded = LocalHaloArray(Float64, (gnx,), 1; boundary_condition = :periodic,
+                                chunks, thread_backend = ThreadsBackend())
     fill_from_global_indices!(I -> ic((I[1] - 0.5) / gnx), u_threaded)
-    solve_stiff(u_threaded, rhs!; nx = gnx, label = "ThreadedHaloArray $(ntiles)x$(tile)")
+    solve_stiff(u_threaded, rhs!; nx = gnx, label = "LocalHaloArray, $chunks chunks")
     return nothing
 end
 

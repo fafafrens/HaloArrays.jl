@@ -9,7 +9,7 @@
 #   3. Stencil loops                  (foreach_block; storage and ranges underneath)
 #   4. Worked example: 1-D heat equation
 #   5. Multiple fields                (MultiHaloArray, sitevector / siteview)
-#   6. Threaded arrays                (ThreadedHaloArray)
+#   6. Threads on one array           (chunks=, thread_backend=)
 #   7. Several components per cell    (static cells)
 # ============================================================
 
@@ -82,9 +82,10 @@ println("  2-D mixed BC: size=", interior_size(u2d), " halo=", halo_width(u2d))
 #   b[I], b[I] = v         read / write one cell (I ± e may be a ghost)
 #   global_index(b, I)     where the cell sits in the whole domain
 #
-# A LocalHaloArray (and an MPI HaloArray) is one block; a ThreadedHaloArray has
-# one block per tile, run on its thread backend.  The kernel is the same for
-# all three, which is why every stencil below is written this way.
+# A LocalHaloArray (and an MPI HaloArray) is one block, or one block per chunk
+# of its cells when it is built with `chunks=` (section 6), run on its thread
+# backend.  The kernel is the same, which is why every stencil below is
+# written this way.
 
 section("3 — Stencil loops")
 
@@ -253,36 +254,34 @@ state .*= 3.0
 println("  after .*= 3:  a[1]=", state.a[1], "  b[1]=", state.b[1])
 
 # ============================================================
-# 6. THREADED ARRAYS — ThreadedHaloArray
+# 6. THREADS ON ONE ARRAY — chunks=, thread_backend=
 # ============================================================
-# Tiles the grid across threads; each tile is a padded array with its own
-# ghost layer.  After synchronize_halo!, tiles can be updated in parallel with
-# no further coordination.  Construction takes (tile_size, halo) plus a `dims`
-# tile layout.
+# Two keywords make the loops of a LocalHaloArray run on threads: `chunks`
+# cuts its cells into that many pieces (along the last dimension) and
+# `thread_backend` runs the pieces.  The storage, the ghost layer and
+# synchronize_halo! are those of the serial array.
 #
 # Nothing else changes: heat_step!, gaussian! and evolve_heat from section 4
-# run as they are.  foreach_block hands the kernel one block per tile and runs
-# the tiles on the array's thread backend (thread_backend=, ThreadsBackend()
-# by default).
+# run as they are.  foreach_block hands the kernel one block per chunk; the
+# heat stencil writes only the cell it visits, so the chunks never meet.  (A
+# kernel that writes a neighbour, or updates in place, must run by colour on
+# chunks: see tutorials/threaded.jl.)
 
-section("6 — Threaded arrays (ThreadedHaloArray)")
+section("6 — Threads on one array (chunks)")
 
 function run_heat_1d_threaded(; nx=64, alpha=1.0, nt=200, cfl=0.4,
-        tile_dims=(Base.Threads.nthreads(),))
-    nx % tile_dims[1] == 0 ||
-        throw(ArgumentError("nx must be divisible by tile_dims[1]"))
+        chunks=Base.Threads.nthreads())
+    dx = 1.0 / nx
+    dt = cfl * dx^2 / alpha
 
-    dx        = 1.0 / nx
-    dt        = cfl * dx^2 / alpha
-    tile_size = (nx ÷ tile_dims[1],)
-
-    u = ThreadedHaloArray(Float64, tile_size, 1; dims=tile_dims, boundary_condition=:periodic)
+    u = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:periodic,
+                       chunks, thread_backend=ThreadsBackend())
     gaussian!(u)
     u0max = maximum(u)
     u = evolve_heat(u, alpha, dt, dx, nt)
 
-    @printf("  threaded: nx=%d  tiles=%d  nt=%d  max(u₀)=%.4f  max(u)=%.4f\n",
-        nx, prod(tile_dims), nt, u0max, maximum(u))
+    @printf("  threaded: nx=%d  chunks=%d  nt=%d  max(u₀)=%.4f  max(u)=%.4f\n",
+        nx, chunks, nt, u0max, maximum(u))
     return u
 end
 
