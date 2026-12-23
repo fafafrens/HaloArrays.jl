@@ -2,10 +2,9 @@ include("common.jl")
 
 using Base.Threads: nthreads
 
-# `boundary_condition!` and `synchronize_halo!` per boundary mode. "threaded" is
-# a LocalHaloArray whose loops run in `--chunks` pieces (default: one per Julia
-# thread) on `ThreadsBackend()`. It is one block of storage, so its ghost fill
-# is the one of the `local_*` cases: the two should read the same.
+# `boundary_condition!` and `synchronize_halo!` per boundary mode, on a
+# LocalHaloArray and on an MPI HaloArray. The ghost fill is that of one block
+# of storage and does not depend on `chunks=`, so there is no threaded case.
 
 function boundary_modes(options)
     raw = option_string(options, "modes", "repeating,reflecting,antireflecting,periodic")
@@ -20,11 +19,6 @@ function mode_topology(::Val{N}, comm, mode::Symbol) where {N}
     is_periodic = mode === :periodic
     dims = MPI.Dims_create(MPI.Comm_size(comm), ntuple(_ -> 0, Val(N))) |> Tuple
     return CartesianTopology(comm, Tuple(Int.(dims)); periodic=ntuple(_ -> is_periodic, Val(N)))
-end
-
-function make_threaded_boundary_halo(interior_size, halo_width, chunks, mode::Symbol)
-    return LocalHaloArray(Float64, interior_size, halo_width; boundary_condition=mode,
-        chunks, thread_backend=ThreadsBackend())
 end
 
 function local_case!(rows, name, f, samples, warmups, timer, metadata)
@@ -45,23 +39,16 @@ function mpi_case!(rows, name, f, samples, warmups, metadata; comm, rank)
     return nothing
 end
 
-function run_rank_local_cases!(rows, interior_size, halo_width, chunks, modes, samples, warmups, timer, metadata)
+function run_rank_local_cases!(rows, interior_size, halo_width, modes, samples, warmups, timer, metadata)
     for mode in modes
         local_u = LocalHaloArray(Float64, interior_size, halo_width; boundary_condition=mode)
-        threaded_u = make_threaded_boundary_halo(interior_size, halo_width, chunks, mode)
-
         fill_benchmark_data!(local_u)
-        fill_benchmark_data!(threaded_u)
 
         mode_metadata = merge(copy(metadata), Dict{String,Any}("mode" => string(mode)))
 
         local_case!(rows, "local_$(mode)_boundary_condition", () -> boundary_condition!(local_u),
             samples, warmups, timer, mode_metadata)
         local_case!(rows, "local_$(mode)_synchronize_halo", () -> synchronize_halo!(local_u),
-            samples, warmups, timer, mode_metadata)
-        local_case!(rows, "threaded_$(mode)_boundary_condition", () -> boundary_condition!(threaded_u),
-            samples, warmups, timer, mode_metadata)
-        local_case!(rows, "threaded_$(mode)_synchronize_halo", () -> synchronize_halo!(threaded_u),
             samples, warmups, timer, mode_metadata)
     end
     return nothing
@@ -97,7 +84,6 @@ function main()
     samples = option_int(options, "samples", 30)
     warmups = option_int(options, "warmups", 5)
     interior_size = option_owned_size(options, ndims, 64)
-    chunks = option_chunks(options)
     modes = boundary_modes(options)
     timer = Symbol(option_string(options, "timer", "manual"))
 
@@ -106,13 +92,12 @@ function main()
         println("  ranks:       ", nproc)
         println("  ndims:       ", ndims)
         println("  owned size:  ", interior_size)
-        println("  chunks:      ", chunks)
         println("  Julia threads: ", nthreads())
         println("  halo width:  ", halo_width)
         println("  modes:       ", join(modes, ", "))
         println("  samples:     ", samples)
         println("  warmups:     ", warmups)
-        println("  local/thread timer: ", timer)
+        println("  local timer: ", timer)
         println()
     end
 
@@ -121,13 +106,12 @@ function main()
         "ndims" => ndims,
         "interior_size" => joined_tuple(interior_size),
         "halo_width" => halo_width,
-        "chunks" => chunks,
         "threads" => nthreads(),
     )
     rows = Dict{String,Any}[]
 
     if rank == 0
-        run_rank_local_cases!(rows, interior_size, halo_width, chunks, modes, samples, warmups, timer, metadata)
+        run_rank_local_cases!(rows, interior_size, halo_width, modes, samples, warmups, timer, metadata)
     end
 
     MPI.Barrier(comm)

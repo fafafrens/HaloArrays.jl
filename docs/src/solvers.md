@@ -4,7 +4,7 @@ A halo array can be the **state vector of a matrix-free solve** — an implicit 
 step, or a `LinearProblem` — without ever marshalling its interior to a flat
 `Vector`. The operator is applied through `mul!`, and convergence is judged by
 `dot`/`norm`, which HaloArrays defines as **global reductions** — so the same
-solve is automatically correct across MPI ranks and threaded tiles.
+solve is automatically correct across MPI ranks and threaded chunks.
 
 These solvers live in a package **extension**: the coordinate-free
 [`HaloCG`](@ref)/[`HaloMINRES`](@ref)/[`HaloBiCGStab`](@ref)/[`HaloGMRES`](@ref)/[`HaloFGMRES`](@ref)
@@ -106,7 +106,7 @@ A halo array or a field collection is also a
 [KrylovKit.jl](https://github.com/Jutho/KrylovKit.jl) vector as it is: with
 `KrylovKit` loaded, an extension routes KrylovKit's vector operations to the
 interior broadcasts and the global `dot`/`norm`, so its solvers run on every
-backend, tiled and distributed states included:
+backend, threaded and distributed states included:
 
 ```julia
 using HaloArrays, KrylovKit

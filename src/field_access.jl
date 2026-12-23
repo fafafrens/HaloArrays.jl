@@ -1,9 +1,7 @@
 # Local storage access: no halo exchange or intermediate field-container map.
 # `tile` selects the storage of the boundary fills and of `edge_view` /
-# `ghost_view`: nothing for the whole block, a tile id otherwise.
+# `ghost_view`: nothing or `1`, the whole block.
 @inline _cell_storage(field::_SingleBlock, ::Nothing) = parent(field)
-@inline _cell_storage(field::ThreadedHaloArray, ::Nothing) =
-    throw(ArgumentError("threaded field access requires an explicit tile id"))
 Base.@propagate_inbounds function _cell_storage(field::AbstractSingleHaloArray, tile::Integer)
     @boundscheck 1 <= tile <= tile_count(field) || throw(BoundsError(field, tile))
     return tile_parent(field, tile)
@@ -30,9 +28,7 @@ Array-valued cell elements are preserved as one component, not flattened.
 There are three forms, and they give the same vector:
 
 - on the state, `siteview(state, I)`: a single-block array (`LocalHaloArray`,
-  MPI `HaloArray`) or a collection of them. A [`ThreadedHaloArray`](@ref) has
-  one storage per tile and no site without a tile: it is refused with an
-  `ArgumentError`; use one of the next two forms;
+  MPI `HaloArray`) or a collection of them;
 - on the storage of one tile, `siteview(tile_parent(state, t), I)`: what
   [`tile_parent`](@ref) returns (a padded array, or a tuple or `NamedTuple` of
   them; for a nested state take the sub-collection's entry,
@@ -140,8 +136,7 @@ read each sub-collection, `sitevector(u.c, I)` and `sitevector(u.w, I)`;
 Compiles to one load per field, no allocation, the same code as writing
 `SVector{N}(siteview(state, I))` by hand. The index convention and the three
 forms are those of [`siteview`](@ref): the state form takes single-block
-arrays and collections of them, and refuses a [`ThreadedHaloArray`](@ref),
-which has no site without a tile. `@inbounds` at the call site elides the
+arrays and collections of them. `@inbounds` at the call site elides the
 storage bounds checks.
 
 ```julia
@@ -187,20 +182,15 @@ Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex)
 #     at the end of this file).
 #
 # A halo array is converted at the entry (`_site_storage`): a single block is
-# its padded array, a collection the padded arrays of its fields. A threaded
-# field has one storage per tile and is refused: the loop takes the tile once,
-# `tile_parent(state, t)` or a block, since the compiler cannot hoist that
-# lookup out of a loop that also stores into field arrays.
+# its padded array, a collection the padded arrays of its fields.
 #
 # Site access takes ONE level of fields. A state whose fields are themselves
 # collections is refused: take the sub-collection first,
 # `sitevector(state.c, I)`. One level has one possible component order, the
 # order of the fields.
 @inline _site_storage(u::_SingleBlock) = _site_state(parent(u), field_axes(u))
-_site_storage(::ThreadedHaloArray) = _throw_threaded_site()
 @inline _site_storage(c::AbstractHaloCollection) = _static_map(_field_storage, _fields(c))
 @inline _field_storage(field::_SingleBlock) = parent(field)
-_field_storage(::ThreadedHaloArray) = _throw_threaded_site()
 _field_storage(field) = _throw_nested_site()
 
 # With field axes the storage carries them (`_AxisSite`); without, it is the array.
@@ -220,12 +210,6 @@ _leaf_storage(storage) = _throw_nested_site()               # the storage of a s
 @noinline _throw_nested_site() = throw(ArgumentError(
     "site access takes one level of fields, and this state has fields that are themselves " *
     "collections. Take the sub-collection first: `sitevector(state.c, I)`, `siteview(state.c, I)`."))
-
-@noinline _throw_threaded_site() = throw(ArgumentError(
-    "a ThreadedHaloArray has one storage per tile, so a site needs its tile. Read and write " *
-    "through the storage of one tile, `sitevector(tile_parent(state, t), I)` and " *
-    "`siteview(tile_parent(state, t), I)`, or through a block: " *
-    "`foreach_block(du, u) do d, s ... sitevector(s, I) ... end`."))
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
 # linear form computes one offset per site instead of one per field, which is

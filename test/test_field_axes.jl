@@ -88,8 +88,6 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
     @testset "an array without field axes is unchanged" begin
         a = LocalHaloArray(Float64, (6, 5, 4), (1, 1, 0); boundary_condition=:periodic)   # replicas: a grid dimension of width 0
         @test field_axes(a) === ((), ()) && halo_width(a) === (1, 1, 0)
-        t = ThreadedHaloArray(Float64, (3, 5), 1; dims=(2, 1), boundary_condition=:periodic)
-        @test field_axes(t) === ((), ())
         m = MultiHaloArray((; p=LocalHaloArray(Float64, (6, 5), 1), q=LocalHaloArray(Float64, (6, 5), 1)))
         @test field_axes(m) === ((), ())
     end
@@ -282,10 +280,10 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             d = similar(u); linear!(d, u, full)
             @test (@allocated linear!(d, u, full)) == 0
         end
-        tiles = ThreadedHaloArray(Float64, (6, 5), 1; dims=(2, 2), trailing_axes=3, boundary_condition=:periodic)
+        chunked = LocalHaloArray(Float64, (12, 10), 1; trailing_axes=3, boundary_condition=:periodic, chunks=4, thread_backend=ThreadsBackend())
         block = LocalHaloArray(Float64, (12, 10), 1; trailing_axes=3, boundary_condition=:periodic)
-        for u in (tiles, block); fill_from_global_indices!(I -> sin(sum(I .* (1, 3, 7))), u); synchronize_halo!(u); end
-        @test gather_haloarray(linear!(similar(tiles), tiles, colours)) == gather_haloarray(cartesian!(similar(block), block))
+        for u in (chunked, block); fill_from_global_indices!(I -> sin(sum(I .* (1, 3, 7))), u); synchronize_halo!(u); end
+        @test gather_haloarray(linear!(similar(chunked), chunked, colours)) == gather_haloarray(cartesian!(similar(block), block))
     end
 
     # The geometry is that of the grid: one coordinate per cell, whatever its components.
@@ -305,15 +303,16 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             end
             @test total ≈ 4.0 * length(sitevector(u, first(interior_cells(CellRanges(u)))))
         end
-        tiles = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), leading_axes=3, boundary_condition=((Reflecting(), Reflecting()), (:periodic, :periodic)))
-        g = cell_geometry(tiles, (UniformAxis(0.1, 1.0), UniformAxis(0.0, 2pi)); system=Polar())
+        kw = (; chunks=3, thread_backend=ThreadsBackend())
+        chunked = LocalHaloArray(Float64, (8, 6), 1; leading_axes=3, boundary_condition=((Reflecting(), Reflecting()), (:periodic, :periodic)), kw...)
+        g = cell_geometry(chunked, (UniformAxis(0.1, 1.0), UniformAxis(0.0, 2pi)); system=Polar())
         @test gather_haloarray(g.r) ≈ gather_haloarray(cell_geometry(LocalHaloArray(Float64, (8, 6), 1), (UniformAxis(0.1, 1.0), UniformAxis(0.0, 2pi)); system=Polar()).r)
-        fill!(tiles, 1.0)
-        area = mapreduce_block((s, gb) -> sum(I -> cell_volume(gb, I) * sitevector(s, I)[2], interior_cells(s)), +, tiles, g)
+        fill!(chunked, 1.0)
+        area = mapreduce_block((s, gb) -> sum(I -> cell_volume(gb, I) * sitevector(s, I)[2], interior_cells(s)), +, chunked, g)
         @test area ≈ pi * (1 - 0.1^2)
         # a plain array on the same grid shares the block loop
-        coefficient = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2)); fill!(coefficient, 2.0)
-        @test mapreduce_block((s, c) -> sum(I -> c[I] * sum(sitevector(s, I)), interior_cells(s)), +, tiles, coefficient) == 2.0 * 3 * 48
+        coefficient = LocalHaloArray(Float64, (8, 6), 1; kw...); fill!(coefficient, 2.0)
+        @test mapreduce_block((s, c) -> sum(I -> c[I] * sum(sitevector(s, I)), interior_cells(s)), +, chunked, coefficient) == 2.0 * 3 * 48
     end
 
     # sum, norm and dot run over the leading axes and the first grid dimension
@@ -370,7 +369,7 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
     end
 end
 
-@testset "field axes (ThreadedHaloArray)" begin
+@testset "field axes in chunks" begin
     f(I) = Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I)))
     # ONE kernel: a stencil on all components of a cell
     function stencil!(du, u)
@@ -387,9 +386,9 @@ end
         kw = (; leading_axes=lead, trailing_axes=trail)
         for bc in (:periodic, ((Reflecting(), Repeating()), (Extrapolation(2), Antireflecting())))
             loc = LocalHaloArray(Float64, (8, 12), (2, 1); kw..., boundary_condition=bc)
-            th = ThreadedHaloArray(Float64, (4, 6), (2, 1); dims=(2, 2), kw..., boundary_condition=bc, thread_backend=tb)
+            th = LocalHaloArray(Float64, (8, 12), (2, 1); kw..., boundary_condition=bc, chunks=4, thread_backend=tb)
             @test size(th) == size(loc) && field_axes(th) === (lead, trail) && halo_width(th) === (2, 1)
-            @test tile_count(th) == 4 && tile_size(th) == (lead..., 4, 6, trail...)
+            @test length(PerBlock(identity, th)) == 4 && thread_backend(th) === tb
             fill_from_global_indices!(f, loc); fill_from_global_indices!(f, th)
             @test gather_haloarray(th) == gather_haloarray(loc)
             synchronize_halo!(loc); synchronize_halo!(th)
@@ -401,34 +400,27 @@ end
             @test field_axes(w) === (lead, trail)
             one_entry = (map(_ -> 1, lead)..., 3, 7, map(_ -> 1, trail)...)
             @test th[one_entry...] == loc[one_entry...]
-            # the two single-process layouts convert into each other
-            split = ThreadedHaloArray(loc; dims=(2, 2), thread_backend=tb)
-            @test gather_haloarray(split) == gather_haloarray(loc) && field_axes(split) === (lead, trail)
-            joined = LocalHaloArray(th)
-            @test gather_haloarray(joined) == gather_haloarray(loc) && field_axes(joined) === (lead, trail)
-            @test joined.boundary_condition == loc.boundary_condition
         end
     end
 
-    @testset "grid loops and colours on tiles" begin
-        th = ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 2), leading_axes=3, boundary_condition=:periodic, thread_backend=SerialBackend())
+    @testset "grid loops and colours on chunks" begin
+        th = LocalHaloArray(Float64, (8, 12), 1; leading_axes=3, boundary_condition=:periodic, chunks=4)
         seen = zeros(Int, 8, 12)
         foreach_block(th) do s
             @test length(unit_vector(s, 1)) == 2 && field_axes(s) === ((3,), ())
             for color in 0:1, cells in interior_cells(s, color), I in cells
                 g = global_index(s, I); @test iseven(sum(Tuple(g))) == (color == 0); seen[g] += 1
             end
-            @test length(collect(face_pairs(s, 1))) == 5 * 6 && length(collect(face_pairs(s, 2))) == 4 * 7
         end
         @test all(==(1), seen)
+        # every face once over the chunks, the faces of the boundary included
+        @test mapreduce_block(s -> length(face_pairs(s, 1)), +, th) == 9 * 12
+        @test mapreduce_block(s -> length(face_pairs(s, 2)), +, th) == 8 * 13
         @test_throws ArgumentError unit_vector(th, 3)
-        @test_throws ArgumentError ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 2), leading_axes=0)
-        @test_throws ArgumentError ThreadedHaloArray(LocalHaloArray(Float64, (8, 12), 1; leading_axes=3); dims=(3, 2))
-        @test occursin("field axes: leading (3,), trailing ()", sprint(show, th))
     end
 
-    @testset "no allocation on serial tiles" begin
-        th = ThreadedHaloArray(Float64, (8, 8), 1; dims=(2, 2), leading_axes=4, boundary_condition=:periodic, thread_backend=SerialBackend())
+    @testset "no allocation on chunks run in turn" begin
+        th = LocalHaloArray(Float64, (16, 16), 1; leading_axes=4, boundary_condition=:periodic, chunks=4, thread_backend=SerialBackend())
         d = similar(th); fill!(th, 1.0)
         refresh(u) = (synchronize_halo!(u); nothing)
         kernel(d, u) = (stencil!(d, u); nothing)

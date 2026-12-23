@@ -16,7 +16,7 @@ Fields:
 
 `C` is the communicator type, typically `MPI.Comm` when MPI is loaded.
 """
-struct CartesianTopology{N,C} <: AbstractCartesianTopology{N}
+struct CartesianTopology{N,C}
     nprocs::Int
     dims::NTuple{N,Int}
     global_rank::Int
@@ -41,7 +41,7 @@ end
 
 Return `true` if the topology is active on this process.
 """
-@inline Base.ndims(::AbstractCartesianTopology{N}) where {N} = N
+@inline Base.ndims(::CartesianTopology{N}) where {N} = N
 is_active(cart::CartesianTopology) = cart.active
 
 """

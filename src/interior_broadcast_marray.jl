@@ -11,8 +11,6 @@ Broadcast.BroadcastStyle(::Type{<:MultiHaloArray{T,D}}) where {T,D} = MultiHaloA
 # runs field by field with the array applied to every field.
 Broadcast.BroadcastStyle(::HaloArrayStyle{M}, ::MultiHaloArrayStyle{Ndim}) where {Ndim,M} =
     HaloArrayStyle(Val(max(M, Ndim)))
-Broadcast.BroadcastStyle(::ThreadedHaloArrayStyle{M}, ::MultiHaloArrayStyle{Ndim}) where {Ndim,M} =
-    ThreadedHaloArrayStyle(Val(max(M, Ndim)))
 
 Broadcast.broadcastable(x::MultiHaloArray) = x
 

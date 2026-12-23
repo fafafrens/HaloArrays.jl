@@ -5,7 +5,7 @@ using HaloArrays
 _h5(name) = joinpath(tempdir(), "haloarrays_$(name)_$(getpid()).h5")
 _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
 
-@testset "Local and threaded HDF5 output" begin
+@testset "Local HDF5 output" begin
     @testset "LocalHaloArray: filename form appends and validates" begin
         path = _h5("local"); rm(path; force=true)
         halo = LocalHaloArray(Int, (2, 3), 1; boundary_condition=:repeating)
@@ -70,19 +70,6 @@ _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
         rm(path; force=true)
     end
 
-    @testset "ThreadedHaloArray append: tiles stitched in global order" begin
-        path = _h5("threaded"); rm(path; force=true)
-        halo = ThreadedHaloArray(Int, (2,), 1; dims=(3,), boundary_condition=:repeating)
-        for tile_id in 1:tile_count(halo)
-            interior_view(halo, tile_id) .= (2 * tile_id - 1):(2 * tile_id)
-        end
-        append_haloarray!(path, "field", halo)
-        data = _read(path, "field")
-        @test size(data) == (1, 6)
-        @test vec(data[1, :]) == collect(1:6)
-        rm(path; force=true)
-    end
-
     @testset "MultiHaloArray append: a group with one dataset per field" begin
         path = _h5("multi"); rm(path; force=true)
         mk(dims) = MultiHaloArray((;
@@ -105,10 +92,10 @@ _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
         @test size(_read(path, "state/mom")) == (2, 2, 3)
         rm(path; force=true)
 
-        # threaded fields, and a nested collection
+        # chunked fields, and a nested collection
         path = _h5("multi_nested"); rm(path; force=true)
-        rho = ThreadedHaloArray(Int, (2,), 1; dims=(2,), boundary_condition=:repeating)
-        interior_view(rho, 1) .= [1, 2]; interior_view(rho, 2) .= [3, 4]
+        rho = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating, chunks=2, thread_backend=ThreadsBackend())
+        interior_view(rho) .= [1, 2, 3, 4]
         q1 = LocalHaloArray(Int, (2,), 1; boundary_condition=:repeating)
         q2 = similar(q1)
         interior_view(q1) .= [1, 2]; interior_view(q2) .= [3, 4]
@@ -143,14 +130,6 @@ _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
         append_haloarray!(path, "u", u)
         A = _read(path, "u")
         @test size(A) == (2, 6, 5) && A[2, :, :] == interior_view(u) && 2 .* A[1, :, :] == interior_view(u)
-        rm(path; force=true)
-
-        t = ThreadedHaloArray(Float64, (3, 5), (2, 0); dims=(2, 1), boundary_condition=:periodic)
-        fill_from_global_indices!(I -> Float64(I[1] + 10I[2]), t)
-        append_haloarray!(path, "t", t)
-        t .= 2 .* t
-        append_haloarray!(path, "t", t)
-        @test _read(path, "t") == A
         rm(path; force=true)
     end
 end

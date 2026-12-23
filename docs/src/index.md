@@ -17,7 +17,6 @@ validity is predictable and the hot path stays local.
 - **One API for serial, threaded and distributed arrays**
   - [`LocalHaloArray`](@ref) — one block of storage, no MPI; `chunks=` runs its loops on threads
   - [`HaloArray`](@ref) — distributed over an MPI [`CartesianTopology`](@ref), with the same `chunks=` inside a rank
-  - [`ThreadedHaloArray`](@ref) — shared memory, tiled across threads (the older way to use threads)
 - **Explicit semantics** — global `size`/`axes`, [`interior_size`](@ref)/[`interior_axes`](@ref),
   [`interior_view`](@ref), `parent`; no hidden communication in `getindex`.
 - **Multi-field containers** ([`MultiHaloArray`](@ref) on any backend) that

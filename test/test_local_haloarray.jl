@@ -4,10 +4,10 @@ using HaloArrays
 @testset "out-of-place broadcasts promote the element type" begin
     # copy(bc) built the result with the operand's eltype instead of Base's
     # combine_eltypes: Float32.(u) came back Float64, u .> v held 0.0/1.0, and
-    # u .+ 1im threw an InexactError. On every container kind.
+    # u .+ 1im threw an InexactError. On one block, in chunks and on a collection.
     u = LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic); fill!(u, 1.5)
     v = similar(u); fill!(v, 2.0)
-    t = ThreadedHaloArray(Float64, (3, 4), 1; dims=(2, 1), boundary_condition=:periodic); fill!(t, 1.5)
+    t = LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic, chunks=2, thread_backend=ThreadsBackend()); fill!(t, 1.5)
     tv = similar(t); fill!(tv, 2.0)
     m = MultiHaloArray((; a=u, b=v))
     for (x, y) in ((u, v), (t, tv), (m, m))

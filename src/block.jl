@@ -2,12 +2,7 @@
 # A kernel is written for ONE block: a padded array (or a tuple of them, one
 # per field) and the index ranges of the cells it owns. `foreach_block` runs
 # it on every block of the arrays it is given: once on a Local or MPI array,
-# once per tile, on the array's thread backend, on a threaded one.
-#
-# The block is resolved once, before the kernel's loop starts. That is what
-# makes the loop fast on threaded storage (a tile looked up inside a loop that
-# also stores into the fields is reloaded at every access), and it is why the
-# kernel never sees a tile number.
+# once per chunk of its cells, on the array's thread backend, with `chunks=`.
 
 """
     HaloBlock
@@ -140,14 +135,14 @@ end
 
 # The arrays of one block loop are indexed with the same storage index, so they
 # must place their cells alike: the same owned range (same block size and halo
-# width) and, when threaded, the same tiling and thread backend.
+# width). The first argument says how the loop is cut into
+# chunks and on which thread backend it runs: the storage of each is one block.
 @inline _check_block_layout(u, ::Tuple{}, k) = nothing
 @inline function _check_block_layout(u, others::Tuple, k)
     a = first(others)
     _spatial_interior_range(a) == _spatial_interior_range(u) || throw(DimensionMismatch(
         "block loop: argument $k owns storage cells $(_spatial_interior_range(a)), the first argument " *
         "$(_spatial_interior_range(u)); a storage index would address different cells in the two"))
-    _check_block_tiling(_geometry_field(a), _geometry_field(u), k)
     return _check_block_layout(u, Base.tail(others), k + 1)
 end
 @inline _check_block_argument(ref, ::Tuple{}, k) = nothing
@@ -156,22 +151,6 @@ end
     return _check_block_argument(ref, Base.tail(others), k + 1)
 end
 @inline _check_one_block_argument(ref, a, k) = _check_block_layout(ref, (_block_fields(a),), k)
-@inline _check_block_tiling(a, ref, k) = nothing
-function _check_block_tiling(a::_SingleBlock, ref::_SingleBlock, k)
-    a.loop === ref.loop || throw(DimensionMismatch(
-        "block loop: argument $k runs its loops in $(a.loop), the first argument in $(ref.loop)"))
-    return nothing
-end
-function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
-    _tile_grid(a) == _tile_grid(ref) || throw(DimensionMismatch(
-        "block loop: argument $k has tile grid $(_tile_grid(a)), the first argument $(_tile_grid(ref))"))
-    thread_backend(a) === thread_backend(ref) || throw(ArgumentError(
-        "block loop: argument $k has thread backend $(thread_backend(a)), the first argument $(thread_backend(ref))"))
-    return nothing
-end
-
-# Tiles divide the grid: arrays with different field axes on one grid share their blocks.
-@inline _tile_grid(u::ThreadedHaloArray) = _grid_part(u.topology.dims, field_axes(u))
 
 # What a block loop accepts: arrays, collections, and the geometry of their grid.
 """
@@ -199,8 +178,8 @@ foreach_block(phi, rngs, work) do s, rng, w       # the generator and the buffer
 end
 ```
 
-A `LocalHaloArray` and each rank of an MPI `HaloArray` are one block, a
-`ThreadedHaloArray` has one per tile; the count must match the arrays of the
+A `LocalHaloArray` and each rank of an MPI `HaloArray` have one block per
+chunk (one by default); the count must match the arrays of the
 loop, else the loop is refused before the kernel runs. The kernel gets the
 value itself, so state it replaces (a counter, not a buffer it fills) goes in
 a `Ref`. The values live as long as the `PerBlock`: build it once and a
@@ -227,9 +206,8 @@ const _LoopArgument = Union{_BlockArgument,PerBlock}
 
 # The array that says how a loop is cut: the first argument, or its first field.
 @inline _loop_array(u) = _geometry_field(_block_fields(u))
-# The number of blocks: the tiles of a threaded array, the chunks of one storage.
+# The number of blocks: the chunks of the storage.
 @inline _block_count(u) = _block_count(_loop_array(u))
-@inline _block_count(u::ThreadedHaloArray) = tile_count(u)
 @inline _block_count(u::_SingleBlock) = u.loop.count
 PerBlock(f, u::_BlockArgument) = PerBlock(map(f, 1:_block_count(u)))
 _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) || throw(DimensionMismatch(
@@ -239,13 +217,6 @@ _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) 
 @inline _block(g::CellGeometry, cells::CellRanges, tile, b) =
     CellGeometry(coordinate_system(g), _block(parent(g), cells, tile, b))
 @inline _blocks(arrays::Tuple, cells::CellRanges, tile, b) = map(a -> _block(a, cells, tile, b), arrays)
-
-# What a block is, by the kind of array.
-# One storage per tile (ThreadedHaloArray): block t is tile t, its storage and its cells.
-@inline _foreach_block(f::F, ref::ThreadedHaloArray, arrays) where {F} =
-    tile_foreach(thread_backend(ref), t -> (f(_blocks(arrays, CellRanges(ref, t), t, t)...); nothing), 1:tile_count(ref))
-@inline _mapreduce_block(f::F, op::OP, ref::ThreadedHaloArray, arrays) where {F,OP} =
-    tile_mapreduce(thread_backend(ref), t -> f(_blocks(arrays, CellRanges(ref, t), t, t)...), op, 1:tile_count(ref))
 
 # One storage (a local array, the block of one MPI rank): block b is chunk b of its cells.
 @inline function _foreach_block(f::F, ref::_SingleBlock, arrays) where {F}
@@ -283,8 +254,9 @@ end
 
 Run the kernel `f` once per block, on the arrays' thread backend, passing one
 [`HaloBlock`](@ref) per array in the order the arrays were given. A Local or
-MPI array is one block; a threaded array has one block per tile, and they run
-concurrently, so `f` must only write to the blocks it receives.
+MPI array is one block, or one block per chunk of its cells (`chunks=`). Chunks
+run concurrently and share their storage: a kernel that writes to cells
+other than the ones it loops over runs colour by colour.
 
 The kernel is the same on every backend and never handles a tile number:
 
@@ -309,8 +281,7 @@ foreach_block(dstate, state) do d, s
 end
 ```
 
-The arrays must lay out their cells alike (same block size and halo width, and
-on threaded arrays the same tiling and thread backend), since one storage index
+The arrays must lay out their cells alike (same block size and halo width), since one storage index
 addresses all of them; anything else is refused. Fill the ghost cells with
 [`synchronize_halo!`](@ref) before the loop, as always.
 
@@ -338,7 +309,7 @@ end
 Apply `f` to the blocks of `arrays` and reduce the results with `op` over the
 whole domain; the block-level counterpart of [`foreach_block`](@ref). Like
 `sum` and `mapreduce` it is global: the per-block results are combined over the
-tiles on the arrays' thread backend and, on an MPI array, over the ranks, so
+chunks on the arrays' thread backend and, on an MPI array, over the ranks, so
 every rank must call it and every rank gets the same value.
 
 Use it for what a cell-wise `mapreduce(f, op, u)` cannot express: a reduction

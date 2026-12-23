@@ -5,8 +5,8 @@ A sweep over a halo array is written once, as a kernel on one **block**.
 [`HaloBlock`](@ref) per array: the padded storage of that block together with
 its loop regions. A `LocalHaloArray` or an MPI `HaloArray` is one block, or,
 built with `chunks=`, one block per chunk of its cells, run on its thread
-backend; a `ThreadedHaloArray` has one block per tile. The kernel is the same
-on all of them and never sees a chunk or tile number:
+backend. The kernel is the same
+on all of them and never sees a chunk number:
 
 ```julia
 function laplacian!(du, u, inv_h2)
@@ -51,9 +51,8 @@ face colour        1   0   1   0   1   0   1        mod(IL, 2)
 | [`interior_cell_window`](@ref)`(s[, color])`, [`interior_face_window`](@ref)`(s, d[, color])`, [`linear_cell_window`](@ref)`(s[, color])` | the launch windows of [Kernel windows](@ref) |
 
 The arrays of one call are indexed with the same storage index, so they must
-lay out their cells alike: the same block size and halo width, and on threaded
-arrays the same tiling and thread backend. Anything else is refused before the
-kernel runs. Blocks of a threaded array run concurrently, so a kernel writes
+lay out their cells alike: the same block size and halo width. Anything else is refused before the
+kernel runs. The chunks of a threaded array run concurrently, so a kernel writes
 only to the blocks it receives.
 
 ## Cell loops
@@ -65,7 +64,7 @@ source term, anything that reads neighbours and writes a different array.
 
 When a term depends on where the cell is, ask the block:
 [`global_index`](@ref)`(s, I)` is the position in the whole domain, the same on
-one block, on every tile and on every rank.
+one block, on every chunk and on every rank.
 
 ```julia
 foreach_block(u) do s
@@ -86,7 +85,7 @@ reading only the other.
 
 A cell's colour is the parity of its **global** index, `mod(sum(I), 2)` with
 `I` the global index tuple. Global, not storage, so that the colouring is one
-continuous checkerboard across rank and tile seams: the ghost cells a block
+continuous checkerboard across rank and chunk seams: the ghost cells a block
 receives from its neighbour have the colour they have in the neighbour.
 
 [`interior_cells`](@ref)`(s, color)` returns the cells of one colour, `0` or
@@ -111,7 +110,7 @@ end
 The colour loop is **outside** `foreach_block`, and the synchronisation
 between the colours is part of the method: after colour 0 is updated on every
 block, colour 1 reads colour-0 neighbours, some of which sit in the ghost
-cells and were updated by another rank or tile. Only an update that reads no
+cells and were updated by another rank. Only an update that reads no
 neighbour may loop over both colours inside one block.
 
 ## Face loops
@@ -173,7 +172,7 @@ end
 
 Each face is still visited once: an inner chunk leaves the face below its
 first row to the chunk below. The same loop is correct on every other array
-(one block, tiles, ranks), so a kernel written by colour runs everywhere.
+(one block, ranks), so a kernel written by colour runs everywhere.
 
 ## Several fields at one cell
 
@@ -233,7 +232,7 @@ end
 ## Reductions
 
 [`mapreduce_block`](@ref)`(f, op, arrays...)` applies `f` to every block and
-reduces the results with `op` over the whole domain: over the tiles and, on
+reduces the results with `op` over the whole domain: over the chunks and, on
 MPI, over the ranks, like `sum` and `mapreduce`. Every rank calls it and every
 rank gets the same value. Use it for what a cell-wise `mapreduce(f, op, u)`
 cannot express: a reduction that reads neighbours or several fields, or
@@ -281,7 +280,7 @@ that needs only the geometry takes only the geometry.
 
 ## State of a block
 
-Blocks of a threaded array run at the same time, so a kernel must not share a
+The chunks of a threaded array run at the same time, so a kernel must not share a
 random number generator or a scratch buffer with the kernels of the other
 blocks. A [`PerBlock`](@ref) holds one value for each block; pass it after
 the arrays and the kernel receives the value of its block:
@@ -305,7 +304,7 @@ end
 The values are built once, outside the loop, so a buffer costs no allocation
 per sweep. A `LocalHaloArray` and each MPI rank are one block (seed by rank
 yourself, `seed + MPI.Comm_rank(comm)`), or one per chunk when built with
-`chunks=`; a `ThreadedHaloArray` has one per tile. The random stream therefore follows the decomposition: for numbers that
+`chunks=`. The random stream therefore follows the decomposition: for numbers that
 do not depend on it, key a counter-based generator on
 [`global_index`](@ref)`(s, I)`, as in [Global position in a kernel](@ref).
 [`mapreduce_block`](@ref) takes a `PerBlock` in the same way.
@@ -420,7 +419,7 @@ linear form matched hand-written per-field access.
 Every cell window carries the block's offset between storage and global
 coordinates, so [`global_cell_index`](@ref)`(region, J)` is the position of the
 work item's cell in the whole domain, the value `interior_to_global_index`
-gives on the host. It is the same on one block, on every tile and on every MPI
+gives on the host. It is the same on one block and on every MPI
 rank. Use it for whatever must not depend on the decomposition: a coefficient
 that varies in space, or the counter of a counter-based random number
 generator, so that a Monte Carlo run gives the same fields on 1 or 4 ranks.
@@ -463,8 +462,9 @@ and the check returns `true`.
 
 ## Ranges and storage by hand
 
-A block is two things you can also take yourself: the storage of one tile,
-[`tile_parent`](@ref)`(u, t)` (`parent(u)` for a single-block array), and its
+A block is two things you can also take yourself: the storage,
+`tile_parent``(u, t)` (a `LocalHaloArray` and each MPI rank is one
+tile, `t = 1`, and this is `parent(u)`), and its
 ranges, [`CellRanges`](@ref)`(u, t)` and [`FaceRanges`](@ref)`(u)`.
 `parent(s)`, `CellRanges(s)` and `FaceRanges(s)` return them from a block.
 Every helper of this page takes the ranges where it takes a block
@@ -474,7 +474,7 @@ Every helper of this page takes the ranges where it takes a block
 page is, written by hand:
 
 ```julia
-tile_foreach(u) do t                               # 1:tile_count(u), on the thread backend
+tile_foreach(u) do t                               # 1:tile_count(u), that is, once
     s, d = tile_parent(u, t), tile_parent(du, t)
     e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
     @inbounds for I in interior_cells(CellRanges(u, t))
@@ -483,10 +483,6 @@ tile_foreach(u) do t                               # 1:tile_count(u), on the thr
 end
 ```
 
-This is the layer `foreach_block` is built on. It has no advantage in speed,
-and new code has no reason to start here. If you do write it, build the
-ranges per tile and look the tile up once, outside the cell loop: on a
-`ThreadedHaloArray`, `sitevector(state, I)` on the collection has no storage
-to address and throws, and a loop that looked its tile up at every access
-would reload it after every store (a 2-D relativistic flux loop ran 2.7 times
-slower that way).
+This is the layer under `foreach_block`. It has no advantage in speed, it
+does not run in chunks, and new code has no reason to start here. If you do
+write it, take the storage once, outside the cell loop.

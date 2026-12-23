@@ -120,8 +120,6 @@ end
         # Mirror at halo 2 reads two interior cells: interior 1 is rejected, interior 2 accepted
         @test_throws ArgumentError synchronize_halo!(LocalHaloArray(Float64, (1,), 2; boundary_condition = Mirror(1)))
         @test synchronize_halo!(LocalHaloArray(Float64, (2,), 2; boundary_condition = Mirror(1))) isa LocalHaloArray
-        # same on a threaded tile (tiles of 1 cell, halo 2)
-        @test_throws ArgumentError synchronize_halo!(ThreadedHaloArray(Float64, (1,), 2; dims = (2,), boundary_condition = Mirror(-1)))
         # Repeating only needs the wall cell
         @test synchronize_halo!(LocalHaloArray(Float64, (1,), 2; boundary_condition = Repeating())) isa LocalHaloArray
     end
@@ -154,15 +152,9 @@ end
         @test HaloArrays.ghost_origin(u, Side(2), Dim(1)) == CartesianIndex(5, 1)   # high-x: x=N+1
         @test HaloArrays.ghost_origin(u, Side(1), Dim(2)) == CartesianIndex(1, 0)   # low-y:  y=0
         @test HaloArrays.ghost_origin(u, Side(2), Dim(2)) == CartesianIndex(1, 5)   # high-y: y=N+1
-        # a ThreadedHaloArray needs the tile
-        t = ThreadedHaloArray(Float64, (4, 4), 1; dims=(2, 2), boundary_condition=:repeating)
-        @test_throws ArgumentError HaloArrays.ghost_origin(t, Side(2), Dim(1))
-        @test HaloArrays.ghost_origin(t, Side(2), Dim(1), 1) == CartesianIndex(5, 1)   # tile size is (4, 4): tile 1 high-x ghost at x=5
-        @test HaloArrays.ghost_origin(t, Side(2), Dim(1), 2) == CartesianIndex(9, 1)   # tile 2 (x-coord 2): x=9
-        @test HaloArrays.ghost_origin(t, Side(1), Dim(2), 2) == CartesianIndex(5, 0)
     end
 
-    @testset "global_index: position-dependent rule, Local vs 2x2 Threaded" begin
+    @testset "global_index: position-dependent rule" begin
         f(I) = 1000 * I[1] + I[2]
         rule = (u, k) -> Float64(f(Tuple(global_index(u))))
         ul = LocalHaloArray(Float64, (4, 4), 1; boundary_condition = rule)
@@ -170,35 +162,9 @@ end
         @test parent(ul)[1, 2] == f((0, 1))          # low-x ghost of global cell (1,1): x=0, y=1
         @test parent(ul)[6, 5] == f((5, 4))          # high-x ghost: x=N+1
         @test parent(ul)[3, 1] == f((2, 0))          # low-y ghost: y=0
-        ut = ThreadedHaloArray(Float64, (2, 2), 1; dims = (2, 2), boundary_condition = rule)
-        for t in 1:tile_count(ut); interior_view(ut, t) .= 0.0; end
-        boundary_condition!(ut)
-        vals(u::LocalHaloArray) = sort([v for d in 1:2, s in 1:2 for v in vec(ghost_view(u, Side(s), Dim(d)))])
-        vals(u::ThreadedHaloArray) = sort([v for t in 1:tile_count(u), d in 1:2, s in 1:2 if neighbor_tile_id(u, t, d, s) == 0
-                                           for v in vec(ghost_view(u, Side(s), Dim(d), t))])
-        @test vals(ut) == vals(ul)
     end
 
-    @testset "rules on tiles and vector elements" begin
-        # threaded: physical faces only, same values as the Local block
-        x = rand(6, 6)                                   # the 6×6 interior, 2×2 tiles of 3×3
-        bcs = ((Mirror(-1), Extrapolation(1)), (DirichletRule(1.0), Repeating()))
-        ul = LocalHaloArray(Float64, (6, 6), 1; boundary_condition = bcs)
-        interior_view(ul) .= x; synchronize_halo!(ul)
-        ut = ThreadedHaloArray(Float64, (3, 3), 1; dims = (2, 2), boundary_condition = bcs)
-        for t in 1:tile_count(ut)
-            c = HaloArrays.tile_coordinates(ut, t)
-            interior_view(ut, t) .= x[(c[1]-1)*3+1:(c[1]-1)*3+3, (c[2]-1)*3+1:(c[2]-1)*3+3]
-        end
-        synchronize_halo!(ut)
-        for t in 1:tile_count(ut), d in 1:2, s in 1:2
-            neighbor_tile_id(ut, t, d, s) == 0 || continue
-            c = HaloArrays.tile_coordinates(ut, t)
-            g = ghost_view(ut, Side(s), Dim(d), t)
-            r = ghost_view(ul, Side(s), Dim(d))
-            off = d == 1 ? (c[2]-1)*3 : (c[1]-1)*3
-            @test vec(g) ≈ vec(d == 1 ? r[:, off+1:off+3] : r[off+1:off+3, :])
-        end
+    @testset "rules on vector elements" begin
         # SVector elements: the rule's arithmetic is the element type's
         v = LocalHaloArray(SVector{2,Float64}, (5,), 1; boundary_condition = ((Mirror(-1), Extrapolation(1)),))
         interior_view(v) .= [SVector(i, 2i) for i in 1.0:5.0]

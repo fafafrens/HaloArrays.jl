@@ -16,8 +16,7 @@ end
     # style that way when it wins over another one. Before, only N == M was
     # defined, so a collection (D = spatial + 1) mixed with a single array died
     # in a MethodError.
-    for S in (HaloArrays.HaloArrayStyle, HaloArrays.ThreadedHaloArrayStyle,
-              HaloArrays.MultiHaloArrayStyle)
+    for S in (HaloArrays.HaloArrayStyle, HaloArrays.MultiHaloArrayStyle)
         @test S{2}(Val(3)) === S{3}()
         @test S(Val(2)) === S{2}()
     end
@@ -33,17 +32,17 @@ end
     # Out of place, Base's instantiate rejects the 3-D/2-D operand axes before
     # any HaloArrays code runs: only the in-place form is supported.
     @test_throws DimensionMismatch m .+ u
-    # The same on the threaded backend (its style needs its own rule against collections).
-    t = ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 1), boundary_condition=:periodic)
-    fill!(t, 2.0)
-    tm = MultiHaloArray(ThreadedHaloArray, Float64, (2, 3), 1; dims=(2, 1), fields=(:a, :b), boundary_condition=:periodic)
-    fill!(tm, 1.0)
-    tw = similar(tm)
-    tw .= tm .+ t
-    @test all(==(3.0), gather_haloarray(tw.a)) && all(==(3.0), gather_haloarray(tw.b))
-    tw .= t .* tm .- 1
-    @test all(==(1.0), gather_haloarray(tw.b))
-    @test_throws DimensionMismatch tm .+ t
+    # The same in chunks, on threads.
+    kw = (; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend())
+    c = LocalHaloArray(Float64, (4, 3), 1; kw...)
+    fill!(c, 2.0)
+    cm = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), kw...)
+    fill!(cm, 1.0)
+    cw = similar(cm)
+    cw .= cm .+ c
+    @test all(==(3.0), interior_view(cw.a)) && all(==(3.0), interior_view(cw.b))
+    cw .= c .* cm .- 1
+    @test all(==(1.0), interior_view(cw.b))
 end
 
 @testset "MultiHaloArray" begin
@@ -158,63 +157,43 @@ end
     @test field_storages(local_fields).rho === parent(local_fields.arrays.rho)
     @test keys(field_storages(local_fields)) == keys(local_fields.arrays)
 
-    threaded_fields = MultiHaloArray(ThreadedHaloArray, Int, (3,), 1;
-        dims=(2,),
+    # the same collection in chunks, on threads
+    chunked_fields = MultiHaloArray(LocalHaloArray, Int, (6,), 1; chunks=2, thread_backend=ThreadsBackend(),
         boundary_conditions=(; rho=:repeating, mom=:repeating))
-    interior_view(threaded_fields.arrays.rho, 1) .= [1, 2, 3]
-    interior_view(threaded_fields.arrays.rho, 2) .= [4, 5, 6]
-    interior_view(threaded_fields.arrays.mom, 1) .= [10, 20, 30]
-    interior_view(threaded_fields.arrays.mom, 2) .= [40, 50, 60]
+    interior_view(chunked_fields.arrays.rho) .= [1, 2, 3, 4, 5, 6]
+    interior_view(chunked_fields.arrays.mom) .= [10, 20, 30, 40, 50, 60]
+    blocks(x) = length(PerBlock(identity, x))
+    @test blocks(chunked_fields) == 2 && thread_backend(chunked_fields) === ThreadsBackend()
 
-    @test threaded_fields isa MultiHaloArray
-    @test threaded_fields isa AbstractArray{Int,2}
-    @test threaded_fields[:rho] isa ThreadedHaloArray
-    @test size(threaded_fields) == (2, 6)
-    @test interior_axes(threaded_fields) == map(Base.OneTo, interior_size(threaded_fields))
-    @test interior_size(threaded_fields) == (2, 6)
+    shifted_chunked = chunked_fields .+ 3
+    @test shifted_chunked isa MultiHaloArray && blocks(shifted_chunked) == 2
+    @test collect(interior_view(shifted_chunked.arrays.rho)) == [4, 5, 6, 7, 8, 9]
+    @test collect(interior_view(shifted_chunked.arrays.mom)) == [13, 23, 33, 43, 53, 63]
 
-    shifted_threaded = threaded_fields .+ 3
-    @test shifted_threaded isa MultiHaloArray
-    @test shifted_threaded.arrays.rho isa ThreadedHaloArray
-    @test collect(interior_view(shifted_threaded.arrays.rho, 1)) == [4, 5, 6]
-    @test collect(interior_view(shifted_threaded.arrays.rho, 2)) == [7, 8, 9]
-    @test collect(interior_view(shifted_threaded.arrays.mom, 1)) == [13, 23, 33]
-    @test collect(interior_view(shifted_threaded.arrays.mom, 2)) == [43, 53, 63]
+    chunked_dest = similar(chunked_fields)
+    chunked_dest .= chunked_fields .+ shifted_chunked
+    @test collect(interior_view(chunked_dest.arrays.rho)) == [5, 7, 9, 11, 13, 15]
+    @test collect(interior_view(chunked_dest.arrays.mom)) == [23, 43, 63, 83, 103, 123]
 
-    threaded_dest = similar(threaded_fields)
-    threaded_dest .= threaded_fields .+ shifted_threaded
-    @test collect(interior_view(threaded_dest.arrays.rho, 1)) == [5, 7, 9]
-    @test collect(interior_view(threaded_dest.arrays.rho, 2)) == [11, 13, 15]
-    @test collect(interior_view(threaded_dest.arrays.mom, 1)) == [23, 43, 63]
-    @test collect(interior_view(threaded_dest.arrays.mom, 2)) == [83, 103, 123]
+    chunked_copy = similar(chunked_fields)
+    @test copyto!(chunked_copy, chunked_fields) === chunked_copy
+    @test all(name -> parent(chunked_copy.arrays[name]) == parent(chunked_fields.arrays[name]), keys(chunked_fields.arrays))
 
-    threaded_copy = similar(threaded_fields)
-    @test copyto!(threaded_copy, threaded_fields) === threaded_copy
-    for name in keys(threaded_fields.arrays), tile_id in 1:tile_count(threaded_fields)
-        @test tile_parent(threaded_copy.arrays[name], tile_id) ==
-              tile_parent(threaded_fields.arrays[name], tile_id)
-    end
-
-    threaded_zero = zero(threaded_fields)
-    @test threaded_zero isa MultiHaloArray
-    @test fill!(threaded_zero, -3) === threaded_zero
+    chunked_zero = zero(chunked_fields)
+    @test chunked_zero isa MultiHaloArray && blocks(chunked_zero) == 2
+    @test fill!(chunked_zero, -3) === chunked_zero
     # fill! is interior-only; ghosts are refreshed by synchronize_halo!
-    for field in values(threaded_zero.arrays), tile_id in 1:tile_count(threaded_zero)
-        @test all(==(-3), interior_view(field, tile_id))
-    end
+    @test all(field -> all(==(-3), interior_view(field)), values(chunked_zero.arrays))
 
-    resized_threaded = similar(threaded_fields, Float32, (2, 8))
-    @test resized_threaded isa MultiHaloArray
-    @test eltype(resized_threaded) === Float32
-    @test size(resized_threaded) == (2, 8)
-    @test tile_size(resized_threaded) == (4,)
-    @test_throws DimensionMismatch similar(threaded_fields, Float32, (3, 8))
+    resized_chunked = similar(chunked_fields, Float32, (2, 8))
+    @test resized_chunked isa MultiHaloArray && blocks(resized_chunked) == 2
+    @test eltype(resized_chunked) === Float32
+    @test size(resized_chunked) == (2, 8)
+    @test_throws DimensionMismatch similar(chunked_fields, Float32, (3, 8))
 
-    synchronize_halo!(threaded_fields)
-    @test tile_parent(threaded_fields.arrays.rho, 1) == [1, 1, 2, 3, 4]
-    @test tile_parent(threaded_fields.arrays.rho, 2) == [3, 4, 5, 6, 6]
-    @test tile_parent(threaded_fields.arrays.mom, 1) == [10, 10, 20, 30, 40]
-    @test tile_parent(threaded_fields.arrays.mom, 2) == [30, 40, 50, 60, 60]
+    synchronize_halo!(chunked_fields)
+    @test parent(chunked_fields.arrays.rho) == [1, 1, 2, 3, 4, 5, 6, 6]
+    @test parent(chunked_fields.arrays.mom) == [10, 10, 20, 30, 40, 50, 60, 60]
 
     q_arrays = [HaloArray(Float64, (3, 2), 1, topology; boundary_condition=:repeating) for _ in 1:2]
     for c in eachindex(q_arrays)
@@ -343,18 +322,12 @@ end
     _allocation_free(f::F, args...) where {F} =
         (a = args; _calls(f, 1, a); @allocated(_calls(f, 1, a)) == @allocated(_calls(f, 1000, a)))
 
-    for backend in (:local, :threaded)
-        if backend === :local
-            v   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-            w   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
-            rho = LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic)
-            tile = 1
-        else
-            v   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-            w   = MultiHaloArray(ThreadedHaloArray, Float64, (6, 2), 1; dims=(1, 2), fields=ntuple(k -> Symbol(:w, k), 6), boundary_condition=:periodic)
-            rho = ThreadedHaloArray(Float64, (6, 2), 1; dims=(1, 2), boundary_condition=:periodic)
-            tile = 2
-        end
+    for chunks in (1, 2)                         # one block, and two chunks on threads
+        kw = (; boundary_condition=:periodic, chunks, thread_backend=ThreadsBackend())
+        v   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=(:a, :b, :c, :d), kw...)
+        w   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=ntuple(k -> Symbol(:w, k), 6), kw...)
+        rho = LocalHaloArray(Float64, (6, 4), 1; kw...)
+        tile = 1
         r = MultiHaloArray((; rho, v, w))       # 1 + 4 + 6 leaves
         @test r isa MultiHaloArray
         @test ndims(r) == 3 && size(r) == (11, 6, 4) && length(r) == 11 * 24
@@ -377,9 +350,9 @@ end
         @test_throws ArgumentError siteview(tile_parent(r, tile), I)
         q = siteview(tile_parent(v, tile), I)
         @test size(q) == (4,)
-        @test collect(q) == [r[k, 1, 1 + (backend === :threaded ? 2 : 0)] for k in 2:5]
+        @test collect(q) == [r[k, 1, 1] for k in 2:5]
         q[4] = 42.0
-        @test v.d[1, 1 + (backend === :threaded ? 2 : 0)] == 42.0
+        @test v.d[1, 1] == 42.0
         sitesum(s, I) = sum(siteview(s, I))
         @test _allocation_free(sitesum, tile_parent(v, tile), I)
 
@@ -430,8 +403,7 @@ _bc_scale!(u) = (u .*= 2.0; nothing)
     states = (
         k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                             fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
-        k -> MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
-                            thread_backend=SerialBackend(),
+        k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1; chunks=2, thread_backend=SerialBackend(),
                             fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
     )
     for mk in states, k in (1, 3, 4, 11, 16)
@@ -473,8 +445,7 @@ _ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))
     states = (
         k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                             fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
-        k -> MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
-                            thread_backend=SerialBackend(),
+        k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1; chunks=2, thread_backend=SerialBackend(),
                             fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
     )
     for mk in states, k in (11, 32)

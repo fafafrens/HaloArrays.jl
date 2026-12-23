@@ -4,42 +4,42 @@ using HaloArrays
 
 struct NoSizeHalo <: HaloArrays.AbstractSingleHaloArray{Float64,2} end
 
-@testset "shape contract: size is the one primitive, threads= is accepted everywhere" begin
+@testset "shape contract: size is the one primitive" begin
     u = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
     fill!(u, 2.0)
     @test size(u) == (4, 3) && size(u, 3) == 1 && axes(u, 3) == Base.OneTo(1) && length(u) == 12
     @test_throws MethodError size(NoSizeHalo())   # a kind without _global_size errors cleanly
     new = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
     @test propertynames(new) == (:a, :b) && size(new, 4) == 1 && length(new) == 24
-    t = ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 1), boundary_condition=:periodic)
-    fill!(t, 1.0)
-    @test synchronize_halo!(t; threads=true) === t
-    @test synchronize_halo!(u; threads=true) === u          # accepted and ignored off-thread
-    @test synchronize_halo!(new; threads=true) === new
+    @test synchronize_halo!(u) === u
+    @test synchronize_halo!(new) === new
+    @test_throws MethodError synchronize_halo!(u; threads=true)   # the keyword went with the tiled array
 end
 
 @testset "show for every array kind" begin
     # The pretty printers were never exercised; a stale field or accessor in
     # them only surfaced in a REPL. Check they run and name the essentials.
     u = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
-    t = ThreadedHaloArray(Int, (2, 3), 1; dims=(6, 1), boundary_condition=:repeating)   # more tiles than are shown
     h = HaloArray(Float64, (4, 3), 1, CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(true, true)); boundary_condition=:periodic)
     m = MultiHaloArray((; rho=u, p=copy(u)))
     plain(x) = repr(MIME("text/plain"), x)
     @test occursin("storage size: (6, 5), halo width: (1, 1)", plain(u))
-    @test occursin("global size : (12, 3)", plain(t)) && occursin("6 (layout (6, 1))", plain(t)) && occursin("more tile", plain(t))
     @test occursin("HaloArray (storage size: (6, 5), halo width: (1, 1)", plain(h)) && occursin("topology", plain(h))
     @test !occursin("topology", plain(u))                      # one show method, the topology line only on HaloArray
     @test occursin("MultiHaloArray", plain(m))
-    @test occursin("global size (4, 3)", repr(u)) && occursin("6 tiles of (2, 3)", repr(t)) && occursin("global size (4, 3)", repr(h))
+    @test occursin("global size (4, 3)", repr(u)) && occursin("global size (4, 3)", repr(h))
 end
 
 @testset "public API exports" begin
     ha = HaloArray(Float64, (5,), 2; boundary_condition=:repeating)
 
     @test !isdefined(HaloArrays, Symbol("ArrayOf", "HaloArray"))   # the array-backed collection is gone
+    # so is the tiled array, with its topology, trait and tile queries
+    tiled_names = (Symbol("Threaded", "HaloArray"), Symbol("Threaded", "CartesianTopology"), Symbol("Threaded", "HaloBackend"),
+                   :tile_size, :tile_coordinates, :neighbor_tile_id)
+    @test !any(name -> isdefined(HaloArrays, name), tiled_names)
+    @test isdisjoint(names(HaloArrays), tiled_names)
     @test ha isa HaloArray
-    @test ha isa AbstractDistributedHaloArray
     @test ha isa AbstractSingleHaloArray
     @test ha isa AbstractHaloArray
     @test ha isa AbstractArray{Float64,1}
@@ -96,7 +96,6 @@ end
     @test interior_size(resized_same_eltype) == (3,)
 
     local_ha = LocalHaloArray(Float64, (3,), 1; boundary_condition=:repeating)
-    @test local_ha isa AbstractSerialHaloArray
     @test local_ha isa AbstractSingleHaloArray
     @test local_ha isa AbstractHaloArray
     @test local_ha isa AbstractArray{Float64,1}
@@ -113,7 +112,7 @@ end
 
     # eachindex is GLOBAL on every kind (this rank's block on MPI): u[I] is valid for all of it
     self = CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(true, true))
-    for u in (LocalHaloArray(Float64, (4, 3), 1), ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 1)),
+    for u in (LocalHaloArray(Float64, (4, 3), 1), LocalHaloArray(Float64, (4, 3), 1; chunks=3),
               HaloArray(Float64, (4, 3), 1, self; boundary_condition=:periodic))
         fill_from_global_indices!(I -> 10I[1] + I[2], u)
         @test eachindex(u) == CartesianIndices(axes(u))

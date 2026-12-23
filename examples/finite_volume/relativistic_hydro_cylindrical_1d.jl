@@ -157,7 +157,7 @@ function rel_rhs!(du, u, eos, r_min, dr)
     # boundary condition before the flux, which needs the ghosts. The exchange
     # is asynchronous on an MPI array only; the LocalHaloArray used here has
     # nothing to exchange. Both loops run per block and take the radius from
-    # the global cell index, so the same RHS serves tiles and ranks.
+    # the global cell index, so the same RHS serves chunks and ranks.
     start_halo_exchange!(u)                          # post exchange
     add_geometric_source!(du, u, eos, r_min, dr)     # du = S(U, r)  — overlaps comm
     finish_halo_exchange!(u)                         # wait for exchange

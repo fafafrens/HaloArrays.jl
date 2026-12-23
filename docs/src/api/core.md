@@ -6,7 +6,7 @@ Construction, ownership/layout accessors, indexing, reductions, thread backends,
 ```@autodocs
 Modules = [HaloArrays]
 Pages = ["haloarray.jl", "abstract_haloarray.jl", "local_haloarray.jl",
-         "threaded_haloarray.jl", "thread_backend.jl", "reduction.jl",
+         "thread_backend.jl", "reduction.jl",
          "vector_space.jl", "linearsolve.jl", "gather.jl", "hdf5_api.jl", "mpi_support.jl",
          "cartesian_topology.jl", "multihaloarray.jl",
          "field_access.jl", "grid.jl"]

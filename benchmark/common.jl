@@ -244,28 +244,11 @@ function fill_benchmark_data!(halo::Union{HaloArray,LocalHaloArray})
     return halo
 end
 
-# Tiles: used by threaded_sync_variants.jl only.
-function fill_benchmark_data!(halo::ThreadedHaloArray)
-    fill!(halo, -1.0)
-    for I in CartesianIndices(axes(halo))
-        idx = Tuple(I)
-        halo[idx...] = sum((d + 10) * idx[d] for d in 1:length(idx))
-    end
-    return halo
-end
-
 function fill_benchmark_data!(halo::MultiHaloArray)
     for field in values(halo.arrays)
         fill_benchmark_data!(field)
     end
     return halo
-end
-
-# Tiles: used by threaded_sync_variants.jl only.
-function tile_size_from_owned_size(interior_size, tile_dims)
-    all(d -> interior_size[d] % tile_dims[d] == 0, eachindex(interior_size)) ||
-        error("--owned-size must be divisible by --tile-dims for ThreadedHaloArray benchmarks")
-    return ntuple(d -> interior_size[d] ÷ tile_dims[d], length(interior_size))
 end
 
 function joined_tuple(values)

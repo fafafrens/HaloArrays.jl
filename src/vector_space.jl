@@ -7,7 +7,7 @@
 #
 #   - scalar multiply / divide               (`*`, `/`)
 #   - `norm` and inner product (`dot`)       — GLOBAL reductions (MPI Allreduce,
-#       threaded tile reduction, per-field for collections), built on `mapreduce`
+#       a reduce over the chunks, per-field for collections), built on `mapreduce`
 #   - in-place BLAS-1 updates                 (`rmul!`, `lmul!`, `axpy!`, `axpby!`)
 #       — elementwise, via the interior-only broadcast, so solvers never fall back
 #       to the generic scalar-`eachindex` loops (slower, worse inference, and
@@ -47,7 +47,7 @@ function LinearAlgebra.norm(halo::AbstractSingleHaloArray, p::Real)
     return mapreduce(x -> norm(x)^p, +, halo)^(1 / p)
 end
 # The 2-norm above IS the fast path: `_local_sum` runs the contiguous-aware
-# `_interior_acc` per tile (single-block inline, threaded across the backend),
+# `_interior_acc` per chunk (on the array's thread backend),
 # then one combine across ranks (`_global`, reduction.jl).
 
 # Collections: the p-norms combine the per-field global norms, each already a
@@ -89,7 +89,7 @@ LinearAlgebra.dot(x::AbstractHaloArray, y::AbstractHaloArray) = throw(ArgumentEr
 # collections included (a broadcast on a collection is the broadcast on each
 # field). On dense CPU storage the block assignment is a contiguous `@simd`
 # loop (`_assign!`, interior_broadcast.jl), so nothing is gained by a loop of
-# their own. All elementwise, no reduction: local per rank and per tile.
+# their own. All elementwise, no reduction: local per rank and per chunk.
 LinearAlgebra.rmul!(x::AbstractHaloArray, s::Number) = (x .= x .* s)
 LinearAlgebra.lmul!(s::Number, x::AbstractHaloArray) = (x .= s .* x)       # s on the left: not `rmul!` for a non-commutative cell type
 LinearAlgebra.axpy!(s::Number, x::AbstractHaloArray, y::AbstractHaloArray) = (y .= y .+ s .* x)
@@ -151,7 +151,7 @@ LinearAlgebra.rdiv!(b::AbstractHaloArray, J::UniformScaling) = (b .= b ./ J.λ; 
 `h[i] = dot(V[i], w)` for `i in 1:j`: the inner products of one vector with
 `j` others, with a **single global reduction** where the backend has one. On a
 distributed [`HaloArray`](@ref) that is one `Allreduce` of `j` numbers instead
-of `j` separate ones; on the local and threaded backends there is nothing to
+of `j` separate ones; on a `LocalHaloArray` there is nothing to
 reduce globally and the `j` local reductions run as for `dot`. This is
 the primitive classical Gram–Schmidt needs (see `HaloArrays.Krylov`).
 

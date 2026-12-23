@@ -3,7 +3,7 @@ using StaticArrays: SVector
 MPI.Initialized() || MPI.Init()
 
 # `state` is what a site view is built on: a single-block array or collection,
-# or the storage of one tile (`tile_parent`), the form for threaded storage.
+# or the storage of its tile (`tile_parent`).
 function site_allocations(state, I, buffer)
     scalar = @allocated begin
         q = siteview(state, I)
@@ -127,16 +127,11 @@ site_storage(storage::Array) = storage
     exercise_siteview(named, I)
     @test siteview(named, I)[2] == parent(named.b)[I]
 
-    threaded = MultiHaloArray(ThreadedHaloArray, Float64, (3,2), 1;
-        dims=(2,1), fields=four, boundary_condition=:periodic)
-    # Threaded storage has no site without a tile: the storage of one tile.
-    exercise_siteview(tile_parent(threaded, 2), I)
-    @test all(iszero, siteview(tile_parent(threaded, 1), I))
-    @test_throws ArgumentError sitevector(threaded, I)
-    @test_throws ArgumentError siteview(threaded, I)[1]
-    @test_throws ArgumentError siteview(threaded, I) .= 1.0
-    err = try sitevector(threaded, I); nothing catch e; e end
-    @test occursin("tile_parent(state, t)", err.msg) && occursin("foreach_block", err.msg)
+    # The same on the storage of the tile.
+    on_storage = MultiHaloArray(LocalHaloArray, Float64, (3,2), 1;
+        fields=four, boundary_condition=:periodic)
+    exercise_siteview(tile_parent(on_storage, 1), I)
+    @test siteview(on_storage, I) == siteview(tile_parent(on_storage, 1), I)
 
     topology = CartesianTopology(MPI.COMM_SELF, (1,1); periodic=(true,true))
     distributed = MultiHaloArray(HaloArray, Float64, (3,2), 1, topology;
@@ -174,13 +169,12 @@ end
 
 @testset "Single-field site vectors" begin
     single = LocalHaloArray(Float64, (3,2), 1; boundary_condition=:periodic)
-    threaded = ThreadedHaloArray(Float64, (3,2), 1;
-        dims=(2,1), boundary_condition=:periodic)
+    on_storage = LocalHaloArray(Float64, (3,2), 1; boundary_condition=:periodic)
     topology = CartesianTopology(MPI.COMM_SELF, (1,1); periodic=(true,true))
     distributed = HaloArray(Float64, (3,2), 1, topology; boundary_condition=:periodic)
     I = first(interior_cells(CellRanges(single)))
 
-    for state in (single, tile_parent(threaded, 2), distributed)
+    for state in (single, tile_parent(on_storage, 1), distributed)
         storage = site_storage(state)
         q = @inferred siteview(state, I)
         @test q isa AbstractVector{Float64}
@@ -228,9 +222,6 @@ end
     end
 
     @test siteview(tile_parent(single, 1), I) == siteview(single, I)
-    @test siteview(tile_parent(threaded, 1), I)[1] == 0
-    @test_throws ArgumentError siteview(threaded, I)[1]
-    @test_throws ArgumentError sitevector(threaded, I)
     @test_throws MethodError siteview(single, I, 1)          # no tile argument
     @test_throws MethodError sitevector(single, I, 1)
     @test_throws BoundsError siteview(single, CartesianIndex(0,2))[1]

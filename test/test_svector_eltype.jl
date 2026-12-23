@@ -96,20 +96,14 @@ end
         @test d[3, 1] == SVector(2.0, 3.0)   # dim-2 left ghost wraps j: 1 -> 3
     end
 
-    @testset "ThreadedHaloArray{SVector}: inter-tile halo exchange" begin
-        t = ThreadedHaloArray(V, (3,), 1; dims=(2,), boundary_condition=:periodic)
-        interior_view(t, 1) .= [SVector(1.0, 1.0, 1.0), SVector(2.0, 2.0, 2.0), SVector(3.0, 3.0, 3.0)]
-        interior_view(t, 2) .= [SVector(4.0, 4.0, 4.0), SVector(5.0, 5.0, 5.0), SVector(6.0, 6.0, 6.0)]
+    @testset "SVector cells in chunks: refresh, broadcast, sum" begin
+        t = LocalHaloArray(V, (6,), 1; boundary_condition=:periodic, chunks=2, thread_backend=ThreadsBackend())
+        interior_view(t) .= [SVector(Float64(i), Float64(i), Float64(i)) for i in 1:6]
         synchronize_halo!(t)
-        tp1 = tile_parent(t, 1)
-        tp2 = tile_parent(t, 2)
-        @test tp1[end] == SVector(4.0, 4.0, 4.0)   # tile1 right ghost = tile2 interior[1]
-        @test tp2[1]   == SVector(3.0, 3.0, 3.0)   # tile2 left  ghost = tile1 interior[end]
-        @test tp2[end] == SVector(1.0, 1.0, 1.0)   # periodic wrap: tile2 right ghost = tile1 interior[1]
-        @test tp1[1]   == SVector(6.0, 6.0, 6.0)   # periodic wrap: tile1 left  ghost = tile2 interior[end]
+        @test parent(t)[1] == SVector(6.0, 6.0, 6.0) && parent(t)[end] == SVector(1.0, 1.0, 1.0)   # periodic wrap
 
         t .*= 2.0
-        @test interior_view(t, 1)[1] == SVector(2.0, 2.0, 2.0)
+        @test interior_view(t)[1] == SVector(2.0, 2.0, 2.0)
         @test sum(t) == SVector(42.0, 42.0, 42.0)
     end
 
@@ -139,8 +133,8 @@ end
         @test norm(g)   ≈ norm(gref)
         @test dot(g, g) ≈ dot(gref, gref)
 
-        # threaded (per-tile reduction combines to the same global scalar)
-        t = ThreadedHaloArray(V, (3,), 1; dims=(2,), boundary_condition=:periodic)
+        # in chunks (the reductions of the chunks combine to the same global scalar)
+        t = LocalHaloArray(V, (6,), 1; boundary_condition=:periodic, chunks=2, thread_backend=ThreadsBackend())
         HaloArrays.fill_from_global_indices!(I -> SVector(Float64(I[1]), 0.0, -1.0), t)
         tref = [SVector(Float64(i), 0.0, -1.0) for i in 1:6]
         @test norm(t)   ≈ norm(tref)
@@ -178,7 +172,7 @@ end
         cell = ScalarCell(1.0, SVector(1.0, 2.0))
         @test _reduction_alloc(ScalarCell, cell, 8) == _reduction_alloc(ScalarCell, cell, 8_000)
 
-        tc = ThreadedHaloArray(ScalarCell, (2,), 1; dims=(2,), boundary_condition=:periodic)
+        tc = LocalHaloArray(ScalarCell, (4,), 1; boundary_condition=:periodic, chunks=2, thread_backend=ThreadsBackend())
         HaloArrays.fill_from_global_indices!(I -> ScalarCell(Float64(I[1]), SVector(1.0, 2.0 * I[1])), tc)
         @test norm(tc) ≈ sqrt(sc)
         @test dot(tc, tc) ≈ sc

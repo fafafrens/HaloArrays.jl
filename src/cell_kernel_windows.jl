@@ -258,9 +258,8 @@ array, or [`tile_parent`](@ref) of a tile), for all cells or for one checkerboar
 `color` — the launch is then compressed by two in `compressed_dim`, like
 [`interior_cell_window`](@ref), and kernels check
 [`is_cell_linear_index_inbounds`](@ref). `linear_cell_window(u, ...)` is the
-one-tile shorthand for `linear_cell_window(CellRanges(u), tile_parent(u, 1), ...)`
-(a `LocalHaloArray`, an MPI `HaloArray`, or a `ThreadedHaloArray` with one
-tile); with more tiles build one window per tile. `index_type` must hold
+one-tile shorthand for `linear_cell_window(CellRanges(u), tile_parent(u, 1), ...)`.
+`index_type` must hold
 `length(data)` and the global index of the block's last cell (an
 `ArgumentError` otherwise); it may be unsigned.
 
@@ -302,19 +301,8 @@ end
                            kwargs...) where {D} =
     linear_cell_window(ranges, data, color; compressed_dim=D, kwargs...)
 
-# The shorthand addresses ONE padded storage: that of a local array or of an
-# MPI rank. A threaded array has one storage per tile, each with its own parity
-# offset, so it needs one window per tile (unless it has a single tile).
-_single_tile_storage(u::_SingleBlock) = parent(u)
-function _single_tile_storage(u::ThreadedHaloArray)
-    tile_count(u) == 1 || throw(ArgumentError(
-        "linear_cell_window(u, ...) addresses one tile's storage, but u has $(tile_count(u)) tiles; " *
-        "build one window per tile: linear_cell_window(CellRanges(u, tile_id), tile_parent(u, tile_id), ...)"))
-    return tile_parent(u, 1)
-end
-
 @inline linear_cell_window(u::AbstractSingleHaloArray, color::Integer...; kwargs...) =
-    linear_cell_window(CellRanges(u), _single_tile_storage(u), color...; field_axes=field_axes(u), kwargs...)
+    linear_cell_window(CellRanges(u), parent(u), color...; field_axes=field_axes(u), kwargs...)
 
 # With field axes a cell is several entries of the storage. The window addresses
 # the FIRST entry of each cell, and its strides are those of the grid dimensions:

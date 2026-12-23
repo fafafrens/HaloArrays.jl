@@ -16,14 +16,6 @@ MPI.Initialized() || MPI.Init()
     A[1, 1] = -1.0                                       # a copy, not a view of the storage
     @test interior_view(u)[1, 1] == 11.0
 
-    # Tiles are stitched in global order.
-    t = ThreadedHaloArray(Float64, (2, 3), 1; dims=(2, 1), boundary_condition=:periodic)
-    HaloArrays.fill_from_global_indices!(I -> 10.0 * I[1] + I[2], t)
-    @test gather_haloarray(t) == expected
-    t3 = ThreadedHaloArray(Float64, (2, 3, 2), 1; dims=(2, 1, 2), boundary_condition=:periodic)
-    HaloArrays.fill_from_global_indices!(I -> 100.0 * I[1] + 10.0 * I[2] + I[3], t3)
-    @test gather_haloarray(t3) == [100.0 * i + 10.0 * j + k for i in 1:4, j in 1:3, k in 1:4]
-
     # Collections: one assembled array per field, under the field names.
     p = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
     HaloArrays.fill_from_global_indices!(I -> 2 * (10.0 * I[1] + I[2]), p)

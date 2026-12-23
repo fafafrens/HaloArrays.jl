@@ -15,9 +15,8 @@ using LinearAlgebra: dot, rmul!, axpby!
 
 # ---- VectorInterface on halo arrays ------------------------------------------
 # VectorInterface's generic `AbstractArray` fallbacks go through `map`/`eachindex`
-# (`scale`, `add`, `zerovector!`) and a two-argument `mapreduce` (`inner`). On a
-# tiled ThreadedHaloArray `eachindex` has no tile-less interior, so `map` throws;
-# everywhere else those paths scalar-index the interior and allocate O(N) per
+# (`scale`, `add`, `zerovector!`) and a two-argument `mapreduce` (`inner`).
+# Those paths scalar-index the interior and allocate O(N) per
 # inner product. Route them to the halo array's own vector-space kernels instead:
 # interior-only broadcasts, the fused BLAS-1 updates, and the global `dot`/`norm`.
 const VI = VectorInterface

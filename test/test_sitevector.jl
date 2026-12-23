@@ -72,25 +72,14 @@ end
         m = MultiHaloArray((; a = c.E, b = LocalHaloArray(Float32, (6, 5), 1; boundary_condition=:periodic)))
         @test (@inferred sitevector(m, I)) isa SVector{2,Float64}
 
-        # Threaded storage has no site without a tile: refused, with the two
-        # forms that work in the message.
-        t = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(1, 1),
-                           fields=(:a, :b, :c), boundary_condition=:periodic)
-        It = first(interior_cells(CellRanges(t)))
-        siteview(tile_parent(t, 1), It) .= [1.0, 2.0, 3.0]
-        @test (@inferred sitevector(tile_parent(t, 1), It)) === SVector(1.0, 2.0, 3.0)
-        @test_throws ArgumentError sitevector(t, It)
-        @test_throws ArgumentError sitevector(t.a, It)
-        @test_throws ArgumentError siteview(t, It)[1]
-        err = try sitevector(t, It); nothing catch e; e end
-        @test occursin("tile_parent(state, t)", err.msg) && occursin("foreach_block", err.msg)
-        @test_throws MethodError sitevector(t, It, 1)      # no tile argument
-        @test_throws MethodError siteview(t, It, 1)
+        # The site takes no tile argument.
+        @test_throws MethodError sitevector(c, I, 1)
+        @test_throws MethodError siteview(c, I, 1)
     end
 
     @testset "allocation" begin
         u = MultiHaloArray((; c, w))
-        t = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(1, 1),
+        t = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         du = similar(c); fill!(du, 0.0)
         uw = u.w                                   # a field of a nested state, taken once
@@ -98,18 +87,18 @@ end
         read_static!(acc, c); read_static!(acc, uw); read_static!(acc, t, t1); kernel!(du, c, I)
         @test @allocated(read_static!(acc, c)) == 0
         @test @allocated(read_static!(acc, uw)) == 0
-        @test @allocated(read_static!(acc, t, t1)) == 0                # threaded, on tile storage
+        @test @allocated(read_static!(acc, t, t1)) == 0                # on tile storage
         @test @allocated(kernel!(du, c, I)) == 0
         @test siteview(du, I) == -4 .* siteview(c, I)
     end
 
     @testset "on tile storage: tile_parent(state, t)" begin
-        t = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(2, 1),
+        t = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         fill_from_global_indices!(J -> (J[1] + 10J[2]) .* (1.0, 2.0, 3.0), t)
         It = first(interior_cells(CellRanges(t)))
 
-        # The fields of that tile at the cell, in field order, on every tile.
+        # The fields of the tile at the cell, in field order.
         for tile in 1:tile_count(t)
             s = tile_parent(t, tile)
             q = @inferred sitevector(s, It)
@@ -122,19 +111,19 @@ end
         end
 
         # Writes reach the fields; a tuple of arrays works like a NamedTuple.
-        s = tile_parent(t, 2)
+        s = tile_parent(t, 1)
         siteview(s, It) .= SVector(1.0, 2.0, 3.0)
-        @test (tile_parent(t.a, 2)[It], tile_parent(t.b, 2)[It], tile_parent(t.c, 2)[It]) === (1.0, 2.0, 3.0)
+        @test (parent(t.a)[It], parent(t.b)[It], parent(t.c)[It]) === (1.0, 2.0, 3.0)
         siteview(Tuple(s), It) .+= SVector(1.0, 1.0, 1.0)
         @test sitevector(Tuple(s), It) === SVector(2.0, 3.0, 4.0)
         siteview(s, It)[2] = -1.0
-        @test tile_parent(t.b, 2)[It] == -1.0
+        @test parent(t.b)[It] == -1.0
         @test_throws BoundsError siteview(s, It)[4]
 
-        # One array: a one-element vector. Local and MPI blocks have one tile.
+        # One array: a one-element vector.
         @test (@inferred sitevector(s.a, It)) === SVector(2.0)
         siteview(s.a, It) .= 5.0
-        @test tile_parent(t.a, 2)[It] == 5.0
+        @test parent(t.a)[It] == 5.0
         @test sitevector(tile_parent(c, 1), I) === sitevector(c, I)
 
         # A linear storage index addresses the same site (the form for a
@@ -180,31 +169,19 @@ end
         v .= copy(view(v, 3:-1:1))
         @test v == [4.0, -1.0, 5.0]
 
-        # Halo arrays keep their own methods.
-        @test_throws ArgumentError sitevector(t, It)
+        # The halo arrays give the same site.
+        @test sitevector(t, It) === sitevector(s, It)
 
         # A read-and-write tile loop: same result as a loop over each field, no allocation.
-        for backend in (SerialBackend(), ThreadsBackend())
-            x  = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(2, 2),
-                                fields=(:a, :b, :c), boundary_condition=:periodic,
-                                thread_backend=backend)
-            fill_from_global_indices!(J -> (J[1] - J[2]) .* (1.0, 2.0, 3.0), x)
-            dx = similar(x); fill!(dx, 0.0)
-            ref = similar(x); fill!(ref, 0.0)
-            tile_kernel!(dx, x)
-            for tile in 1:tile_count(x), (f, rf) in zip(eachfield(x), eachfield(ref)), J in interior_cells(CellRanges(x, tile))
-                tile_parent(rf, tile)[J] -= 2 * tile_parent(f, tile)[J]
-            end
-            @test all(interior_view(dx.b, k) == interior_view(ref.b, k) for k in 1:tile_count(x))
-            @test gather_haloarray(dx.c) == gather_haloarray(ref.c)
-        end
-        xs = MultiHaloArray(ThreadedHaloArray, Float64, (6, 5), 1; dims=(2, 2),
-                            fields=(:a, :b, :c), boundary_condition=:periodic,
-                            thread_backend=SerialBackend())
-        dxs = similar(xs); fill!(dxs, 0.0)
+        x = MultiHaloArray(LocalHaloArray, Float64, (12, 10), 1;
+                           fields=(:a, :b, :c), boundary_condition=:periodic)
+        fill_from_global_indices!(J -> (J[1] - J[2]) .* (1.0, 2.0, 3.0), x)
+        dx = similar(x); fill!(dx, 0.0)
+        tile_kernel!(dx, x)
+        @test all(interior_view(df) == -2 .* interior_view(f) for (df, f) in zip(eachfield(dx), eachfield(x)))
+        @test any(!iszero, interior_view(dx.c))
         dl = similar(c); fill!(dl, 0.0)
-        tile_kernel!(dxs, xs); tile_kernel!(dl, c)
-        @test @allocated(tile_kernel!(dxs, xs)) == 0
+        tile_kernel!(dl, c)
         @test @allocated(tile_kernel!(dl, c)) == 0
     end
 
@@ -318,16 +295,6 @@ end
             @test all(parent(getfield(m, :arrays)[f])[J] == f for f in 1:k)   # component k is field k
             @test_throws BoundsError siteview(m, J)[k + 1]
             @test_throws BoundsError siteview(tile_parent(m, 1), J)[0] = 1.0
-        end
-        # threaded fields, on tile storage
-        t = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), 1; dims=(2, 1),
-                           fields=ntuple(i -> Symbol(:f, i), 32), boundary_condition=:periodic)
-        v = SVector{32}(ntuple(Float64, 32))
-        for tile in 1:2
-            J = first(interior_cells(CellRanges(t, tile)))
-            siteview(tile_parent(t, tile), J) .= tile .* v
-            @test sitevector(tile_parent(t, tile), J) === tile .* v
-            @test all(tile_parent(t[k], tile)[J] == tile * k for k in 1:32)   # component k is field k
         end
     end
 

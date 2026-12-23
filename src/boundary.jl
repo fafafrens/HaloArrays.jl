@@ -10,8 +10,7 @@ using StaticArrays
 # `k` is the ghost cell's distance from the wall, `1:halo`. The rule returns the
 # ghost value; the driver writes it. Every rule reads interior cells only, so
 # the fill is order-free: the CPU loops the face, the KernelAbstractions
-# extension runs the same rule in a kernel, a ThreadedHaloArray tile is just a
-# smaller block. The built-ins below are one line each; a user condition is a
+# extension runs the same rule in a kernel. The built-ins below are one line each; a user condition is a
 # type with one call method, or a plain function (`FunctionBC`, or bare in
 # the condition tuple).
 # ============================================================
@@ -234,7 +233,7 @@ end
 
 # ---- the fill: every rule, every single-block backend ----------
 # `tile` selects the storage (`_cell_storage`, field_access.jl): nothing for
-# the whole block, a ThreadedHaloArray tile id otherwise.
+# the whole block.
 @inline function boundary_condition!(h::AbstractSingleHaloArray, s::Side, d::Dim,
         bc::AbstractBoundaryCondition, tile=nothing)
     a = _cell_storage(h, tile)
@@ -300,18 +299,17 @@ end
 Apply the configured boundary condition to `u`'s ghost cells at the **physical**
 domain edges — all sides and dimensions, or just one `(side, dim)`. This is the
 edge-filling half of [`synchronize_halo!`](@ref); it does *not* perform the MPI
-neighbour / inter-tile exchange ([`halo_exchange!`](@ref) does that).
+neighbour exchange ([`halo_exchange!`](@ref) does that).
 
 It only touches faces that are real domain boundaries (for [`HaloArray`](@ref),
-faces with no MPI neighbour; for [`ThreadedHaloArray`](@ref), the outer tile
-edges), so it is safe to call on a decomposed grid. The condition per
+faces with no MPI neighbour), so it is safe to call on a decomposed grid. The condition per
 `(dimension, side)` comes from `u`'s stored boundary condition — see
 [`Periodic`](@ref), [`Mirror`](@ref) ([`Reflecting`](@ref), [`Antireflecting`](@ref)),
 [`Repeating`](@ref), [`Extrapolation`](@ref), [`NoBoundaryCondition`](@ref),
 [`FunctionBC`](@ref), or any type implementing the rule
 `bc(u, k)` (see [`AbstractBoundaryCondition`](@ref)).
 """
-function boundary_condition!(halo::AbstractSingleHaloArray{T,N}; threads::Bool=false) where {T,N}
+function boundary_condition!(halo::AbstractSingleHaloArray{T,N}) where {T,N}
     _fused_fill!(halo) && return halo              # GPU storage: every rule face in one launch (extension)
     _foreach_face(boundary_condition!, halo, Val(N))
     return halo
@@ -321,16 +319,15 @@ end
 # Mode-specific methods
 #
 # Everything not listed here is a rule and takes the generic fill above:
-# `boundary_condition!(halo, side, dim, bc[, tile])`, `tile` a ThreadedHaloArray
-# tile id or `nothing` for the single-block backends.
+# `boundary_condition!(halo, side, dim, bc[, tile])`, `tile` being `nothing`.
 # ============================================================
 
 # ---- Periodic -------------------------------------------------
-# HaloArray (MPI exchange) and ThreadedHaloArray (inter-tile exchange) already
-# wrap the edges → no-op. LocalHaloArray wraps the interior data through the
+# HaloArray (MPI exchange) already
+# wraps the edges → no-op. LocalHaloArray wraps the interior data through the
 # periodic stencil (or, on GPU storage with every face periodic, the fused
 # kernel of the extension).
-boundary_condition!(::Union{HaloArray,ThreadedHaloArray}, ::Side, ::Dim, ::Periodic, tile=nothing) = nothing
+boundary_condition!(::HaloArray, ::Side, ::Dim, ::Periodic, tile=nothing) = nothing
 
 # ============================================================
 # GPU seams
@@ -375,13 +372,10 @@ boundary_condition!(::AbstractSingleHaloArray, ::Side, ::Dim, ::NoBoundaryCondit
 # Collection delegators
 # ============================================================
 
-function boundary_condition!(c::AbstractHaloCollection; threads::Bool=false)
-    # two constant calls rather than a closure over `threads`: the closure
-    # allocates 16 bytes per call under coverage tracking on Julia 1.10
-    threads ? foreach_field!(_boundary_condition_threaded!, c) : foreach_field!(boundary_condition!, c)
+function boundary_condition!(c::AbstractHaloCollection)
+    foreach_field!(boundary_condition!, c)
     return c
 end
-_boundary_condition_threaded!(f) = boundary_condition!(f; threads=true)
 
 # ============================================================
 # Coupled boundary conditions
@@ -423,9 +417,6 @@ condition only where one belongs.
 """
 @inline is_physical_boundary(::LocalHaloArray, ::Side, ::Dim) = true
 @inline is_physical_boundary(halo::HaloArray, s::Side, d::Dim) = !_has_neighbor(halo, s, d)
-# Threaded: a domain edge exists if any boundary tile has no neighbour (id 0).
-@inline is_physical_boundary(h::ThreadedHaloArray, ::Side{S}, ::Dim{D}) where {S,D} =
-    any(t -> neighbor_tile_id(h, t, D, S) == 0, 1:tile_count(h))
 @inline is_physical_boundary(state::AbstractHaloCollection, s::Side, d::Dim) =
     is_physical_boundary(first(eachfield(state)), s, d)
 
@@ -438,9 +429,7 @@ Apply a coupled boundary condition to a multi-field `state` (a
 [`MultiHaloArray`](@ref)).
 
 You implement **one five-argument method** for your `bc` type — the same method
-runs on every backend. It receives the face and a `tile` handle (`nothing` for
-`LocalHaloArray`/MPI [`HaloArray`](@ref) fields; the boundary tile id for
-[`ThreadedHaloArray`](@ref) fields), which it passes straight through to the
+runs on every backend. It receives the face and a `tile` handle (always `nothing`), which it passes straight through to the
 view helpers: read each field's interior edge with [`edge_view`](@ref) and
 write each field's ghost slab with [`ghost_view`](@ref) (use
 [`eachfield`](@ref) to iterate fields):
@@ -457,8 +446,7 @@ end
 ```
 
 The **two-argument** driver dispatches your method on every *physical* boundary
-([`is_physical_boundary`](@ref)) — under MPI it skips interior rank faces, and
-for threaded fields it visits only the boundary tiles (`neighbor_tile_id == 0`).
+([`is_physical_boundary`](@ref)) — under MPI it skips interior rank faces.
 The spatial dimension is taken from the collection's type
 (`AbstractHaloCollection{T,N,S}`), so the loop unrolls and the call is
 allocation-free. Mark the coupled edges [`NoBoundaryCondition`](@ref) so
@@ -467,39 +455,17 @@ ordinary boundaries, call the per-face form on the specific `(side, dim)`.
 """
 function apply_coupled_bc! end
 
-# One face goes straight to the user's `apply_coupled_bc!(bc, state, side, dim,
-# tile)`: `tile` is `nothing` on a single block, the tile id on a threaded
-# field. A condition without that method is a plain MethodError. (No generic
-# throwing fallback: it would be ambiguous with user methods that leave `tile`
-# untyped.)
-
-# Apply the coupled BC on one physical face. The per-field path (Local/MPI) makes
-# a single whole-array call (tile = nothing); the threaded path visits only the
-# boundary tiles.
-@inline _apply_coupled_face!(bc, state, side::Side, dim::Dim) =
-    _apply_coupled_face!(halo_backend(state), bc, state, side, dim)
-
-@inline function _apply_coupled_face!(::AbstractHaloBackend, bc, state, side::Side, dim::Dim)
-    is_physical_boundary(state, side, dim) && apply_coupled_bc!(bc, state, side, dim, nothing)
-    return nothing
-end
-
-@inline function _apply_coupled_face!(::ThreadedHaloBackend, bc, state,
-        side::Side{S}, dim::Dim{D}) where {S,D}
-    for tile_id in 1:tile_count(state)
-        neighbor_tile_id(state, tile_id, D, S) == 0 &&
-            apply_coupled_bc!(bc, state, side, dim, tile_id)
-    end
-    return nothing
-end
-
+# One physical face goes straight to the user's `apply_coupled_bc!(bc, state,
+# side, dim, tile)` with `tile = nothing`. A condition without that method is a
+# plain MethodError. (No generic throwing fallback: it would be ambiguous with
+# user methods that leave `tile` untyped.)
 # `S` is the spatial dimension carried in the collection's type, so the Val
 # loops unroll and Side(s)/Dim(d) are compile-time → no allocation.
 function apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition,
         state::AbstractHaloCollection{T,N,S}) where {T,N,S}
     ntuple(Val(S)) do d
         ntuple(Val(2)) do s
-            _apply_coupled_face!(bc, state, Side(s), Dim(d))
+            is_physical_boundary(state, Side(s), Dim(d)) && apply_coupled_bc!(bc, state, Side(s), Dim(d), nothing)
         end
     end
     return nothing

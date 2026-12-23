@@ -45,15 +45,6 @@ MPI.Initialized() || MPI.Init()
         @test sum(hd)  ≈ sum(h)
     end
 
-    @testset "ThreadedHaloArray — each tile's storage is adapted" begin
-        t = ThreadedHaloArray(Float64, (8, 8), 1; dims=(2, 1), boundary_condition=:periodic)
-        for k in 1:tile_count(t); interior_view(t, k) .= rand(8, 8); end
-        td = adapt(JLArray, t)
-        @test tile_parent(td, 1) isa JLArray
-        @test tile_parent(td, 2) isa JLArray
-        @test norm(td) ≈ norm(t)
-    end
-
     @testset "collections keep their type through adapt" begin
         # Without dedicated adapt_structure methods, Adapt's generic AbstractArray
         # recursion strips these wrappers to a bare device array — losing the halo
@@ -122,10 +113,8 @@ MPI.Initialized() || MPI.Init()
         @test mapreduce(abs2, +, gx) ≈ mapreduce(abs2, +, hx)
         # in two dimensions the interior is not contiguous: `dot` of the two
         # views fell back to a scalar loop (an error on a GPU array)
-        for T in (Float64, ComplexF64), make in (
-                () -> LocalHaloArray(T, (4, 3), 1; boundary_condition=:periodic),
-                () -> ThreadedHaloArray(T, (2, 3), 1; dims=(2, 1), boundary_condition=:periodic, thread_backend=SerialBackend()))
-            a, b = make(), make()
+        for T in (Float64, ComplexF64)
+            a, b = (LocalHaloArray(T, (4, 3), 1; boundary_condition=:periodic) for _ in 1:2)
             fill_from_global_indices!(I -> T(I[1] + 10 * I[2]), a)
             fill_from_global_indices!(I -> T(I[1] - I[2]) * (T <: Complex ? T(1im) : one(T)), b)
             ga, gb = adapt(JLArray, a), adapt(JLArray, b)

@@ -14,9 +14,9 @@
 #     preconditioning. `HaloCG`/`HaloBiCGStab`/`HaloMINRES` work the same way.
 #
 # Only the state *constructor* changes between backends — the RHS is written
-# for one block and runs on every block (one for Local/MPI, one per tile, in
-# parallel, for Threaded), and the solver and physics are identical. This file
-# runs the Local and Threaded backends; the distributed (MPI) version is the
+# for one block and runs on every block (one for Local/MPI, one per chunk, in
+# parallel, with `chunks=`), and the solver and physics are identical. This file
+# runs a serial and a threaded LocalHaloArray; the distributed (MPI) version is the
 # companion `stiff_reaction_diffusion_implicit_mpi_1d.jl`.
 
 using HaloArrays

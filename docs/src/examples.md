@@ -37,7 +37,7 @@ julia --project=examples examples/tutorials/diffeq.jl
 - **`poisson/`** — matrix-free CG/BiCGStab/GMRES on a halo array; the same operator
   and solvers run serially and across MPI ranks because `dot`/`norm` are global reductions.
 - **`schrodinger/`** — complex Crank–Nicolson time evolution in a 2-D harmonic
-  trap, reusing one matrix-free `HaloGMRES` cache on Local and Threaded arrays.
+  trap, reusing one matrix-free `HaloGMRES` cache on a serial and a threaded `LocalHaloArray`.
 
 ```bash
 julia --project=. examples/heat/local.jl
@@ -60,5 +60,5 @@ HALOARRAYS_RUN_UNIT_TESTS=false mpiexec -n 4 julia --project=. test/runtests.jl
 Benchmarks live in [`benchmark/`](https://github.com/fafafrens/HaloArrays.jl/tree/main/benchmark):
 two quick-start throughput harnesses (stencil Mcell/s, MPI exchange/overlap)
 plus a CLI micro-suite (halo exchange, boundary conditions, reductions,
-gather/HDF5, heat solvers, threaded synchronization, thread backends) — see its
+gather/HDF5, heat solvers, thread backends) — see its
 `README.md`.

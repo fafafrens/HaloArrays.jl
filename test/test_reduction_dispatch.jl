@@ -29,9 +29,9 @@ _alloc(f, x, y) = (f(x, y); @allocated f(x, y))
         @test which(f, sig).module === HaloArrays
     end
 
-    t = ThreadedHaloArray(Float64, (6, 6), 1; dims = (2, 1), boundary_condition = :periodic)
-    fill!(t, 2.0)
-    @test mapreduce(Sq(), +, t) == 2 * sum(t) && all(Pos(), t)    # Sq(2) = 2 · 2 on every cell
+    c = LocalHaloArray(Float64, (6, 6), 1; boundary_condition = :periodic, chunks = 3, thread_backend = ThreadsBackend())
+    fill!(c, 2.0)
+    @test mapreduce(Sq(), +, c) == 2 * sum(c) && all(Pos(), c)    # Sq(2) = 2 · 2 on every cell, in chunks
 
     state = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1; fields = (:a, :b), boundary_condition = :periodic)
     fill!(state, 2.0)

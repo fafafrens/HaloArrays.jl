@@ -72,7 +72,7 @@ initialize_su2_links_2d(::Type{LocalHaloArray}, n::NTuple{2,Int}, halo; kwargs..
 # The staple Σ of the link U_μ(I): the two paths that close a plaquette with
 # it, one on each side along ν (in 2D the only other direction).
 # Known limit: the backward path reads the diagonal neighbour I + eμ - eν. At a
-# corner of a block or tile that is a corner ghost cell, which the halo refresh
+# corner of a block that is a corner ghost cell, which the halo refresh
 # does not fill (it exchanges faces only), so one link per block corner sees a
 # zero link there.
 Base.@propagate_inbounds function staple(Uμ, Uν, I, eμ, eν)

@@ -1,4 +1,4 @@
-# Every reduction, on every kind: the local part per tile, then `_global` (the
+# Every reduction, on every kind: the local part per chunk, then `_global` (the
 # cross-rank combine; `_allreduce` in mpi_support.jl on an MPI HaloArray).
 
 # Reduce over one or more already-resolved interior views. With a single view we
@@ -17,8 +17,8 @@ end
 # cartesian iteration, ~5–9× slower than contiguous. These kernels reduce over the
 # raw `parent` directly: loop the trailing cartesian indices, `@simd` the
 # contiguous leading dimension. Used by `sum`/`norm`/`dot` on every backend (the
-# per-rank/per-tile local reduction); MPI/threaded wrap them with Allreduce / tile
-# combine. Only the `+`-accumulating ops live here — `@simd` reassociates, which
+# local reduction of a rank or a chunk); the results are combined over chunks
+# and with one Allreduce. Only the `+`-accumulating ops live here — `@simd` reassociates, which
 # matches `sum`/`norm`/`dot` semantics but not order-sensitive folds or max/min.
 # Accumulator zero of the type Base's `sum` reduces in — the `add_sum`-promoted
 # type, NOT the element type. This widens `Bool`/`Int8`/… to `Int` so a sum of
@@ -98,21 +98,17 @@ end
 # ---- local parts, written once over the tile drivers -------------------------
 # The "local part" of every reduction — this array's own cells, reduced per
 # block and combined with `op` across blocks (`_local_mapreduce_block`, block.jl:
-# a single block inline, the tiles of a threaded array on its thread backend). `_global`
+# a single block inline, its chunks on the thread backend). `_global`
 # below wraps these SAME local parts in the cross-rank combine, so each
 # reduction's local math exists in exactly one place.
-# `kws` here is only ever `init` (`dims` is refused earlier). For the
-# COMMUTATIVE `mapreduce` path the caller passes NO kws and seeds with `init`
-# once via `_apply_init` — forwarding it into every tile counted it per tile.
-# The order-sensitive folds still forward it (it must seed one end of the fold,
-# which is only well-defined on a single tile; see the fold methods).
-function _local_mapreduce(reducer::R, f::F, op::OP, arrays::Tuple; kws...) where {R,F,OP}
+# `init` is not seen here: the caller seeds once, after the combine (`_apply_init`).
+function _local_mapreduce(f::F, op::OP, arrays::Tuple) where {F,OP}
     # Multi-array reductions zip the interior views, and `zip` silently
     # truncates to the shortest — a mismatched pair would return a partial
     # result instead of Base's DimensionMismatch. Guard once, up front.
     _check_same_geometry(first(arrays), Base.tail(arrays), "multi-array reduction")
     # the reduction of one block: over the interiors of its arrays, in step
-    reduce_block(blocks) = _reduce_views(reducer, f, op, map(interior_view, blocks); kws...)
+    reduce_block(blocks) = _reduce_views(mapreduce, f, op, map(interior_view, blocks))
     return _local_mapreduce_block(_AsTuple(reduce_block), op, arrays...)
 end
 
@@ -139,27 +135,9 @@ _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
 _local_any(f::F, u) where {F} = _local_mapreduce_block(b -> any(f, interior_view(b)), |, u)
 _local_all(f::F, u) where {F} = _local_mapreduce_block(b -> all(f, interior_view(b)), &, u)
-# Equal interiors are equal whatever the halo widths, so `==` compares the
-# interior views of the arrays themselves. What is compared depends on how the
-# two arrays hold their cells:
-#
-# one storage each: the two interiors;
-_local_equal(x::_SingleBlock, y::_SingleBlock) = interior_view(x) == interior_view(y)
-# tiles cut alike: tile against tile, on the thread backend; cut differently: the assembled interiors;
-_local_equal(x::ThreadedHaloArray, y::ThreadedHaloArray) =
-    x.topology.dims == y.topology.dims ? _mapreduce_tile(t -> interior_view(x, t) == interior_view(y, t), &, x) :
-                                         gather_haloarray(x) == gather_haloarray(y)
-# one storage against tiles: the interior against the assembled tiles;
-_local_equal(x::LocalHaloArray, y::ThreadedHaloArray) = interior_view(x) == gather_haloarray(y)
-_local_equal(x::ThreadedHaloArray, y::LocalHaloArray) = _local_equal(y, x)
-# tiles against the block of an MPI rank: no common cells to compare.
-_local_equal(x::ThreadedHaloArray, y::HaloArray) = _throw_tiles_against_ranks()
-_local_equal(x::HaloArray, y::ThreadedHaloArray) = _throw_tiles_against_ranks()
-@noinline _throw_tiles_against_ranks() = throw(ArgumentError(
-    "`==` between a ThreadedHaloArray and an MPI HaloArray is not defined: compare `gather_haloarray` of both on the root rank"))
 
 # ---- the global combine: one seam for every backend -----------------------
-# A reduction is the local part (per tile, contiguous-aware, above) followed by
+# A reduction is the local part (per chunk, contiguous-aware, above) followed by
 # the combine across ranks: nothing on the serial backends (`communicator` is
 # `nothing`), one Allreduce on an MPI `HaloArray` (`_allreduce`,
 # mpi_support.jl, which also handles static-array cells and in-place vectors).
@@ -182,13 +160,12 @@ _local_equal(x::HaloArray, y::ThreadedHaloArray) = _throw_tiles_against_ranks()
     "collective on MPI, the array is on the root), or accumulate the profile " *
     "in a small array per block with `mapreduce_block`."))
 
-# Reduce each tile (serially), combine the per-tile results with `op` across
-# tiles, then across ranks.
+# Reduce each chunk, combine the results with `op` across chunks, then across ranks.
 function Base.mapreduce(
         f::F, op::OP, halo::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloArray}; kws...,
     ) where {F, OP}
     _refuse_dims(kws)
-    r = _global(_local_mapreduce(mapreduce, f, op, (halo, etc...)), op, communicator(halo))
+    r = _global(_local_mapreduce(f, op, (halo, etc...)), op, communicator(halo))
     return _apply_init(op, r, kws)                            # seed once, after the combine
 end
 
@@ -198,9 +175,8 @@ for func in (:mapfoldl, :mapfoldr)
         ) where {F, OP}
         _refuse_dims(kws)
         # Folds forward `init` into the local fold (it seeds one end): exact Base
-        # on one storage; on a tiled or distributed array the cross-tile /
-        # cross-rank order is unspecified regardless — use `mapreduce` for a
-        # commutative reduction.
+        # on one process; the order across ranks is unspecified — use
+        # `mapreduce` for a commutative reduction.
         r = _local_fold($func, f, op, (halo, etc...); kws...)
         return _global(r, op, communicator(halo); iscommutative=false)
     end
@@ -208,12 +184,10 @@ end
 
 # An ordered fold of one storage runs over its whole interior, in order, on the
 # calling thread: chunks would each fold their part and each take the seed.
-function _local_fold(fold::R, f::F, op::OP, arrays::Tuple{_SingleBlock,Vararg{_SingleBlock}}; kws...) where {R,F,OP}
+function _local_fold(fold::R, f::F, op::OP, arrays::Tuple; kws...) where {R,F,OP}
     _check_same_geometry(first(arrays), Base.tail(arrays), "multi-array reduction")
     return _reduce_views(fold, f, op, map(interior_view, arrays); kws...)
 end
-# Tiles fold one by one and are combined with `op`.
-_local_fold(fold::R, f::F, op::OP, arrays::Tuple; kws...) where {R,F,OP} = _local_mapreduce(fold, f, op, arrays; kws...)
 
 # `mapreduce(f, op, zip(u, v))` is `mapreduce(f ∘ tuple, op, u, v)`: one method
 # for every kind (single, collection), the multi-array methods dispatch.
@@ -254,7 +228,7 @@ end
 # and ranks could silently disagree; the `&` combine makes every rank agree.
 function Base.:(==)(x::AbstractSingleHaloArray, y::AbstractSingleHaloArray)
     size(x) == size(y) || return false
-    return _global(_local_equal(x, y), &, communicator(x))
+    return _global(interior_view(x) == interior_view(y), &, communicator(x))    # interiors: the halo widths may differ
 end
 
 function Base.:(==)(x::AbstractHaloCollection, y::AbstractHaloCollection)

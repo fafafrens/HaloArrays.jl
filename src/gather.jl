@@ -5,8 +5,7 @@ Assemble the global interior (ghost-free) data of `u` into an ordinary `Array`.
 
 - MPI [`HaloArray`](@ref): every rank sends its subdomain; `root` returns the
   assembled global array and every other rank returns `nothing`. Collective.
-- [`LocalHaloArray`](@ref) / [`ThreadedHaloArray`](@ref): returns the assembled
-  interior directly (tiles are stitched in global order); `root` is ignored.
+- [`LocalHaloArray`](@ref): returns the interior directly; `root` is ignored.
 - [`MultiHaloArray`](@ref): a `NamedTuple` with one assembled array per field.
   Distributed collections follow the `HaloArray` rule per field.
 
@@ -63,19 +62,6 @@ function gather_haloarray(halo::HaloArray; root::Int=0)
 end
 
 gather_haloarray(halo::LocalHaloArray; root::Int=0) = Array(interior_view(halo))
-
-function gather_haloarray(halo::ThreadedHaloArray{T,N}; root::Int=0) where {T,N}
-    data = Array{T}(undef, size(halo))
-    owned = tile_size(halo)
-    for tile_id in 1:tile_count(halo)
-        coords = tile_coordinates(halo, tile_id)
-        inds = ntuple(Val(N)) do d
-            ((coords[d] - 1) * owned[d] + 1):(coords[d] * owned[d])
-        end
-        data[inds...] .= interior_view(halo, tile_id)
-    end
-    return data
-end
 
 function gather_haloarray(halo::MultiHaloArray; root::Int=0)
     fields = map(f -> gather_haloarray(f; root=root), values(halo.arrays))

@@ -1,22 +1,4 @@
 """
-    AbstractCartesianTopology{N}
-
-Common supertype for N-dimensional Cartesian decomposition topologies.
-
-Concrete subtypes:
-- `CartesianTopology{N,C}` — MPI-backed distributed topology
-- `ThreadedCartesianTopology{N}` — shared-memory tiled topology
-
-Shared interface (all subtypes must implement):
-- `Base.ndims(::AbstractCartesianTopology{N})` → N
-- `is_active(topology)` → Bool
-- `is_root(topology; root=0)` → Bool
-- `topology.dims` → NTuple{N,Int}
-- `topology.periodic_boundary_condition` → NTuple{N,Bool}
-"""
-abstract type AbstractCartesianTopology{N} end
-
-"""
     AbstractHaloArray{T,N} <: AbstractArray{T,N}
 
 Root of the halo-array type hierarchy: an `N`-dimensional array of `T` whose
@@ -26,9 +8,8 @@ ghost-free interior through the standard `AbstractArray` interface, so generic
 code (`broadcast`, `sum`, `similar`, …) sees only the owned data.
 
 Hierarchy:
-- [`AbstractSingleHaloArray`](@ref) — one field per array
-  - [`AbstractDistributedHaloArray`](@ref) — MPI-backed (`HaloArray`)
-  - [`AbstractSerialHaloArray`](@ref) — single-process (`LocalHaloArray`, `ThreadedHaloArray`)
+- [`AbstractSingleHaloArray`](@ref) — one field per array: [`LocalHaloArray`](@ref)
+  (one process) and [`HaloArray`](@ref) (MPI)
 - [`AbstractHaloCollection`](@ref) — a bundle of same-geometry fields
 """
 abstract type AbstractHaloArray{T,N} <: AbstractArray{T,N} end
@@ -37,31 +18,10 @@ abstract type AbstractHaloArray{T,N} <: AbstractArray{T,N} end
     AbstractSingleHaloArray{T,N} <: AbstractHaloArray{T,N}
 
 A halo array holding a single field in one backing `data` array (accessible via
-`parent`). Supertype of the serial ([`AbstractSerialHaloArray`](@ref)) and
-distributed ([`AbstractDistributedHaloArray`](@ref)) backends, as opposed to the
+`parent`): a [`LocalHaloArray`](@ref) or an MPI [`HaloArray`](@ref), as opposed to the
 multi-field [`AbstractHaloCollection`](@ref).
 """
 abstract type AbstractSingleHaloArray{T,N} <: AbstractHaloArray{T,N} end
-
-"""
-    AbstractDistributedHaloArray{T,N} <: AbstractSingleHaloArray{T,N}
-
-A halo array whose interior is distributed across MPI ranks via a Cartesian
-topology; each rank owns a local block and exchanges ghost cells with its
-neighbors during [`synchronize_halo!`](@ref). The concrete subtype is
-`HaloArray`.
-"""
-abstract type AbstractDistributedHaloArray{T,N} <: AbstractSingleHaloArray{T,N} end
-
-"""
-    AbstractSerialHaloArray{T,N} <: AbstractSingleHaloArray{T,N}
-
-A halo array living entirely in one process: `LocalHaloArray` (a single padded
-block) or `ThreadedHaloArray` (a shared-memory tiling). Serial backends are
-always [`is_active`](@ref) and have no communicator (`communicator` returns
-`nothing`).
-"""
-abstract type AbstractSerialHaloArray{T,N} <: AbstractSingleHaloArray{T,N} end
 
 """
     AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N}
@@ -77,55 +37,9 @@ abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 # These are the kinds that have tiles.
 const HaloArrayField = Union{AbstractSingleHaloArray,AbstractHaloCollection}
 
-"""
-    AbstractHaloBackend
-
-Supertype of the singleton backend traits returned by [`halo_backend`](@ref):
-[`MPIHaloBackend`](@ref), [`LocalHaloBackend`](@ref), and
-[`ThreadedHaloBackend`](@ref). Dispatch on these to provide MPI-, local-, or
-threaded-specific implementations while still accepting collection wrappers.
-"""
-abstract type AbstractHaloBackend end
-
-"""
-    MPIHaloBackend() <: AbstractHaloBackend
-
-Backend trait for distributed `HaloArray`s. Returned by
-[`halo_backend`](@ref) for MPI-backed storage.
-"""
-struct MPIHaloBackend <: AbstractHaloBackend end
-
-"""
-    LocalHaloBackend() <: AbstractHaloBackend
-
-Backend trait for single-process `LocalHaloArray` storage. Returned by
-[`halo_backend`](@ref).
-"""
-struct LocalHaloBackend <: AbstractHaloBackend end
-
-"""
-    ThreadedHaloBackend() <: AbstractHaloBackend
-
-Backend trait for shared-memory, tiled `ThreadedHaloArray` storage. Returned by
-[`halo_backend`](@ref).
-"""
-struct ThreadedHaloBackend <: AbstractHaloBackend end
-
-"""
-    halo_backend(x) -> AbstractHaloBackend
-
-Return a singleton trait describing the storage/execution backend of a halo
-array or halo collection. Use this for dispatch when code needs separate MPI,
-local, or threaded implementations while still accepting collection wrappers.
-"""
-function halo_backend end
-
-@inline halo_backend(halo::AbstractSingleHaloArray) = halo_backend(typeof(halo))
-
 # Single halo arrays all store their backing array in a `data` field.
 @inline Base.parent(halo::AbstractSingleHaloArray) = halo.data
 
-# Serial backends (local + threaded) are always active and have no communicator.
 """
     is_active(x) -> Bool
 
@@ -134,24 +48,23 @@ for serial backends; for a distributed `HaloArray` it is `false` on ranks that
 fall outside the Cartesian topology (e.g. when the communicator has more ranks
 than the decomposition uses), letting collective code skip inactive ranks.
 """
-@inline is_active(::AbstractSerialHaloArray) = true
+function is_active end
 
 """
     communicator(x) -> MPI.Comm or nothing
 
-The MPI communicator backing `x`, or `nothing` for serial (local/threaded)
-backends. For a distributed `HaloArray` this is the Cartesian communicator of
+The MPI communicator backing `x`, or `nothing` for a
+`LocalHaloArray`. For a distributed `HaloArray` this is the Cartesian communicator of
 its topology.
 """
-@inline communicator(::AbstractSerialHaloArray) = nothing
+function communicator end
 
 # Storage geometry for contiguous single arrays (one padded `data` array).
-# ThreadedHaloArray is tiled and overrides all three with per-tile versions.
 """
     storage_size(u[, i]) -> dims
 
 Size of the backing storage **including** ghost padding (`interior + 2*halo` in
-each dimension, with that dimension's width); for [`ThreadedHaloArray`](@ref) this is the per-tile storage.
+each dimension, with that dimension's width).
 Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain).
 """
 @inline storage_size(halo::AbstractSingleHaloArray) = size(parent(halo))
@@ -167,8 +80,7 @@ end
 
 The index ranges of the interior cells **within the padded storage** (`(halo+1) :
 (size-halo)` per dimension). Use it to index `parent(u)` in a stencil with
-ghost-safe offsets, e.g. `for I in CartesianIndices(interior_range(u))`. For
-[`ThreadedHaloArray`](@ref) the range is the same for every tile.
+ghost-safe offsets, e.g. `for I in CartesianIndices(interior_range(u))`.
 See also [`interior_view`](@ref).
 """
 @inline function interior_range(halo::AbstractSingleHaloArray)
@@ -207,15 +119,14 @@ this process can update directly.
 Map an **interior** index tuple `I` — 1-based over the cells this block owns,
 ghosts excluded — to the **global** index of that cell in the whole domain. On a
 [`LocalHaloArray`](@ref) the two coincide; on an MPI [`HaloArray`](@ref) the
-rank's block offset is added; on a [`ThreadedHaloArray`](@ref) pass the tile,
-whose interior is per tile. The offset is constant per block, so take it once:
+rank's block offset is added (the tile of the second form is `1`). The offset is constant per block, so take it once:
 `interior_to_global_index(u, ntuple(_ -> 1, ndims(u)))` is the global index of
 the block's first owned cell. See the *Index spaces* page of the manual.
 """
 function interior_to_global_index end
 
 # The block origin (`_block_origin`, haloarray.jl) plus the bounds check. A
-# single-block array ignores the tile; a ThreadedHaloArray requires it.
+# single-block array ignores the tile.
 @inline function interior_to_global_index(halo::AbstractSingleHaloArray{T,N}, tile,
         owned_idx::NTuple{N,<:Integer}) where {T,N}
     owned = map(length, interior_range(halo))
@@ -229,8 +140,8 @@ end
     fill_from_global_indices!(f, u)
 
 Set each interior cell from `f(I)`, where `I` is the **global** grid index tuple
-(1-based over the whole domain). Each rank/tile fills only the cells it owns, so
-the same `f` produces a consistent global field across MPI ranks and threads —
+(1-based over the whole domain). Each rank fills only the cells it owns, so
+the same `f` produces a consistent global field across MPI ranks:
 the idiomatic way to set an initial condition. Returns `u`.
 
 For a collection, `f(I)` gives the values of all fields at the site: a scalar
@@ -246,12 +157,10 @@ fill_from_global_indices!(I -> (1.0, 0.0, 2.5), state)   # ρ, ρu, E of a (3,) 
 ```
 """
 function fill_from_global_indices!(f, halo::AbstractSingleHaloArray{T,N}) where {T,N}
-    for t in 1:tile_count(halo)         # one block after the other: `f` need not be thread-safe
-        b = _block(halo, CellRanges(halo, t), t)
-        offset = _with_field_axes(_cells(b).global_offset, field_axes(halo), 0)   # global minus storage index, per storage dimension
-        for I in CartesianIndices(_interior_range(b))                             # every entry, along the field axes too
-            b[I] = f(Tuple(I) .+ offset)
-        end
+    b = _block(halo, CellRanges(halo), 1)                                         # the whole block, in order: `f` need not be thread-safe
+    offset = _with_field_axes(_cells(b).global_offset, field_axes(halo), 0)       # global minus storage index, per storage dimension
+    for I in CartesianIndices(_interior_range(b))                                 # every entry, along the field axes too
+        b[I] = f(Tuple(I) .+ offset)
     end
     return halo
 end
@@ -283,12 +192,22 @@ _leaf_in(::Tuple{}, k) = throw(BoundsError((), k))
     return k <= n ? _leaf_field(first(fields), k) : _leaf_in(Base.tail(fields), k - n)
 end
 
-# A non-tiled single array is a 1-tile decomposition: its sole "tile" is the
-# whole padded storage (for a distributed HaloArray, this rank's local block).
-# This makes per-tile kernels backend-agnostic — the same `for t in 1:tile_count(u);
-# s = tile_parent(u, t); …` loop runs on a LocalHaloArray/HaloArray (one tile) and
-# a ThreadedHaloArray (many tiles, which overrides these two methods).
+"""
+    tile_count(u) -> 1
+
+The number of tiles of `u`. A [`LocalHaloArray`](@ref) and each rank of an MPI
+[`HaloArray`](@ref) are one tile: the whole padded storage of the block.
+"""
 @inline tile_count(::AbstractSingleHaloArray) = 1
+
+"""
+    tile_parent(u, tile)
+
+The padded storage of a tile of `u`: `parent(u)` for a single array, the
+`NamedTuple` of the fields' storages for a [`MultiHaloArray`](@ref). There is
+one tile, so `tile` is `1`. Site access and kernels take this storage:
+`sitevector(tile_parent(state, 1), I)`.
+"""
 @inline tile_parent(halo::AbstractSingleHaloArray, ::Integer) = parent(halo)
 # the halo widths are a type parameter of every single kind: one instance method
 @inline halo_width(halo::AbstractSingleHaloArray) = halo_width(typeof(halo))
@@ -305,7 +224,7 @@ empty tuples for an array without field axes. They are declared at construction
 (`leading_axes=`, `trailing_axes=`) and are part of the array type.
 
 A field axis has no ghost cells, no boundary condition and is never split into
-tiles or over MPI ranks: [`halo_width`](@ref) and `boundary_condition=` list the
+chunks or over MPI ranks: [`halo_width`](@ref) and `boundary_condition=` list the
 grid dimensions only.
 
 ```julia
@@ -370,26 +289,8 @@ end
 @inline _padded_storage(storage, ::Type{T}, owned::NTuple{N,<:Integer}, halo::NTuple{N,Int}) where {T,N} =
     storage(T, ntuple(d -> Int(owned[d]) + 2 * halo[d], Val(N))...)
 
-# The two drivers over that decomposition. A single-block array runs the
-# per-tile kernel inline on its lone tile; a ThreadedHaloArray (methods with its
-# type, threaded_haloarray.jl) splits its tiles across the thread backend. Every
-# per-tile operation (BLAS-1, fill!, copyto!, the reductions' local parts) is
-# written once against these instead of once per backend. `f::F` forces closure
-# specialization. NOTE: tiles may run concurrently — `f` must only touch its own
-# tile. `_mapreduce_tile` combines the per-tile results with `op` (≥1 tile).
-# (`f(1)`: a single-block array IS one tile — tile id 1, the whole padded
-# parent; ThreadedHaloArray overrides these to run its tiles in parallel.)
-@inline _foreach_tile(f::F, ::AbstractSingleHaloArray) where {F} = (f(1); nothing)
-@inline _mapreduce_tile(f::F, op, ::AbstractSingleHaloArray) where {F} = f(1)
-# A collection's fields share one decomposition and one thread backend, so its
-# tiles are any field's: the kernel `f(tile_id)` runs once per tile and visits
-# the fields itself.
-@inline _foreach_tile(f::F, c::AbstractHaloCollection) where {F} = _foreach_tile(f, _first_field(c))
-@inline _mapreduce_tile(f::F, op, c::AbstractHaloCollection) where {F} = _mapreduce_tile(f, op, _first_field(c))
 
-is_active(::AbstractCartesianTopology) = true   # default: subtypes may override
-
-function validate_boundary_condition(topology::AbstractCartesianTopology, boundary_condition)
+function validate_boundary_condition(topology, boundary_condition)
     is_active(topology) || return true
     N = ndims(topology)
     for d in 1:N
@@ -436,8 +337,8 @@ end
 # A collection: the fill of each of its fields (which may be collections).
 Base.fill!(c::AbstractHaloCollection, value) = (foreach_field!(field -> fill!(field, value), c); c)
 
-# One uniform geometry guard for every backend: global shape, decomposition
-# layout, and per-tile padded storage (storage_size covers tile size AND halo
+# One uniform geometry guard for every backend: global shape and padded
+# storage (storage_size covers block size AND halo
 # width — equal interiors with different ghosts would silently misalign a raw
 # sweep). Every two-array kernel that indexes both parents with ONE array's
 # range under @inbounds (copyto!, the BLAS-1 updates, dot, the multi-array
@@ -445,10 +346,8 @@ Base.fill!(c::AbstractHaloCollection, value) = (foreach_field!(field -> fill!(fi
 # read/write. Cost is a few integer tuple compares (~50 ns, no allocation) —
 # noise next to any interior sweep.
 @inline function _check_same_geometry(x, y, what::String)
-    (size(x) == size(y) && tile_count(x) == tile_count(y) &&
-     storage_size(x) == storage_size(y)) ||
-        throw(DimensionMismatch(
-            "$what requires matching global size, tile layout, and halo width"))
+    (size(x) == size(y) && storage_size(x) == storage_size(y)) ||
+        throw(DimensionMismatch("$what requires matching global size and halo width"))
     return nothing
 end
 
@@ -461,12 +360,6 @@ end
 @inline _check_same_geometry(ref, ::Tuple{}, what::String) = nothing
 @inline _check_same_geometry(ref, rest::Tuple, what::String) =
     (_check_same_geometry(ref, first(rest), what); _check_same_geometry(ref, Base.tail(rest), what))
-
-function Base.copyto!(dest::AbstractSingleHaloArray, src::AbstractSingleHaloArray)
-    _check_same_geometry(dest, src, "copyto!")
-    foreach_block((d, s) -> copyto!(parent(d), parent(s)), dest, src)    # the padded storage, ghosts included
-    return dest
-end
 
 function Base.zero(halo::HaloArrayField)
     z = similar(halo)
@@ -605,17 +498,10 @@ function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)
     return dest
 end
 
-@inline halo_backend(mha::AbstractHaloCollection) = halo_backend(_first_field(mha))
 @inline halo_width(mha::AbstractHaloCollection)   = halo_width(_first_field(mha))
 @inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_first_field(mha))
 @inline field_axes(mha::AbstractHaloCollection) = field_axes(_first_field(mha))
 @inline tile_count(mha::AbstractHaloCollection)   = tile_count(_first_field(mha))
-@inline tile_size(mha::AbstractHaloCollection)    = tile_size(_first_field(mha))
-@inline tile_coordinates(mha::AbstractHaloCollection, tile_id::Integer) =
-    tile_coordinates(_first_field(mha), tile_id)
-@inline neighbor_tile_id(mha::AbstractHaloCollection, tile_id::Integer,
-        dim::Integer, side::Integer) =
-    neighbor_tile_id(_first_field(mha), tile_id, dim, side)
 @inline is_root(mha::AbstractHaloCollection; root::Integer=0) =
     is_root(_first_field(mha); root=root)
 @inline is_active(mha::AbstractHaloCollection) = _static_mapreduce(is_active, &, _fields(mha))

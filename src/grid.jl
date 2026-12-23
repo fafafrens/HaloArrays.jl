@@ -5,7 +5,7 @@ using StaticArrays
 # layout of a solution array, plus the metric (volume / face-area / normal)
 # helpers that a finite-volume or DG kernel evaluates per cell.
 #
-# The geometry is "just another field": every rank/tile fills its interior by
+# The geometry is "just another field": every rank fills its interior by
 # evaluating the axis descriptions at the global index, then one halo
 # synchronization completes the ghosts — exchange across ranks/tiles/periodic
 # edges, and a rule continuing the axis on physical edges.
@@ -149,7 +149,7 @@ end
 
 # ---- construction -----------------------------------------------------------
 
-# A Float field on `u`'s layout (same backend, halo, tiling, topology, device).
+# A Float field on `u`'s layout (same backend, halo, chunks, topology, device).
 # Its boundary condition is `Periodic` where the topology is periodic (the
 # topology check requires it; the exchange then wraps the coordinate) and, on
 # physical edges, a rule that evaluates `value(global_index)` at each ghost
@@ -178,17 +178,6 @@ function _coordinate_field(u::HaloArray, ::Type{T}, value) where {T}
     bc = _geometry_bc(topology.periodic_boundary_condition, value)
     return _haloarray(_zeros_like(parent(u), T, axes), halo_width(u), _no_field_axes, topology, bc, u.loop)
 end
-function _coordinate_field(u::ThreadedHaloArray, ::Type{T}, value) where {T}
-    axes = field_axes(u)
-    periodic = _grid_part(u.topology.periodic_boundary_condition, axes)
-    topology = ThreadedCartesianTopology(_grid_part(u.topology.dims, axes); periodic)
-    bc   = _geometry_bc(periodic, value)
-    data = [_zeros_like(tile_parent(u, t), T, axes) for t in 1:tile_count(u)]
-    grid_tile_size = _grid_part(tile_size(u), axes)
-    return ThreadedHaloArray{T,length(grid_tile_size),eltype(data),halo_width(u),_no_field_axes,typeof(topology),typeof(bc),typeof(u.backend)}(
-        data, grid_tile_size, topology, bc, u.backend)
-end
-
 """
     CellGeometry{Sys}
 
@@ -228,7 +217,7 @@ Base.propertynames(g::CellGeometry) = propertynames(parent(g))
 @inline siteview(g::CellGeometry, I::CartesianIndex) = siteview(parent(g), I)
 @inline tile_parent(g::CellGeometry, tile_id::Integer) = tile_parent(parent(g), tile_id)
 @inline tile_count(g::CellGeometry) = tile_count(parent(g))
-synchronize_halo!(g::CellGeometry; kwargs...) = (synchronize_halo!(parent(g); kwargs...); g)
+synchronize_halo!(g::CellGeometry) = (synchronize_halo!(parent(g)); g)
 gather_haloarray(g::CellGeometry; root::Int=0) = gather_haloarray(parent(g); root=root)
 function Base.show(io::IO, g::CellGeometry)
     print(io, "CellGeometry{", nameof(typeof(coordinate_system(g))), "} with fields ",
@@ -293,7 +282,7 @@ cell_geometry(u::AbstractHaloArray, axes::AbstractAxis...; kwargs...) = cell_geo
 # ---- metric formulas -----------------------------------------------------------
 # The exact formulas, one method per coordinate system. Each takes the system,
 # the geometry's fields `g` (the MultiHaloArray), a padded-storage index `I`
-# (CartesianIndex) and, for a threaded geometry, the tile id. They read the
+# (CartesianIndex) and, optionally, the tile id (1). They read the
 # fields at the site through `_site`: on the collection without a tile, on the
 # storage of the tile (`tile_parent`) with one. The
 # fields are positional in the site vector: coordinate `d` is `q[d]`, width `d`
@@ -403,13 +392,13 @@ end
 
 # ---- metric helpers --------------------------------------------------------------
 # The public helpers take the geometry, which supplies its own system, plus a
-# padded-storage index `I` and, on a threaded geometry, the tile id.
+# padded-storage index `I` and, optionally, the tile id (1).
 
 """
     cell_center(g::CellGeometry, I[, tile]) -> SVector
 
 Coordinates of the cell at padded-storage index `I` of the geometry `g`
-(see [`cell_geometry`](@ref)); `tile` selects the tile of a threaded geometry.
+(see [`cell_geometry`](@ref)); `tile` is `1`, the one tile of a block.
 """
 @inline cell_center(g::CellGeometry, I, tile=nothing) = _cell_center(coordinate_system(g), parent(g), I, tile)
 

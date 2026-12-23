@@ -8,8 +8,8 @@ using StaticArrays: SVector
     backends = (ThreadsBackend(), SerialBackend(), PolyesterBackend())
 
     function build(backend)
-        u = ThreadedHaloArray(Float64, (8, 8), 1; dims=(2, 2),
-            boundary_condition=:periodic, thread_backend=backend)
+        u = LocalHaloArray(Float64, (16, 16), 1; boundary_condition=:periodic,
+            chunks=4, thread_backend=backend)
         for I in CartesianIndices(axes(u))
             u[Tuple(I)...] = sinpi(I[1] / 8) + 2 * I[2]
         end
@@ -33,7 +33,7 @@ using StaticArrays: SVector
         @test thread_backend(u) === b
         @test thread_backend(similar(u)) === b   # propagated through similar
 
-        # reductions route through tile_mapreduce(thread_backend(u), …)
+        # reductions route through tile_mapreduce(thread_backend(u), …) over the chunks
         @test sum(u)         ≈ refsum
         @test maximum(u)     ≈ refmax
         @test minimum(u)     ≈ refmin
@@ -42,32 +42,30 @@ using StaticArrays: SVector
         @test all(>(-100), u) == refall
         @test dot(u, u)      ≈ refdot
 
-        # broadcast routes through tile_foreach(thread_backend(u), …)
+        # broadcast routes through tile_foreach(thread_backend(u), …) over the chunks
         v = similar(u)
         v .= u .* 2
         @test sum(v) ≈ 2 * refsum
         @test thread_backend(v) === b
 
         # backend forms (the interface a backend implements)
-        acc = zeros(Int, tile_count(u))
-        tile_foreach(b, tile -> (acc[tile] = tile), 1:tile_count(u))
-        @test acc == collect(1:tile_count(u))
-        @test tile_mapreduce(b, tile -> 2 * tile, +, 1:tile_count(u)) == 2 * sum(1:tile_count(u))
+        acc = zeros(Int, 4)
+        tile_foreach(b, tile -> (acc[tile] = tile), 1:4)
+        @test acc == collect(1:4)
+        @test tile_mapreduce(b, tile -> 2 * tile, +, 1:4) == 2 * sum(1:4)
 
-        # array-level forms: dispatch through the array's own tile driver
+        # array-level forms: the block loops run each chunk once on the array's backend
+        numbers = PerBlock(identity, u)
         fill!(acc, 0)
-        tile_foreach(u) do tile
-            acc[tile] = tile
+        foreach_block(u, numbers) do s, block
+            acc[block] += length(interior_cells(s))
         end
-        @test acc == collect(1:tile_count(u))
-        s2 = tile_mapreduce(+, u) do tile
-            2 * tile
-        end
-        @test s2 == 2 * sum(1:tile_count(u))
+        @test acc == fill(64, 4)
+        @test mapreduce_block((s, block) -> 2 * block, +, u, numbers) == 2 * sum(1:4)
 
-        # fill! and the threaded synchronize variant respect the backend
+        # fill! respects the backend
         fill!(u, 3.0)
-        synchronize_halo!(u; threads=true)
+        synchronize_halo!(u)
         @test maximum(u) ≈ 3.0
         @test minimum(u) ≈ 3.0
     end
@@ -75,11 +73,7 @@ using StaticArrays: SVector
     # backend is compile-time information: different backends → different types
     @test typeof(build(SerialBackend())) !== typeof(build(ThreadsBackend()))
 
-    # default backend is Base threads (no extra package)
-    udefault = ThreadedHaloArray(Float64, (4,), 1; dims=(1,), boundary_condition=:periodic)
-    @test thread_backend(udefault) === ThreadsBackend()
-
-    # array-level forms on a single-block array: one tile, run inline
+    # the tile forms on an array: one tile, run inline
     ul = LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:periodic)
     hits = Int[]
     tile_foreach(ul) do tile
@@ -172,7 +166,7 @@ end
     end
 end
 
-# A backend that counts how often the tiles are started: one `tile_foreach` is
+# A backend that counts how often the chunks are started: one `tile_foreach` is
 # one sweep (on a task-based backend, one round of spawns).
 struct CountingBackend <: ThreadBackend end
 const SWEEPS = Ref(0)
@@ -184,8 +178,8 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
 
 @testset "Collections: bulk writes field by field" begin
     names = (:a, :b, :c)
-    threaded(b) = MultiHaloArray(ThreadedHaloArray, Float64, (4, 6), 1; fields=names,
-        boundary_condition=:periodic, dims=(2, 2), thread_backend=b)
+    chunked(b) = MultiHaloArray(LocalHaloArray, Float64, (8, 12), 1; fields=names,
+        boundary_condition=:periodic, chunks=4, thread_backend=b)
     local_() = MultiHaloArray(LocalHaloArray, Float64, (8, 12), 1; fields=names,
         boundary_condition=:periodic)
     init!(c, s) = (foreach(k -> fill_from_global_indices!(I -> s * (k + I[1] + 10 * I[2]), c[names[k]]), 1:3); c)
@@ -195,7 +189,7 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
     ul, vl, wl = init!(local_(), 1.0), init!(local_(), -0.5), local_()
     @testset "$(nameof(typeof(b)))" for b in (ThreadsBackend(), SerialBackend(),
             PolyesterBackend(), CountingBackend())
-        u, v, w = init!(threaded(b), 1.0), init!(threaded(b), -0.5), threaded(b)
+        u, v, w = init!(chunked(b), 1.0), init!(chunked(b), -0.5), chunked(b)
         a = u[:b]                              # a single array applies to every field
 
         @test same(fill!(w, 3.0), fill!(wl, 3.0))
@@ -206,50 +200,51 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
         @test same(u .- v, ul .- vl)           # out of place
         @test same(zero(u), zero(ul))
 
-        hits = zeros(Int, tile_count(u))
-        tile_foreach(u) do t
-            hits[t] += length(tile_parent(u, t))   # every field of this tile
+        hits = zeros(Int, 4)
+        foreach_block(u, PerBlock(identity, u)) do s, block
+            hits[block] += length(eachfield(s))    # every field of this chunk
         end
-        @test hits == fill(3, tile_count(u))
-        @test tile_mapreduce(t -> 10 * t, +, u) == 10 * sum(1:tile_count(u))
+        @test hits == fill(3, 4)
+        @test mapreduce_block((s, block) -> 10 * block, +, u, PerBlock(identity, u)) == 10 * sum(1:4)
     end
 
     # (other names than in the loop above: rebinding `u` would box it there)
-    cu, cv, cw = init!(threaded(CountingBackend()), 1.0), init!(threaded(CountingBackend()), 2.0), threaded(CountingBackend())
+    cu, cv, cw = init!(chunked(CountingBackend()), 1.0), init!(chunked(CountingBackend()), 2.0), chunked(CountingBackend())
     # a bulk write on a collection is the write on each of its fields: one sweep per field
     @test sweeps(() -> fill!(cw, 1.0)) == 3
     @test sweeps(() -> (cw .= cu .+ 2 .* cv)) == 3
     @test sweeps(() -> (cw .= cu .+ A)) == 3
-    @test sweeps(() -> tile_foreach(t -> nothing, cu)) == 1
+    @test sweeps(() -> foreach_block(s -> nothing, cu)) == 1
     @test sweeps(() -> fill!(cu[:a], 1.0)) == 1          # a single array: unchanged
 
     # collections of collections: one sweep per array, every leaf written
-    nested(b) = MultiHaloArray((; p=threaded(b), q=threaded(b)))
+    nested(b) = MultiHaloArray((; p=chunked(b), q=chunked(b)))
     n, m = nested(CountingBackend()), nested(CountingBackend())
     @test sweeps(() -> fill!(m, 2.0)) == 6
     @test sweeps(() -> (n .= m .* 3)) == 6
     @test all(c -> all(k -> all(==(6.0), gather_haloarray(c[k])), names), parent(n))
 
     # a field-count mismatch is refused before anything is written
-    two = MultiHaloArray(ThreadedHaloArray, Float64, (4, 6), 1; fields=(:a, :b),
-        boundary_condition=:periodic, dims=(2, 2))
-    three = threaded(ThreadsBackend())
+    two = MultiHaloArray(LocalHaloArray, Float64, (8, 12), 1; fields=(:a, :b),
+        boundary_condition=:periodic, chunks=4, thread_backend=ThreadsBackend())
+    three = chunked(ThreadsBackend())
     @test_throws DimensionMismatch three .= two .+ 1
 
     # ... at every nesting level: the first inner state must stay untouched when
     # the second one mismatches (nothing may be half written)
-    pair(q) = MultiHaloArray((; p = threaded(ThreadsBackend()), q))
-    dest, src = pair(threaded(ThreadsBackend())), pair(two)
+    pair(q) = MultiHaloArray((; p = chunked(ThreadsBackend()), q))
+    dest, src = pair(chunked(ThreadsBackend())), pair(two)
     fill!(dest, 7.0); fill!(src, 1.0)
     @test_throws DimensionMismatch dest .= src .* 2
     @test all(n -> all(==(7.0), gather_haloarray(dest[:p][n])), names)
 
-    # one sweep has one tiling and one thread backend: both are fixed at construction
-    one_tile = MultiHaloArray(ThreadedHaloArray, Float64, (8, 12), 1; fields=names,
-        boundary_condition=:periodic, dims=(1, 1))
-    @test_throws DimensionMismatch MultiHaloArray((; p=one_tile, q=three))      # nested, other tile grid
-    @test_throws DimensionMismatch MultiHaloArray((; p=three, q=one_tile))
-    @test_throws ArgumentError MultiHaloArray((; a = three[:a], b = threaded(SerialBackend())[:a]))
+    # fields may be cut differently: a block loop over the collection follows its first field
+    one_chunk = MultiHaloArray(LocalHaloArray, Float64, (8, 12), 1; fields=names,
+        boundary_condition=:periodic, thread_backend=ThreadsBackend())
+    mixed = MultiHaloArray((; p=one_chunk, q=three))                            # nested, other chunks
+    fill!(mixed, 2.0)
+    @test sum(mixed) == 2 * length(mixed)
+    @test thread_backend(MultiHaloArray((; a = three[:a], b = chunked(SerialBackend())[:a]))) === ThreadsBackend()
     @test thread_backend(three) === ThreadsBackend()
     @test thread_backend(MultiHaloArray((; p=three, q=three))) === ThreadsBackend()
 
@@ -258,10 +253,10 @@ sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
     mixed(make; kw...) = MultiHaloArray((;
         a = make(; boundary_condition=:periodic, kw...),
         b = make(; boundary_condition=((Reflecting(), Repeating()), (Repeating(), Reflecting())), kw...)))
-    tmixed() = mixed((; kw...) -> ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 2), kw...); thread_backend=SerialBackend())
+    cmixed() = mixed((; kw...) -> LocalHaloArray(Float64, (8, 12), 1; kw...); chunks=4, thread_backend=SerialBackend())
     lmixed() = mixed((; kw...) -> LocalHaloArray(Float64, (8, 12), 1; kw...))
     bcast!(w, u, v) = (w .= u .+ 2 .* v; nothing)
-    for make in (tmixed, lmixed)
+    for make in (cmixed, lmixed)
         mu, mv, mw = fill!(make(), 1.0), fill!(make(), 2.0), make()
         bcast!(mw, mu, mv)
         @test all(==(5.0), gather_haloarray(mw[:a])) && all(==(5.0), gather_haloarray(mw[:b]))

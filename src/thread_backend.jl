@@ -1,11 +1,10 @@
 # ------------------------------------------------------------------------------
 # Thread-execution backends
 #
-# A `ThreadBackend` selects *how* per-tile work is dispatched across threads.
-# This is orthogonal to `halo_backend` (which describes the storage and
-# communication layout): a single `ThreadedHaloArray` carries both.
+# A `ThreadBackend` selects *how* the chunks of a block are dispatched across
+# threads, whatever the kind of array (local or on MPI ranks).
 #
-# The entire interface is two operations over the tile index range:
+# The entire interface is two operations over an index range:
 #   tile_foreach(backend, f, itr)            — parallel `foreach`
 #   tile_mapreduce(backend, f, op, itr)      — parallel `mapreduce`
 #
@@ -16,10 +15,9 @@
 """
     ThreadBackend
 
-Supertype for the thread-execution backends of a [`ThreadedHaloArray`](@ref) —
-*how* per-tile work is dispatched across threads (orthogonal to `halo_backend`,
-which is *where* data lives). Built-ins: [`ThreadsBackend`](@ref) (Base tasks, the
-default), [`SerialBackend`](@ref) and [`PolyesterBackend`](@ref) (needs `using
+Supertype for the thread-execution backends of an array built with `chunks=`:
+*how* the chunks are dispatched across threads. Built-ins: [`SerialBackend`](@ref) (the default),
+[`ThreadsBackend`](@ref) (Base tasks) and [`PolyesterBackend`](@ref) (needs `using
 Polyester`). Add your own by defining `tile_foreach(backend, f, itr)` and
 `tile_mapreduce(backend, f, op, itr)` ([`tile_foreach`](@ref),
 [`tile_mapreduce`](@ref)) for a new subtype.
@@ -29,10 +27,10 @@ abstract type ThreadBackend end
 """
     ThreadsBackend()
 
-Dispatch per-tile work as Base tasks (`Threads.@spawn`); no extra package. The
-default backend. The tiles are split into one contiguous chunk per thread; all
-chunks but the first are spawned and the calling thread works on the first one
-meanwhile, so every chunk runs at once. Tasks compose with other Julia tasks,
+Run the chunks of an array as Base tasks (`Threads.@spawn`); no extra package.
+They are split into one contiguous group per thread; all groups but the first
+are spawned and the calling thread works on the first one meanwhile, so every
+group runs at once. Tasks compose with other Julia tasks,
 so it is safe inside other parallel code (unlike [`PolyesterBackend`](@ref)).
 """
 struct ThreadsBackend <: ThreadBackend end
@@ -40,15 +38,15 @@ struct ThreadsBackend <: ThreadBackend end
 """
     SerialBackend()
 
-Run per-tile work serially, on the calling thread. Useful for debugging data
-races and for deterministic, single-threaded runs.
+Run the chunks of an array one after the other, on the calling thread: the
+default. Also useful for debugging data races and for deterministic runs.
 """
 struct SerialBackend <: ThreadBackend end
 
 """
     PolyesterBackend()
 
-Dispatch per-tile work with Polyester's `@batch` (low task-spawn overhead).
+Run the chunks of an array with Polyester's `@batch` (low task-spawn overhead).
 Requires `using Polyester`; the methods live in the `HaloArraysPolyesterExt`
 package extension.
 """
@@ -58,20 +56,18 @@ struct PolyesterBackend <: ThreadBackend end
     tile_foreach(f, u)
     tile_foreach(backend, f, itr)
 
-Apply the per-tile kernel `f(tile_id)` to every tile of `u`, using `u`'s own
-tile driver: inline on a single-block array (Local/MPI: one tile), across
-`thread_backend(u)` on a [`ThreadedHaloArray`](@ref):
+Apply the per-tile kernel `f(tile_id)` to every tile of `u`. A `LocalHaloArray`
+and each rank of an MPI `HaloArray` are one tile, so `f(1)` runs inline:
 
 ```julia
 tile_foreach(u) do tile
     s = tile_parent(u, tile)
-    # per-tile work; touch only this tile — tiles may run concurrently
+    # work on the storage of the block
 end
 ```
 
 `u` may be a collection ([`MultiHaloArray`](@ref)):
-its fields share one decomposition, so the kernel runs once per tile and reads
-every field of that tile through `tile_parent(u, tile)`.
+the kernel reads every field through `tile_parent(u, tile)`.
 
 The backend form applies `f` to every element of `itr` in parallel, according
 to `backend`. It is the method a new [`ThreadBackend`](@ref) defines.
@@ -91,14 +87,12 @@ and the method a new [`ThreadBackend`](@ref) defines. `itr` must be non-empty
 """
 function tile_mapreduce end
 
-# Array-level forms: public face of the `_foreach_tile`/`_mapreduce_tile` tile
-# drivers (abstract_haloarray.jl), so user kernels get the same dispatch as the
-# package's own per-tile operations without naming the backend.
-@inline tile_foreach(f::Function, u::HaloArrayField) = _foreach_tile(f, u)
-@inline tile_mapreduce(f::Function, op, u::HaloArrayField) = _mapreduce_tile(f, op, u)
+# Array-level forms: an array or a collection is one tile.
+@inline tile_foreach(f::Function, ::HaloArrayField) = (f(1); nothing)
+@inline tile_mapreduce(f::Function, op, ::HaloArrayField) = f(1)
 
 # --- chunking shared by the task-based backends (Base here, Polyester ext) -----
-# At most one contiguous chunk of tiles per thread, every chunk non-empty.
+# At most one contiguous chunk of the items per thread, every chunk non-empty.
 @inline _single_thread(itr) = min(length(itr), Threads.nthreads()) <= 1
 @inline function _chunking(itr)
     n   = length(itr)
@@ -106,7 +100,7 @@ function tile_mapreduce end
     return len, cld(n, len)
 end
 # Chunk `c` of an indexable `itr`; a view of a range is a range, so this
-# allocates nothing for the `1:tile_count` the package passes.
+# allocates nothing for the `1:count` the package passes.
 @inline function _chunk(itr, c::Int, len::Int)
     lo = first(eachindex(itr)) + (c - 1) * len
     hi = min(lo + len - 1, last(eachindex(itr)))
@@ -115,10 +109,10 @@ end
 @inline _reduce_chunk(f::F, op::OP, itr, c::Int, len::Int) where {F,OP} =
     mapreduce(f, op, _chunk(itr, c, len))
 
-# --- Base threads (default) -------------------------------------------------------
+# --- Base threads --------------------------------------------------------------
 # Chunks 2..n are spawned (held in a tuple: no vector to allocate), the calling
 # thread works on chunk 1 meanwhile, then waits; reductions combine the chunk
-# results in order, so a non-commutative `op` sees the tiles in order. The
+# results in order, so a non-commutative `op` sees the items in order. The
 # remaining allocations are the tasks themselves (≈6 per spawned task).
 # `f::F, op::OP` force specialisation: `f` is only passed on here, never called.
 function tile_foreach(::ThreadsBackend, f::F, itr::AbstractVector) where {F}
