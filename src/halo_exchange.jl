@@ -42,7 +42,7 @@ Fully refresh `u`'s ghost cells: run the [`halo_exchange!`](@ref) (MPI neighbour
 domain edges. Call this before any stencil that reads ghost cells. Works on a
 single array or a collection (refreshing every field). Returns `u`.
 """
-function synchronize_halo!(halo::HaloArrayField)
+function synchronize_halo!(halo::AbstractHaloArray)
     halo_exchange!(halo)            # nothing to do on a LocalHaloArray
     boundary_condition!(halo)
     return halo

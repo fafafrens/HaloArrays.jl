@@ -346,14 +346,14 @@ end
 
         I = CartesianIndex(2, 2)                 # storage index of cell (1, 1)
         # site access takes one level: the sub-collection first
-        @test_throws ArgumentError siteview(HaloArrays._block_storage(r), I)
-        q = siteview(HaloArrays._block_storage(v), I)
+        @test_throws ArgumentError siteview(field_storages(r), I)
+        q = siteview(field_storages(v), I)
         @test size(q) == (4,)
         @test collect(q) == [r[k, 1, 1] for k in 2:5]
         q[4] = 42.0
         @test v.d[1, 1] == 42.0
         sitesum(s, I) = sum(siteview(s, I))
-        @test _allocation_free(sitesum, HaloArrays._block_storage(v), I)
+        @test _allocation_free(sitesum, field_storages(v), I)
 
         fill!(r, 2.0)
         @test sum(r) == 2 * length(r)
@@ -435,7 +435,7 @@ _ops33_copy!(v, u) = (copyto!(v, u); nothing)
 _ops33_sync!(u) = (synchronize_halo!(u); nothing)
 # these return nothing: `@allocated` of a call returning a Float64 counts its box on Julia 1.10
 _ops33_scalars(u, v) = (dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf); nothing)
-_ops33_storage(u) = (s = HaloArrays._block_storage(u); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
+_ops33_storage(u) = (s = field_storages(u); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
 
 @testset "Collections up to the limit of 32 fields" begin
     # Julia stops specialising tuple operations above 32 elements, so a
@@ -453,7 +453,7 @@ _ops33_storage(u) = (s = HaloArrays._block_storage(u); sum(sitevector(s, Cartesi
         ref = [Float64(f + i + 10j) for i in 1:6, j in 1:5, f in 1:k]
         field(c, f) = gather_haloarray(getfield(c, :arrays)[f])
         # the storage of the collection (what a block carries): inferred, one padded array per field
-        storage = @inferred HaloArrays._block_storage(u)
+        storage = @inferred field_storages(u)
         @test storage isa NamedTuple && length(storage) == k && storage[k] === parent(u[k])
 
         _ops33_fill!(v); _ops33_copy!(w, u); _ops33_axpy!(v, u); _bc_update!(w, u, v, 2.0); _ops33_sync!(u)

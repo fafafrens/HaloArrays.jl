@@ -79,14 +79,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ```
 
   By hand, the storage of an array is `parent(u)` and its ranges
-  `CellRanges(u)`; the storage of a block (for a collection, the named tuple
-  of its arrays) is `parent(s)`. A coupled boundary condition implements the
+  `CellRanges(u)`; the storage of a collection is `field_storages(state)`, the
+  named tuple of its arrays, and `parent(s)` of a block is that same object. A coupled boundary condition implements the
   four-argument `apply_coupled_bc!(bc, state, side, dim)`: drop the trailing
   `tile` from the method and from its `edge_view` / `ghost_view` calls. The
   two methods of a thread backend are renamed and no longer exported:
   `HaloArrays.foreach_chunk(backend, f, itr)` and
   `HaloArrays.mapreduce_chunk(backend, f, op, itr)` (were `tile_foreach` /
-  `tile_mapreduce`).
+  `tile_mapreduce`); they take the chunk numbers `1:n`, no longer any iterator.
 - **Breaking:** names that only told three kinds of array apart are removed.
   The backend trait `halo_backend(u)` with `AbstractHaloBackend`,
   `LocalHaloBackend` and `MPIHaloBackend`: dispatch on the array type
@@ -107,6 +107,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--chunks=n` replaces `--tile-dims`. The threaded reference
   numbers in `benchmark/README.md` are still those of the tiled array; a
   same-day comparison there puts chunks within about 10 % of them.
+- `field_storages(u)` also takes a single array (its `parent`), and on a
+  collection it is generated from the type like the storage of a block, which
+  it now is: `parent(s) === field_storages(state)` inside `foreach_block`.
+- Internal, no behaviour change: the union `_SingleBlock` is gone; code shared
+  by `LocalHaloArray` and `HaloArray` is written on their supertype
+  `AbstractSingleHaloArray`, the one spelling for "an array on one block", and
+  the alias `HaloArrayField` is `AbstractHaloArray`. `FaceRanges(u)` is built
+  from `CellRanges(u)`, site access reads its arrays from `field_storages`,
+  and the leftovers of the tile layer are gone (`interior_range(u, t)`, the
+  duplicate `_geo_ndims`, the block number passed to arrays).
 - Internal, no behaviour change: places that asked small per-kind helper
   functions or tested a type inside one body are one method per kind of
   array. `CellRanges` (a single array, a collection), the HDF5 writer (a rank

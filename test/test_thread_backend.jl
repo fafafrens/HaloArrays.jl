@@ -95,8 +95,6 @@ end
     end
     # the chunk result type follows `op`, not just `f` (Bool + Bool is Int)
     @test HaloArrays.mapreduce_chunk(P, isodd, +, 1:6) === 3
-    # a non-indexable iterator takes the fallback path and still agrees
-    @test HaloArrays.mapreduce_chunk(P, identity, +, (i for i in 1:5)) == 15
     # the reduction-clause path (+ * min max & | on plain-bits results) agrees
     # with Base, keeps the sign of zero, and handles static vectors
     for n in 1:7
@@ -140,7 +138,6 @@ end
         @test all(==(1), seen)                                          # every chunk once
     end
     @test HaloArrays.mapreduce_chunk(B, isodd, +, 1:6) === 3                         # type follows `op`
-    @test HaloArrays.mapreduce_chunk(B, identity, +, (i for i in 1:5)) == 15         # non-indexable chunks
     @test (@inferred HaloArrays.mapreduce_chunk(B, i -> Float64(i), +, 1:4)) == 10.0 # type-stable
     if Threads.nthreads() > 1
         # Every chunk waits (bounded) until all chunks have started: with

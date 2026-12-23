@@ -150,7 +150,7 @@ end
 @inline _face_rule(bc, ::HaloArrays.FaceGeometry{N,D,S,0}) where {N,D,S} = NoBoundaryCondition()
 
 # every rule face of the block
-function HaloArrays._fused_fill!(halo::HaloArrays._SingleBlock{T,N}) where {T,N}
+function HaloArrays._fused_fill!(halo::HaloArrays.AbstractSingleHaloArray{T,N}) where {T,N}
     a = parent(halo)
     backend = _ka_backend(a)
     (backend === nothing || backend isa KA.CPU) && return false

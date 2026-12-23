@@ -107,7 +107,7 @@ The interior as seen from the **opposite** wall of the block: `far(u)(j)` is the
 cell `j` in from that wall. `Periodic` is `far(u)(k - 1)`. On an MPI
 [`HaloArray`](@ref) the opposite wall of the block is in general not the opposite
 boundary of the domain (a periodic face is exchanged, not filled), so `far` is
-meaningful on single-block storage only.
+meaningful on a [`LocalHaloArray`](@ref) only.
 """
 @inline far(u::FaceCells) = FaceCells(u.a, _far_geometry(u.g), u.I)
 # the same face seen from the opposite wall: side flipped, wall moved across the interior
@@ -285,7 +285,7 @@ end
 # predicate, so face ownership is decided in one place.
 # ============================================================
 
-function boundary_condition!(halo::_SingleBlock, s::Side{S}, dim::Dim{D}) where {S,D}
+function boundary_condition!(halo::AbstractSingleHaloArray, s::Side{S}, dim::Dim{D}) where {S,D}
     _rule_owns(halo, s, dim) && boundary_condition!(halo, s, dim, halo.boundary_condition[D][S])
     return halo
 end

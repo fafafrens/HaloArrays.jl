@@ -28,7 +28,7 @@ Base.:*(x::Number, halo::AbstractSingleHaloArray) = x .* halo
 # method carries the `p == Inf` / else dispatch and reuses the 2-norm for p == 2.
 # A collection sums the local parts of its fields (`_local_sum`) and combines
 # ONCE: one Allreduce per norm on an MPI state, not one per field.
-LinearAlgebra.norm(halo::HaloArrayField) =
+LinearAlgebra.norm(halo::AbstractHaloArray) =
     sqrt(_global(_local_sum(_elt_abs2, halo), +, communicator(halo)))
 # Expressed in GLOBAL primitives (mapreduce), not the _local_* helpers, so the
 # p-norm is globally correct on every backend through mapreduce's combine —
@@ -169,7 +169,7 @@ end
 # The j local products (a collection's over all its fields), then ONE combine
 # of the j numbers: in place on an MPI communicator, nothing on the serial
 # backends (`_global`, reduction.jl).
-function dots!(h, V, w::Union{AbstractSingleHaloArray,AbstractHaloCollection}, j)
+function dots!(h, V, w::AbstractHaloArray, j)
     for i in 1:j
         h[i] = _local_dot(V[i], w)
     end

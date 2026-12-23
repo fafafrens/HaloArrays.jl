@@ -133,8 +133,6 @@ end
 # rejects a field-count mismatch, as `dot` on collections does.
 _local_dot(x::AbstractHaloCollection, y::AbstractHaloCollection) =
     _static_mapreduce(identity, +, _static_map(_local_dot, eachfield(x), eachfield(y)))
-_local_any(f::F, u) where {F} = _local_mapreduce_block(b -> any(f, interior_view(b)), |, u)
-_local_all(f::F, u) where {F} = _local_mapreduce_block(b -> all(f, interior_view(b)), &, u)
 
 # ---- the global combine: one seam for every backend -----------------------
 # A reduction is the local part (per chunk, contiguous-aware, above) followed by
@@ -207,8 +205,8 @@ for func in (:mapreduce, :mapfoldl, :mapfoldr)
                             "$(nameof(typeof(y))) is not defined: reduce arrays of one kind"))
 end
 
-Base.any(f::F, u::AbstractSingleHaloArray) where {F} = _global(_local_any(f, u), |, communicator(u))
-Base.all(f::F, u::AbstractSingleHaloArray) where {F} = _global(_local_all(f, u), &, communicator(u))
+Base.any(f::F, u::AbstractSingleHaloArray) where {F} = mapreduce_block(b -> any(f, interior_view(b)), |, u)
+Base.all(f::F, u::AbstractSingleHaloArray) where {F} = mapreduce_block(b -> all(f, interior_view(b)), &, u)
 
 # The reducer `f` is untyped above so a callable struct reaches the halo-aware
 # reductions too (with `F<:Function` it fell to Base's generic, rank-local

@@ -5,7 +5,7 @@ module HaloArraysPolyesterExt
 # interface and the Base-threads and Serial (default) backends.
 
 import HaloArrays
-using HaloArrays: PolyesterBackend, _single_thread, _chunking, _reduce_chunk
+using HaloArrays: PolyesterBackend, _single_thread, _grouping, _reduce_group
 using HaloArrays.StaticArrays: StaticArray
 using Polyester: @batch
 
@@ -17,11 +17,11 @@ using Polyester: @batch
 end
 
 # ---- reduction -----------------------------------------------------------
-# The items are split into at most one contiguous chunk per thread and every
-# chunk is reduced inside @batch (all chunks at once: reducing the first one on
+# The items are split into at most one contiguous group per thread and every
+# group is reduced inside @batch (all groups at once: reducing the first one on
 # the calling thread before the @batch, as an earlier version did to learn the
 # result type, made the whole reduction serial with 2 threads and 2 items).
-# The partial results are combined in chunk order, so a non-commutative `op`
+# The partial results are combined in group order, so a non-commutative `op`
 # sees the items in order.
 #
 # How the partials are kept is a Holy trait, chosen once from the types by
@@ -31,10 +31,9 @@ end
 #                  for + * min max & | on a plain-bits result, i.e. by every
 #                  reduction of the package (sum/norm/dot, maximum/minimum,
 #                  all/any), static vectors included.
-#   PartialsPath — one typed slot per chunk in a `partials` vector, for any
+#   PartialsPath — one typed slot per group in a `partials` vector, for any
 #                  other operator or a non-bits result.
-#   EagerPath    — the result type is not known in advance (or the items cannot
-#                  be indexed): the first chunk is reduced on the calling thread
+#   EagerPath    — the result type is not known in advance: the first group is reduced on the calling thread
 #                  to fix the slot type, the rest in parallel.
 #
 # `f::F, op::OP` force specialisation throughout: these methods only pass `f`
@@ -50,23 +49,20 @@ _reduction_path(op, ::Type{R}) where {R} =
                                                       PartialsPath()
 
 # Indexable items (`1:count` in this package): choose the path from the
-# inferred result type of one chunk.
+# inferred result type of one group.
 function HaloArrays.mapreduce_chunk(::PolyesterBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
     _single_thread(itr) && return mapreduce(f, op, itr)
-    R = Base.promote_op(_reduce_chunk, F, OP, typeof(itr), Int, Int)
+    R = Base.promote_op(_reduce_group, F, OP, typeof(itr), Int, Int)
     return _reduce(_reduction_path(op, R), f, op, itr, R)
 end
-# Items that cannot be indexed (a generator, …): only the eager path applies.
-HaloArrays.mapreduce_chunk(::PolyesterBackend, f::F, op::OP, itr) where {F,OP} =
-    _single_thread(itr) ? mapreduce(f, op, itr) : _eager_reduce(f, op, itr)
 
 _reduce(::ClausePath, f::F, op::OP, itr, ::Type{R}) where {F,OP,R} =
     _clause_reduce(op, f, itr, _identity(op, R))
 function _reduce(::PartialsPath, f::F, op::OP, itr, ::Type{R}) where {F,OP,R}
-    len, nchunks = _chunking(itr)
-    partials = Vector{R}(undef, nchunks)
-    @batch for c in 1:nchunks
-        @inbounds partials[c] = _reduce_chunk(f, op, itr, c, len)
+    len, ngroups = _grouping(itr)
+    partials = Vector{R}(undef, ngroups)
+    @batch for c in 1:ngroups
+        @inbounds partials[c] = _reduce_group(f, op, itr, c, len)
     end
     return reduce(op, partials)
 end
@@ -96,7 +92,7 @@ _identity(::typeof(min), ::Type{R}) where {R<:Real} = typemax(R)
 _identity(::typeof(&), ::Type{Bool}) = true
 _identity(::typeof(|), ::Type{Bool}) = false
 
-# EagerPath: the first chunk, reduced on the calling thread, fixes the slot type.
+# EagerPath: the first group, reduced on the calling thread, fixes the slot type.
 function _eager_reduce(f::F, op::OP, itr) where {F,OP}
     chunks = collect(Iterators.partition(itr, cld(length(itr), min(length(itr), Threads.nthreads()))))
     first_result = mapreduce(f, op, chunks[1])

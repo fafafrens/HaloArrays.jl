@@ -27,7 +27,7 @@ With LinearSolve loaded the same kernels are the `HaloCG()`, `HaloMINRES()`,
 module Krylov
 
 using LinearAlgebra: dot, norm, mul!, ldiv!
-using ..HaloArrays: AbstractSingleHaloArray, AbstractHaloCollection, communicator, dots!
+using ..HaloArrays: AbstractHaloArray, communicator, dots!
 
 export Result,
        CGWorkspace, MINRESWorkspace, BiCGStabWorkspace, GMRESWorkspace, FGMRESWorkspace,
@@ -321,7 +321,7 @@ function resolve_orth(orth, b)
     return fused_dots(b) ? :cgs2 : :mgs
 end
 fused_dots(b) = false
-fused_dots(b::Union{AbstractSingleHaloArray,AbstractHaloCollection}) = communicator(b) !== nothing
+fused_dots(b::AbstractHaloArray) = communicator(b) !== nothing
 
 # Modified Gram–Schmidt: j sequential inner products, each against the
 # already-updated w — robust, but j global reductions per step on MPI.

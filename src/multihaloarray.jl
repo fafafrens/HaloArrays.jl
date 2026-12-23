@@ -124,21 +124,6 @@ end
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
         throw(DimensionMismatch("collection copyto! requires matching field layout"))
 
-# The storage of every field, under the field names; a field that is a
-# collection gives the named tuple of its own fields. The nesting is walked on
-# the TYPE, while the method is generated: a method that calls itself on its
-# sub-collections is not always inferred (Julia 1.10, depending on what was
-# compiled before) and then allocates in every loop built on it.
-_block_storage_expr(::Type, field) = :(parent($field))
-function _block_storage_expr(::Type{<:MultiHaloArray{T,D,S,C}}, collection) where {T,D,S,C}
-    fields = [_block_storage_expr(fieldtype(C, i), :(getfield(getfield($collection, :arrays), $i))) for i in 1:fieldcount(C)]
-    return :(NamedTuple{$(fieldnames(C))}(($(fields...),)))
-end
-@generated function _block_storage(c::MultiHaloArray)
-    return :(Base.@_inline_meta; $(_block_storage_expr(c, :c)))
-end
-@inline _block_storage(u::AbstractSingleHaloArray) = parent(u)
-
 # ---- indexing: the field axis first, then spatial axes -----------------------
 # The first index selects a leaf field (`_leaf_field`: declaration order, down
 # through nested collections); the rest go to that leaf. One index returns the
@@ -211,6 +196,7 @@ use [`field_storages`](@ref).
 
 """
     field_storages(c::MultiHaloArray)
+    field_storages(u)
 
 The raw padded backing array of every field — `parent` pushed down to the
 leaves — as a `NamedTuple` under the field names. Index these
@@ -218,10 +204,22 @@ with **storage** indices (ghost-inclusive), e.g. over [`interior_range`](@ref)
 or a [`FaceRanges`](@ref) sweep. Contrast `parent` (the field container) and
 [`interior_view`](@ref) (ghost-free views). A nested collection gives nested
 containers, one level per collection, down to the leaf storages.
+A single array gives its `parent`. This is the storage a block holds:
+`parent(s) === field_storages(state)` inside [`foreach_block`](@ref).
 """
-@inline field_storages(c::MultiHaloArray) = map(_leaf_storages, getfield(c, :arrays))
-@inline _leaf_storages(a::AbstractSingleHaloArray) = parent(a)
-@inline _leaf_storages(c::MultiHaloArray) = field_storages(c)
+@generated function field_storages(c::MultiHaloArray)
+    return :(Base.@_inline_meta; $(_field_storages_expr(c, :c)))
+end
+@inline field_storages(u::AbstractSingleHaloArray) = parent(u)
+# The nesting is walked on the TYPE, while the method is generated: a method
+# that calls itself on its sub-collections is not always inferred (Julia 1.10,
+# depending on what was compiled before) and then allocates in every loop
+# built on it.
+_field_storages_expr(::Type, field) = :(parent($field))
+function _field_storages_expr(::Type{<:MultiHaloArray{T,D,S,C}}, collection) where {T,D,S,C}
+    fields = [_field_storages_expr(fieldtype(C, i), :(getfield(getfield($collection, :arrays), $i))) for i in 1:fieldcount(C)]
+    return :(NamedTuple{$(fieldnames(C))}(($(fields...),)))
+end
 
 # ---- constructors by backend, named access -----------------------------------
 

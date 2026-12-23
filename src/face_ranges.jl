@@ -23,8 +23,7 @@ end
 
 # The faces of every dimension, as stored by FaceRanges. A dimension without
 # ghosts has no face loop (`interior_faces` refuses it); its entry is empty.
-@inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int},
-                     first_face::NTuple{N,Int}=map(r -> first(r) - 1, owned)) where {N} =
+@inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int}, first_face::NTuple{N,Int}) where {N} =
     ntuple(dim -> CartesianIndices(halo[dim] >= 1 ? _face_range(owned, dim, first_face) : map(_ -> 1:0, owned)), Val(N))
 
 """
@@ -63,14 +62,7 @@ struct FaceRanges{F,D,Halo}
     halo::Halo
 end
 
-function FaceRanges(halo)
-    spatial_ndims = _spatial_ndims(halo)
-    return FaceRanges(
-        _face_ranges(_spatial_interior_range(halo), halo_width(halo)),
-        ntuple(d -> unit_vector(halo, d), Val(spatial_ndims)),
-        halo_width(halo),
-    )
-end
+# The constructors are in cell_ranges.jl: the faces follow from the cells.
 
 """
     interior_faces(ranges, dim)

@@ -75,7 +75,7 @@ using Random
     end
     function fv_peel!(du, u)
         fr = FaceRanges(u)
-        s, d = HaloArrays._block_storage(u), HaloArrays._block_storage(du)
+        s, d = field_storages(u), field_storages(du)
         for dim in 1:2
             e = unit_vector(fr, dim)
             @inbounds for IL in interior_faces(fr, dim)
@@ -86,7 +86,7 @@ using Random
             end
         end
     end
-    zero_storage!(x) = foreach(a -> fill!(a, 0), _arrays(HaloArrays._block_storage(x)))
+    zero_storage!(x) = foreach(a -> fill!(a, 0), _arrays(field_storages(x)))
     _arrays(a::AbstractArray{<:Number}) = (a,)
     _arrays(t::Union{Tuple,NamedTuple}) = mapreduce(_arrays, (a, b) -> (a..., b...), t)
 
@@ -153,7 +153,7 @@ using Random
 
     @testset "what a block exposes" begin
         m = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 2; fields=(:rho, :mx), boundary_condition=:periodic)
-        storage = HaloArrays._block_storage(m)           # the padded arrays of the fields, by name
+        storage = field_storages(m)           # the padded arrays of the fields, by name
         cells = CellRanges(m)
         b = HaloBlock(storage, cells)
         @test parent(b) === storage
