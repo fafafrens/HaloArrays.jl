@@ -254,11 +254,11 @@ end
 
 Return a [`LinearCellWindow`](@ref) over the interior cells of `ranges` (a
 [`CellRanges`](@ref)) in the storage array `data` (the `parent` of the halo
-array, or [`tile_parent`](@ref) of a tile), for all cells or for one checkerboard
+array or of a block), for all cells or for one checkerboard
 `color` — the launch is then compressed by two in `compressed_dim`, like
 [`interior_cell_window`](@ref), and kernels check
 [`is_cell_linear_index_inbounds`](@ref). `linear_cell_window(u, ...)` is the
-one-tile shorthand for `linear_cell_window(CellRanges(u), tile_parent(u, 1), ...)`.
+shorthand for `linear_cell_window(CellRanges(u), parent(u), ...)`.
 `index_type` must hold
 `length(data)` and the global index of the block's last cell (an
 `ArgumentError` otherwise); it may be unsigned.
@@ -293,7 +293,7 @@ end
 function linear_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer;
                             compressed_dim::Integer=1, index_type::Type{T}=Int32,
                             field_axes=_no_field_axes) where {T<:Integer}
-    # validates color and compressed_dim, carries the tile's parity offset
+    # validates color and compressed_dim, carries the block's parity offset
     return _linear_cell_window(interior_cell_window(ranges, color, compressed_dim), data, field_axes, T)
 end
 
@@ -432,7 +432,7 @@ end
     global_cell_index(region, J)
 
 **Global** index of the cell that the launch index `J` maps to: its position in
-the whole domain, 1-based, the same on every tile and MPI rank (the value of
+the whole domain, 1-based, the same on every MPI rank (the value of
 [`interior_to_global_index`](@ref) for that cell). `region` is a
 [`CellWindow`](@ref), a [`CellCheckerboard`](@ref) or a
 [`LinearCellWindow`](@ref) built from a halo array or its [`CellRanges`](@ref);

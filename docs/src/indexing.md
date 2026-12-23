@@ -24,9 +24,8 @@ global           │ 9  10  11  12  13  14  15  16 │
 |:------|:---------|:--------|
 | **global** | the first cell of the whole domain | `size`, `axes`, `eachindex`, `u[I]`, [`fill_from_global_indices!`](@ref), [`global_index`](@ref) in a boundary rule, checkerboard colours, the array [`gather_haloarray`](@ref) returns |
 | **interior** (owned) | the first cell this block owns, ghosts excluded | [`interior_view`](@ref), [`interior_size`](@ref), [`interior_axes`](@ref), the input of [`interior_to_global_index`](@ref) |
-| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, `tile_parent`, [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref) |
+| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref) |
 | **launch** | the first work item of a kernel | `@index(Global, NTuple)`, the input of [`cell_index`](@ref) and [`cell_linear_index`](@ref) |
-| **tile** | the one tile of a block | `tile_parent`, the `tile` argument of every per-tile accessor |
 
 On a [`LocalHaloArray`](@ref) the global and interior spaces coincide: the one
 block is the whole domain. On an MPI [`HaloArray`](@ref)
@@ -166,7 +165,7 @@ The loop helpers all speak storage coordinates:
   block that [`foreach_block`](@ref) passes when the geometry is one of its
   arguments.
 
-[`edge_view`](@ref)`(u, side, dim[, tile])` and [`ghost_view`](@ref) are views
+[`edge_view`](@ref)`(u, side, dim)` and [`ghost_view`](@ref) are views
 of the `halo`-wide bands next to one wall. Like any view they carry their own
 1-based indices; a boundary condition pairs them cell by cell.
 
@@ -198,31 +197,6 @@ For nearest-neighbour stencils, [`linear_cell_window`](@ref) gives a
 [`cell_linear_index`](@ref)`(w, J)` converts the launch index once per cell and
 [`cell_strides`](@ref)`(w)` are the neighbour offsets, `x[i + s[d]]` and
 `x[i - s[d]]`. The index type is `Int32` by default.
-
-## Tile
-
-A `LocalHaloArray` and each rank of an MPI `HaloArray` is one tile:
-`tile_count``(u)` is 1 and `tile_parent(u, 1)` is `parent(u)`.
-[`foreach_block`](@ref) is the loop, the same on every backend, and its kernel
-never sees the tile number:
-
-```julia
-foreach_block(u) do s                      # the block, or one chunk of its cells
-    for I in interior_cells(s)
-        # s[I], s[I + e1], …; global_index(s, I) for the position in the domain
-    end
-end
-```
-
-The tile number appears only below that loop, in the accessors of this
-section and in [Ranges and storage by hand](@ref).
-
-Every per-tile accessor takes the tile as its last argument: `interior_view(u,
-t)`, `edge_view(u, side, dim, t)`, `tile_parent(u, t)`. Site access is the
-exception: it takes the storage of the tile, `siteview(tile_parent(state, t),
-I)`. A coupled boundary
-condition receives `tile` from the driver, always `nothing`, and forwards it
-as it is.
 
 ## Face coordinates in a boundary rule
 

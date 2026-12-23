@@ -182,22 +182,22 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         g = cell_geometry(u, ax; system=Polar())
         sys = Polar()
         # the flux sum written with the do-block …
-        flux_do(g, I, tile) = sum(map_dims(Val(2)) do D
+        flux_do(g, I) = sum(map_dims(Val(2)) do D
             Im = I - unit_vector(Val(2), D)
-            face_area(g, D, I, tile) / face_distance(g, D, I, tile) +
-            face_area(g, D, Im, tile) / face_distance(g, D, Im, tile)
+            face_area(g, D, I) / face_distance(g, D, I) +
+            face_area(g, D, Im) / face_distance(g, D, Im)
         end)
         # … equals the hand-written static recursion bit for bit
-        rec(g, I, tile, ::Val{0}) = 0.0
-        rec(g, I, tile, ::Val{D}) where {D} = (Im = I - unit_vector(Val(2), D);
-            face_area(g, Dim(D), I, tile) / face_distance(g, Dim(D), I, tile) +
-            face_area(g, Dim(D), Im, tile) / face_distance(g, Dim(D), Im, tile) +
-            rec(g, I, tile, Val(D - 1)))
+        rec(g, I, ::Val{0}) = 0.0
+        rec(g, I, ::Val{D}) where {D} = (Im = I - unit_vector(Val(2), D);
+            face_area(g, Dim(D), I) / face_distance(g, Dim(D), I) +
+            face_area(g, Dim(D), Im) / face_distance(g, Dim(D), Im) +
+            rec(g, I, Val(D - 1)))
         for I in (CartesianIndex(2, 2), CartesianIndex(7, 5), CartesianIndex(13, 5))
-            @test flux_do(g, I, nothing) == rec(g, I, nothing, Val(2))
+            @test flux_do(g, I) == rec(g, I, Val(2))
         end
         # and stays allocation-free
-        @test _allocation_free(flux_do, g, CartesianIndex(7, 5), nothing)
+        @test _allocation_free(flux_do, g, CartesianIndex(7, 5))
     end
 
     @testset "helpers are allocation-free" begin
@@ -205,13 +205,13 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         for (sys, axes3) in ((Cartesian(), (UniformAxis(0, 1), UniformAxis(0, 1), UniformAxis(0, 1))),
                              (Cylindrical(), (UniformAxis(0, 1), UniformAxis(0, 2π), UniformAxis(0, 1))),
                              (Spherical(), (UniformAxis(0, 1), UniformAxis(0, π), UniformAxis(0, 2π))))
-            f(g, I, tile) = cell_volume(g, I, tile) + face_area(g, Dim(1), I, tile) +
-                face_area(g, Dim(2), I, tile) + face_area(g, Dim(3), I, tile) +
-                face_distance(g, Dim(2), I, tile) + sum(face_center(g, Dim(1), I, tile)) +
-                sum(cell_center(g, I, tile) + cell_width(g, I, tile) + face_normal(g, Dim(3), I, tile))
+            f(g, I) = cell_volume(g, I) + face_area(g, Dim(1), I) +
+                face_area(g, Dim(2), I) + face_area(g, Dim(3), I) +
+                face_distance(g, Dim(2), I) + sum(face_center(g, Dim(1), I)) +
+                sum(cell_center(g, I) + cell_width(g, I) + face_normal(g, Dim(3), I))
             g  = cell_geometry(u, axes3; system=sys)
             I = CartesianIndex(3, 3, 3)
-            @test _allocation_free(f, g, I, nothing)
+            @test _allocation_free(f, g, I)
         end
     end
 end
@@ -225,7 +225,9 @@ end
     # forwarding to the MultiHaloArray
     @test g.r === parent(g).r && field_storages(g) === field_storages(parent(g))
     @test collect(siteview(g, I)) == collect(siteview(parent(g), I))
-    @test tile_count(g) == 1 && tile_parent(g, 1) == tile_parent(parent(g), 1)
+    # in a block loop the geometry lies on the storage of its fields
+    @test mapreduce_block(gb -> parent(parent(gb)) === HaloArrays._block_storage(parent(g)), &, g)
+    @test_throws MethodError cell_volume(g, I, 1)            # no tile argument
     @test synchronize_halo!(g) === g
     @test keys(gather_haloarray(g)) == (:r, :θ, :hr, :hθ)
     @test occursin("CellGeometry{Polar}", sprint(show, g)) && occursin("6×4", sprint(show, g))

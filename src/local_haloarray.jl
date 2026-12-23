@@ -150,7 +150,7 @@ or a [`HaloArray`](@ref) (`chunks=`, `thread_backend=` at construction;
 @inline thread_backend(c::AbstractHaloCollection) = thread_backend(_first_field(c))
 
 # the block origin of a LocalHaloArray is the global origin (haloarray.jl)
-@inline _block_origin(::LocalHaloArray{T,N}, _) where {T,N} = ntuple(_ -> 1, Val(N))
+@inline _block_origin(::LocalHaloArray{T,N}) where {T,N} = ntuple(_ -> 1, Val(N))
 
 """
     interior_view(u) -> view

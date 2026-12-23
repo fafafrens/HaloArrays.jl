@@ -138,7 +138,7 @@ HaloArrays._traverse!(backend::KA.Backend, a, rule, g::HaloArrays.FaceGeometry) 
     d = (f + 1) ÷ 2
     s = f - 2(d - 1)
     bc = halo.boundary_condition[d][s]
-    g = HaloArrays._face_geometry(halo, Side(s), Dim(d), bc, nothing)
+    g = HaloArrays._face_geometry(halo, Side(s), Dim(d), bc)
     owned = HaloArrays._rule_owns(halo, Side(s), Dim(d)) && !(bc isa NoBoundaryCondition)
     return (owned ? g : HaloArrays._empty_face(g), _face_rule(bc, g))
 end

@@ -23,11 +23,12 @@ function kernel!(du, u, I)
     return nothing
 end
 
-# The tile-storage forms in a loop that reads and writes: the tile is resolved once.
-function tile_kernel!(du, u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)
-        @inbounds for I in interior_cells(CellRanges(u, t))
+# The storage forms in a block loop that reads and writes: the storage of the
+# block (`parent`) is taken once, outside the cell loop.
+function storage_kernel!(du, u)
+    foreach_block(du, u) do db, sb
+        s, d = parent(sb), parent(db)
+        @inbounds for I in interior_cells(sb)
             q = sitevector(s, I)
             siteview(d, I) .-= 2 .* q
         end
@@ -72,7 +73,7 @@ end
         m = MultiHaloArray((; a = c.E, b = LocalHaloArray(Float32, (6, 5), 1; boundary_condition=:periodic)))
         @test (@inferred sitevector(m, I)) isa SVector{2,Float64}
 
-        # The site takes no tile argument.
+        # The site takes the state and the cell, nothing else (no block number).
         @test_throws MethodError sitevector(c, I, 1)
         @test_throws MethodError siteview(c, I, 1)
     end
@@ -83,35 +84,38 @@ end
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         du = similar(c); fill!(du, 0.0)
         uw = u.w                                   # a field of a nested state, taken once
-        t1 = tile_parent(t, 1)
+        t1 = HaloArrays._block_storage(t)
         read_static!(acc, c); read_static!(acc, uw); read_static!(acc, t, t1); kernel!(du, c, I)
         @test @allocated(read_static!(acc, c)) == 0
         @test @allocated(read_static!(acc, uw)) == 0
-        @test @allocated(read_static!(acc, t, t1)) == 0                # on tile storage
+        @test @allocated(read_static!(acc, t, t1)) == 0                # on storage
         @test @allocated(kernel!(du, c, I)) == 0
         @test siteview(du, I) == -4 .* siteview(c, I)
     end
 
-    @testset "on tile storage: tile_parent(state, t)" begin
+    @testset "on storage: the padded arrays of the fields" begin
         t = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         fill_from_global_indices!(J -> (J[1] + 10J[2]) .* (1.0, 2.0, 3.0), t)
         It = first(interior_cells(CellRanges(t)))
 
-        # The fields of the tile at the cell, in field order.
-        for tile in 1:tile_count(t)
-            s = tile_parent(t, tile)
-            q = @inferred sitevector(s, It)
-            @test q isa SVector{3,Float64}
-            @test q === SVector(tile_parent(t.a, tile)[It], tile_parent(t.b, tile)[It], tile_parent(t.c, tile)[It])
-            v = @inferred siteview(s, It)
-            @test v == q
-            @test size(v) == (3,) && eltype(v) == Float64
-            @test parent(v) === values(s)                    # the arrays of the site
+        # The storage of a collection: its padded arrays by name, the same in a block loop.
+        s = @inferred HaloArrays._block_storage(t)
+        @test s isa NamedTuple{(:a, :b, :c)} && s.a === parent(t.a) && s.c === parent(t.c)
+        foreach_block(t) do b
+            @test parent(b) === s
         end
 
+        # The fields at the cell, in field order.
+        q = @inferred sitevector(s, It)
+        @test q isa SVector{3,Float64}
+        @test q === SVector(parent(t.a)[It], parent(t.b)[It], parent(t.c)[It])
+        v = @inferred siteview(s, It)
+        @test v == q
+        @test size(v) == (3,) && eltype(v) == Float64
+        @test parent(v) === values(s)                    # the arrays of the site
+
         # Writes reach the fields; a tuple of arrays works like a NamedTuple.
-        s = tile_parent(t, 1)
         siteview(s, It) .= SVector(1.0, 2.0, 3.0)
         @test (parent(t.a)[It], parent(t.b)[It], parent(t.c)[It]) === (1.0, 2.0, 3.0)
         siteview(Tuple(s), It) .+= SVector(1.0, 1.0, 1.0)
@@ -124,13 +128,13 @@ end
         @test (@inferred sitevector(s.a, It)) === SVector(2.0)
         siteview(s.a, It) .= 5.0
         @test parent(t.a)[It] == 5.0
-        @test sitevector(tile_parent(c, 1), I) === sitevector(c, I)
+        @test sitevector(HaloArrays._block_storage(c), I) === sitevector(c, I)
 
         # A linear storage index addresses the same site (the form for a
         # LinearCellWindow kernel: one offset per cell, neighbours at i ± stride).
-        s1 = tile_parent(t, 1)
+        s1 = s
         lin = LinearIndices(s1.a)
-        for Ic in interior_cells(CellRanges(t, 1))
+        for Ic in interior_cells(CellRanges(t))
             @test (@inferred sitevector(s1, lin[Ic])) === sitevector(s1, Ic)
             @test sitevector(s1, Int32(lin[Ic])) === sitevector(s1, Ic)
         end
@@ -146,9 +150,9 @@ end
         @test (@inferred sitevector(s1.a, i)) === SVector(8.0)
         siteview(s1, i) .= before
 
-        # Tile storage of a nested state: one level at a time, like the state.
+        # Storage of a nested state: one level at a time, like the state.
         u = MultiHaloArray((; c, w))
-        su = tile_parent(u, 1)
+        su = HaloArrays._block_storage(u)
         @test_throws ArgumentError sitevector(su, I)
         @test_throws ArgumentError siteview(su, I)
         @test (@inferred sitevector(su.w, I)) === sitevector(w, I)
@@ -172,17 +176,17 @@ end
         # The halo arrays give the same site.
         @test sitevector(t, It) === sitevector(s, It)
 
-        # A read-and-write tile loop: same result as a loop over each field, no allocation.
+        # A read-and-write block loop on storage: same result as a loop over each field, no allocation.
         x = MultiHaloArray(LocalHaloArray, Float64, (12, 10), 1;
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         fill_from_global_indices!(J -> (J[1] - J[2]) .* (1.0, 2.0, 3.0), x)
         dx = similar(x); fill!(dx, 0.0)
-        tile_kernel!(dx, x)
+        storage_kernel!(dx, x)
         @test all(interior_view(df) == -2 .* interior_view(f) for (df, f) in zip(eachfield(dx), eachfield(x)))
         @test any(!iszero, interior_view(dx.c))
         dl = similar(c); fill!(dl, 0.0)
-        tile_kernel!(dl, c)
-        @test @allocated(tile_kernel!(dl, c)) == 0
+        storage_kernel!(dl, c)
+        @test @allocated(storage_kernel!(dl, c)) == 0
     end
 
     @testset "static writes into a site: one store per field, any field count" begin
@@ -198,13 +202,10 @@ end
             end
             return nothing
         end
-        function scatter_tile!(du, u, a)
-            fr = FaceRanges(u)
-            tile_foreach(u) do t
-                s, d = tile_parent(u, t), tile_parent(du, t)
-                e = unit_vector(fr, 1)
-                @inbounds for IL in interior_faces(fr, 1)
-                    IR = IL + e
+        # The same in a block loop, on the blocks.
+        function scatter_block!(du, u, a)
+            foreach_block(du, u) do d, s
+                @inbounds for (IL, IR) in face_pairs(s, 1)
                     F = a * (sitevector(s, IL) + sitevector(s, IR))
                     siteview(d, IL) .-= F
                     siteview(d, IR) .+= F
@@ -219,7 +220,7 @@ end
             fill_from_global_indices!(J -> ntuple(f -> Float64(f * J[1] + 10J[2]), k), x)
             synchronize_halo!(x)
             foreach(f -> fill!(parent(f), 0.0), eachfield(dx)); foreach(f -> fill!(parent(f), 0.0), eachfield(dt))
-            scatter!(dx, x, 0.5); scatter_tile!(dt, x, 0.5)
+            scatter!(dx, x, 0.5); scatter_block!(dt, x, 0.5)
             # reference: per-field loops on the padded arrays
             fr = FaceRanges(x); e = unit_vector(fr, 1)
             for (f, df) in zip(eachfield(x), eachfield(dx))
@@ -232,15 +233,15 @@ end
             end
             @test all(parent(a) == parent(b) for (a, b) in zip(eachfield(dx), eachfield(dt)))
             @test @allocated(scatter!(dx, x, 0.5)) == 0
-            @test @allocated(scatter_tile!(dt, x, 0.5)) == 0
+            @test @allocated(scatter_block!(dt, x, 0.5)) == 0
         end
 
-        # Every assignment form, on the collection and on its tile storage.
+        # Every assignment form, on the collection and on its storage.
         m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                            fields=ntuple(i -> Symbol(:f, i), 11), boundary_condition=:periodic)
         J = first(interior_cells(CellRanges(m)))
         v = SVector{11}(1.0:11.0)
-        for q in (siteview(m, J), siteview(tile_parent(m, 1), J))
+        for q in (siteview(m, J), siteview(HaloArrays._block_storage(m), J))
             q .= v;            @test q == v
             q .+= v;           @test q == 2 .* v
             q .-= 0.5 .* v;    @test q == 1.5 .* v
@@ -277,7 +278,7 @@ end
             m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                                fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             cr = CellRanges(m); v = SVector{k}(ntuple(Float64, k)); J = first(interior_cells(cr))
-            for target in (m, tile_parent(m, 1))
+            for target in (m, HaloArrays._block_storage(m))
                 wr!(target, cr, v)
                 @test sitevector(target, J) === v
                 @test rd(target, cr) == 30 * sum(v)
@@ -294,7 +295,7 @@ end
             end
             @test all(parent(getfield(m, :arrays)[f])[J] == f for f in 1:k)   # component k is field k
             @test_throws BoundsError siteview(m, J)[k + 1]
-            @test_throws BoundsError siteview(tile_parent(m, 1), J)[0] = 1.0
+            @test_throws BoundsError siteview(HaloArrays._block_storage(m), J)[0] = 1.0
         end
     end
 
@@ -307,11 +308,11 @@ end
         for state in (stacked, ragged)
             @test_throws ArgumentError siteview(state, J)
             @test_throws ArgumentError sitevector(state, J)
-            @test_throws ArgumentError siteview(tile_parent(state, 1), J)
-            @test_throws ArgumentError sitevector(tile_parent(state, 1), J)
+            @test_throws ArgumentError siteview(HaloArrays._block_storage(state), J)
+            @test_throws ArgumentError sitevector(HaloArrays._block_storage(state), J)
         end
-        # the sub-collection, on the state and on its tile storage: field order
-        for q in (siteview(ragged.r, J), siteview(tile_parent(ragged, 1).r, J))
+        # the sub-collection, on the state and on its storage: field order
+        for q in (siteview(ragged.r, J), siteview(HaloArrays._block_storage(ragged).r, J))
             q .= SVector(1.0, 2.0, 3.0)
             @test (parent(ragged.r.x)[J], parent(ragged.r.y)[J], parent(ragged.r.z)[J]) == (1.0, 2.0, 3.0)
             @test Base.mightalias(q, parent(ragged.r.y)) && !Base.mightalias(q, zeros(3))

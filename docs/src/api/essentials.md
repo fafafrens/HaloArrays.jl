@@ -45,7 +45,7 @@ common API isn't buried among the advanced kernel and threading internals.
 
 - [`foreach_block`](@ref) — run a kernel once per block, with one
   [`HaloBlock`](@ref) per array: the storage and the ranges of that block, the
-  same on every backend, no tile number; start every loop here
+  same on every backend; start every loop here
 - [`mapreduce_block`](@ref) — the same with a result, reduced over the whole
   domain (chunks and MPI ranks)
 - [`PerBlock`](@ref) — one value per block (a random number generator, a
@@ -62,8 +62,7 @@ common API isn't buried among the advanced kernel and threading internals.
 - [`sitevector`](@ref) — the same fields as an `SVector{N}`, `N` from the
   type of the state; for static-array kernels that read a cell and write back
   through `siteview`
-  (both take a block, `sitevector(s, I)`; in a hand-written loop also
-  the storage, `sitevector(tile_parent(u, 1), I)`)
+  (both take a block, `sitevector(s, I)`, or its storage, `sitevector(parent(s), I)`)
 
 ## Distributed (MPI)
 

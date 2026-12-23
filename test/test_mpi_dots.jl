@@ -58,10 +58,9 @@ struct Lap1D{T}
 end
 function LinearAlgebra.mul!(w, L::Lap1D, v)
     synchronize_halo!(v)
-    E = CartesianIndex(1)
-    for tile in 1:tile_count(v)
-        s = tile_parent(v, tile); d = tile_parent(w, tile)
-        @inbounds for I in CartesianIndices(interior_range(v))
+    foreach_block(w, v) do d, s
+        E = unit_vector(s, 1)
+        @inbounds for I in interior_cells(s)
             d[I] = (2 + L.σ) * s[I] - s[I - E] - s[I + E]
         end
     end

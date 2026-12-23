@@ -108,17 +108,15 @@ centred_difference!(du, u)
 println("centred difference (block loop)    : ", collect(interior_view(du)))
 
 # What foreach_block does for you.  The explicit form fetches the same two
-# things by hand, per tile t: the padded storage, tile_parent(u, t), and the
-# ranges of the owned cells, CellRanges(u, t).  tile_foreach runs the body once
-# per tile (a LocalHaloArray has exactly one), on the array's thread backend.
+# things by hand: the padded storage, parent(u), and the ranges of the owned
+# cells, CellRanges(u).  (It does not run in chunks: that is what the block
+# loop adds.)
 function centred_difference_explicit!(du, u)
     synchronize_halo!(u)
-    tile_foreach(u) do t
-        s, d = tile_parent(u, t), tile_parent(du, t)
-        e = unit_vector(u, 1)
-        for I in interior_cells(CellRanges(u, t))
-            d[I] = s[I + e] - s[I - e]
-        end
+    s, d = parent(u), parent(du)
+    e = unit_vector(u, 1)
+    for I in interior_cells(CellRanges(u))
+        d[I] = s[I + e] - s[I - e]
     end
     return du
 end

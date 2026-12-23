@@ -95,7 +95,7 @@ end
 @inline _interior_dot(px::AbstractArray, py::AbstractArray, rng::Tuple, leading::Val) =
     mapreduce(_elt_dot, +, @view(px[rng...]), @view(py[rng...]))
 
-# ---- local parts, written once over the tile drivers -------------------------
+# ---- local parts, written once over the block loop -------------------------
 # The "local part" of every reduction — this array's own cells, reduced per
 # block and combined with `op` across blocks (`_local_mapreduce_block`, block.jl:
 # a single block inline, its chunks on the thread backend). `_global`
@@ -112,7 +112,7 @@ function _local_mapreduce(f::F, op::OP, arrays::Tuple) where {F,OP}
     return _local_mapreduce_block(_AsTuple(reduce_block), op, arrays...)
 end
 
-# Seed a commutative reduction with `init` exactly ONCE, after the tiles (and,
+# Seed a commutative reduction with `init` exactly ONCE, after the chunks (and,
 # on MPI, the ranks) have been combined. `haskey` is compile-time constant (the
 # kw names are in the Pairs type), so this is type-stable and free without `init`.
 @inline _apply_init(op::OP, r, kws) where {OP} =
@@ -194,7 +194,7 @@ end
 # A mixed pair (a single array with a collection) has no multi-array method
 # and is an error here, like `dot`: without this it reached Base's
 # `mapreduce(f, op, A, B)`, which materializes `map(f, A, B)` — an error on a
-# distributed HaloArray, rank-/tile-local scalar indexing on the serial kinds.
+# distributed HaloArray, rank-local scalar indexing on the serial kinds.
 for func in (:mapreduce, :mapfoldl, :mapfoldr)
     @eval function Base.$func(
             f::F, op::OP, z::Iterators.Zip{<:Tuple{AbstractHaloArray,Vararg{AbstractHaloArray}}}; kws...,

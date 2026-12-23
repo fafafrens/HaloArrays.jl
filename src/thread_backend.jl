@@ -5,8 +5,8 @@
 # threads, whatever the kind of array (local or on MPI ranks).
 #
 # The entire interface is two operations over an index range:
-#   tile_foreach(backend, f, itr)            — parallel `foreach`
-#   tile_mapreduce(backend, f, op, itr)      — parallel `mapreduce`
+#   foreach_chunk(backend, f, itr)            — parallel `foreach`
+#   mapreduce_chunk(backend, f, op, itr)      — parallel `mapreduce`
 #
 # Users can add a backend simply by defining these two methods for a new
 # `<:ThreadBackend`; nothing else in the package needs to change.
@@ -18,9 +18,9 @@
 Supertype for the thread-execution backends of an array built with `chunks=`:
 *how* the chunks are dispatched across threads. Built-ins: [`SerialBackend`](@ref) (the default),
 [`ThreadsBackend`](@ref) (Base tasks) and [`PolyesterBackend`](@ref) (needs `using
-Polyester`). Add your own by defining `tile_foreach(backend, f, itr)` and
-`tile_mapreduce(backend, f, op, itr)` ([`tile_foreach`](@ref),
-[`tile_mapreduce`](@ref)) for a new subtype.
+Polyester`). Add your own by defining
+[`HaloArrays.foreach_chunk`](@ref)`(backend, f, itr)` and
+[`HaloArrays.mapreduce_chunk`](@ref)`(backend, f, op, itr)` for a new subtype.
 """
 abstract type ThreadBackend end
 
@@ -53,43 +53,23 @@ package extension.
 struct PolyesterBackend <: ThreadBackend end
 
 """
-    tile_foreach(f, u)
-    tile_foreach(backend, f, itr)
+    HaloArrays.foreach_chunk(backend, f, itr)
 
-Apply the per-tile kernel `f(tile_id)` to every tile of `u`. A `LocalHaloArray`
-and each rank of an MPI `HaloArray` are one tile, so `f(1)` runs inline:
-
-```julia
-tile_foreach(u) do tile
-    s = tile_parent(u, tile)
-    # work on the storage of the block
-end
-```
-
-`u` may be a collection ([`MultiHaloArray`](@ref)):
-the kernel reads every field through `tile_parent(u, tile)`.
-
-The backend form applies `f` to every element of `itr` in parallel, according
-to `backend`. It is the method a new [`ThreadBackend`](@ref) defines.
+Apply `f` to every element of `itr` (the chunk numbers of a block) in parallel,
+according to `backend`. With [`mapreduce_chunk`](@ref HaloArrays.mapreduce_chunk)
+it is the whole interface of a [`ThreadBackend`](@ref): a new backend defines
+these two methods. Not exported.
 """
-function tile_foreach end
+function foreach_chunk end
 
 """
-    tile_mapreduce(f, op, u)
-    tile_mapreduce(backend, f, op, itr)
+    HaloArrays.mapreduce_chunk(backend, f, op, itr)
 
-Reduce `f(tile_id)` over the tiles of `u` with `op`, using `u`'s own tile
-driver: `tile_mapreduce(+, u) do tile … end`.
-
-The backend form is a parallel `mapreduce(f, op, itr)` according to `backend`,
-and the method a new [`ThreadBackend`](@ref) defines. `itr` must be non-empty
-(in this package there is always at least one tile).
+A parallel `mapreduce(f, op, itr)` according to `backend`; the partial results
+are combined in order. `itr` is non-empty (a block has at least one chunk).
+The second method a new [`ThreadBackend`](@ref) defines. Not exported.
 """
-function tile_mapreduce end
-
-# Array-level forms: an array or a collection is one tile.
-@inline tile_foreach(f::Function, ::HaloArrayField) = (f(1); nothing)
-@inline tile_mapreduce(f::Function, op, ::HaloArrayField) = f(1)
+function mapreduce_chunk end
 
 # --- chunking shared by the task-based backends (Base here, Polyester ext) -----
 # At most one contiguous chunk of the items per thread, every chunk non-empty.
@@ -115,7 +95,7 @@ end
 # results in order, so a non-commutative `op` sees the items in order. The
 # remaining allocations are the tasks themselves (≈6 per spawned task).
 # `f::F, op::OP` force specialisation: `f` is only passed on here, never called.
-function tile_foreach(::ThreadsBackend, f::F, itr::AbstractVector) where {F}
+function foreach_chunk(::ThreadsBackend, f::F, itr::AbstractVector) where {F}
     _single_thread(itr) && (foreach(f, itr); return nothing)
     len, nchunks = _chunking(itr)
     tasks = ntuple(nchunks - 1) do c
@@ -125,7 +105,7 @@ function tile_foreach(::ThreadsBackend, f::F, itr::AbstractVector) where {F}
     foreach(wait, tasks)
     return nothing
 end
-function tile_mapreduce(::ThreadsBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
+function mapreduce_chunk(::ThreadsBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
     _single_thread(itr) && return mapreduce(f, op, itr)
     len, nchunks = _chunking(itr)
     R = Base.promote_op(_reduce_chunk, F, OP, typeof(itr), Int, Int)
@@ -141,15 +121,15 @@ end
 # `fetch` returns `Any`; assert the inferred chunk type when it is concrete, so
 # sum/norm/dot stay type-stable (a union-typed result is combined as is).
 @inline _fetch_as(t, ::Type{R}) where {R} = isconcretetype(R) ? fetch(t)::R : fetch(t)
-# Tiles that cannot be indexed: collect them first.
-tile_foreach(b::ThreadsBackend, f::F, itr) where {F} =
-    tile_foreach(b, f, collect(itr))
-tile_mapreduce(b::ThreadsBackend, f::F, op::OP, itr) where {F,OP} =
-    tile_mapreduce(b, f, op, collect(itr))
+# Items that cannot be indexed: collect them first.
+foreach_chunk(b::ThreadsBackend, f::F, itr) where {F} =
+    foreach_chunk(b, f, collect(itr))
+mapreduce_chunk(b::ThreadsBackend, f::F, op::OP, itr) where {F,OP} =
+    mapreduce_chunk(b, f, op, collect(itr))
 
 # --- Serial -------------------------------------------------------------------
-@inline tile_foreach(::SerialBackend, f, itr) = (foreach(f, itr); nothing)
-@inline tile_mapreduce(::SerialBackend, f, op, itr) = mapreduce(f, op, itr)
+@inline foreach_chunk(::SerialBackend, f, itr) = (foreach(f, itr); nothing)
+@inline mapreduce_chunk(::SerialBackend, f, op, itr) = mapreduce(f, op, itr)
 
 # --- availability check (used at construction for a friendly early error) -----
 _require_thread_backend(::ThreadBackend) = nothing
@@ -157,7 +137,7 @@ function _require_thread_backend(::PolyesterBackend)
     if isnothing(Base.get_extension(@__MODULE__, :HaloArraysPolyesterExt))
         throw(ArgumentError(
             "PolyesterBackend requires loading Polyester first (`using Polyester`); " *
-            "its tile_foreach/tile_mapreduce methods live in the " *
+            "its foreach_chunk/mapreduce_chunk methods live in the " *
             "HaloArraysPolyesterExt package extension."))
     end
     return nothing

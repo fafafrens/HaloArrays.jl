@@ -57,9 +57,36 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the conversions between `LocalHaloArray` and `ThreadedHaloArray`, and the
   `threads=` keyword of `synchronize_halo!`, `halo_exchange!` and
   `boundary_condition!` (the halo refresh of one block has nothing to spread
-  over threads). `tile_count`, `tile_parent`, `tile_foreach`, `tile_mapreduce`
-  and `CellRanges(u, t)` remain and see one tile. The benchmark
-  `threaded_sync_variants.jl` is removed with the exchange it timed.
+  over threads). The benchmark `threaded_sync_variants.jl` is removed with the
+  exchange it timed.
+- **Breaking:** the tile layer is removed: an array is one block of storage
+  and nothing takes a tile number. Gone: `tile_count`, `tile_parent`,
+  `tile_foreach(f, u)`, `tile_mapreduce(f, op, u)`, and the tile argument of
+  `CellRanges(u, t)`, `interior_view(u, t)`, `interior_to_global_index(u, t,
+  I)`, `edge_view` / `ghost_view`, and of the metric helpers (`cell_volume(g,
+  I, t)`, `face_area(g, d, I, t)`, …). A kernel is a block loop:
+
+  ```julia
+  # before
+  tile_foreach(u) do t
+      s, d = tile_parent(u, t), tile_parent(du, t)
+      for I in interior_cells(CellRanges(u, t)) … end
+  end
+  # now
+  foreach_block(du, u) do d, s
+      for I in interior_cells(s) … end
+  end
+  ```
+
+  By hand, the storage of an array is `parent(u)` and its ranges
+  `CellRanges(u)`; the storage of a block (for a collection, the named tuple
+  of its arrays) is `parent(s)`. A coupled boundary condition implements the
+  four-argument `apply_coupled_bc!(bc, state, side, dim)`: drop the trailing
+  `tile` from the method and from its `edge_view` / `ghost_view` calls. The
+  two methods of a thread backend are renamed and no longer exported:
+  `HaloArrays.foreach_chunk(backend, f, itr)` and
+  `HaloArrays.mapreduce_chunk(backend, f, op, itr)` (were `tile_foreach` /
+  `tile_mapreduce`).
 - **Breaking:** names that only told three kinds of array apart are removed.
   The backend trait `halo_backend(u)` with `AbstractHaloBackend`,
   `LocalHaloBackend` and `MPIHaloBackend`: dispatch on the array type

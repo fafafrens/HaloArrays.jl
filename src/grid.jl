@@ -7,7 +7,7 @@ using StaticArrays
 #
 # The geometry is "just another field": every rank fills its interior by
 # evaluating the axis descriptions at the global index, then one halo
-# synchronization completes the ghosts — exchange across ranks/tiles/periodic
+# synchronization completes the ghosts — exchange across ranks/periodic
 # edges, and a rule continuing the axis on physical edges.
 # ============================================================
 
@@ -189,14 +189,14 @@ system in its type, so the metric helpers ([`cell_volume`](@ref),
 system.
 
 `parent(g)` is the `MultiHaloArray`. Property access (`g.r`, `g.hθ`),
-[`field_storages`](@ref), [`siteview`](@ref), `tile_parent`, `tile_count`,
+[`field_storages`](@ref), [`siteview`](@ref),
 [`synchronize_halo!`](@ref), `gather_haloarray` and `append_haloarray!` forward
 to it. [`coordinate_system`](@ref)`(g)` returns the system. `adapt(CuArray, g)`
 (any Adapt target) moves the fields to the device and keeps the system.
 
 Pass the geometry to [`foreach_block`](@ref) with the arrays: the kernel then
-receives the geometry of its block, and the metric helpers take it without a
-tile number (`cell_volume(g, I)`, `face_area(g, Dim(1), I)`).
+receives the geometry of its block, and the metric helpers take it as they
+take the whole one (`cell_volume(g, I)`, `face_area(g, Dim(1), I)`).
 """
 struct CellGeometry{Sys<:CoordinateSystem,F}
     fields::F     # a MultiHaloArray, or one block of it inside a block loop (block.jl)
@@ -215,8 +215,6 @@ The coordinate system the geometry was built in (`Cartesian()`, `Polar()`, …).
 Base.propertynames(g::CellGeometry) = propertynames(parent(g))
 @inline field_storages(g::CellGeometry) = field_storages(parent(g))
 @inline siteview(g::CellGeometry, I::CartesianIndex) = siteview(parent(g), I)
-@inline tile_parent(g::CellGeometry, tile_id::Integer) = tile_parent(parent(g), tile_id)
-@inline tile_count(g::CellGeometry) = tile_count(parent(g))
 synchronize_halo!(g::CellGeometry) = (synchronize_halo!(parent(g)); g)
 gather_haloarray(g::CellGeometry; root::Int=0) = gather_haloarray(parent(g); root=root)
 function Base.show(io::IO, g::CellGeometry)
@@ -235,13 +233,13 @@ terms of global cell indices; `u` may be any single halo array or collection
 (the field dimensions of a collection are ignored, and so are the field axes of
 an array: the geometry has one value per cell of the grid).
 
-The interior is filled from the global index on every rank and tile and the
-ghosts are completed by one [`synchronize_halo!`](@ref): across ranks, tiles
+The interior is filled from the global index on every rank and the
+ghosts are completed by one [`synchronize_halo!`](@ref): across ranks
 and periodic edges by the exchange (so periodic ghosts wrap like any field),
 and on physical edges by a [`FunctionBC`](@ref) rule that continues the axis
 outside the domain. Corner ghosts (outside the domain in more than one
 direction) are left at zero, as for every field. Synchronizing it again is
-harmless. Read it like any field: `g.x`, `field_storages(g)`, `tile_parent(g, t)`,
+harmless. Read it like any field: `g.x`, `field_storages(g)`,
 and evaluate the metric with [`cell_center`](@ref), [`cell_volume`](@ref),
 [`face_area`](@ref), [`face_normal`](@ref), … — the geometry carries its
 coordinate system, so they take no system argument.
@@ -281,28 +279,25 @@ cell_geometry(u::AbstractHaloArray, axes::AbstractAxis...; kwargs...) = cell_geo
 
 # ---- metric formulas -----------------------------------------------------------
 # The exact formulas, one method per coordinate system. Each takes the system,
-# the geometry's fields `g` (the MultiHaloArray), a padded-storage index `I`
-# (CartesianIndex) and, optionally, the tile id (1). They read the
-# fields at the site through `_site`: on the collection without a tile, on the
-# storage of the tile (`tile_parent`) with one. The
+# the geometry's fields `g` (the MultiHaloArray, or one block of it) and a
+# padded-storage index `I` (CartesianIndex). They read the fields at the site
+# with `siteview`. The
 # fields are positional in the site vector: coordinate `d` is `q[d]`, width `d`
 # is `q[N + d]`, so names never enter the hot path. The spatial dimension `N`
 # is a type parameter of the collection, so every `ntuple` below unrolls.
 
 @inline _geo_ndims(::AbstractHaloCollection{T,D,S}) where {T,D,S} = S
-@inline _site(g, I, ::Nothing) = siteview(g, I)
-@inline _site(g, I, tile::Integer) = siteview(tile_parent(g, tile), I)
 # `length(q)` is the field count (2N), known from the collection type.
 @inline _coord(q, d) = @inbounds q[d]
 @inline _width(q, d) = @inbounds q[length(q) ÷ 2 + d]
 
-@inline function _cell_center(::CoordinateSystem, g, I, tile)
-    q = _site(g, I, tile)
+@inline function _cell_center(::CoordinateSystem, g, I)
+    q = siteview(g, I)
     return SVector(ntuple(d -> _coord(q, d), Val(_geo_ndims(g))))
 end
 
-@inline function _cell_width(::CoordinateSystem, g, I, tile)
-    q = _site(g, I, tile)
+@inline function _cell_width(::CoordinateSystem, g, I)
+    q = siteview(g, I)
     N = Val(_geo_ndims(g))
     return SVector(ntuple(d -> _width(q, d), N))
 end
@@ -315,14 +310,14 @@ end
 @inline _sin_integral(θ, hθ) = cos(θ - hθ / 2) - cos(θ + hθ / 2)          # ∫ sin θ dθ
 @inline _r2_integral(r, hr)  = (r * r + hr * hr / 12) * hr                # ∫ r² dr
 
-@inline _cell_volume(::Cartesian, g, I, tile) =
-    _prod_widths(_site(g, I, tile), Val(_geo_ndims(g)))
-@inline function _cell_volume(::Union{Polar,Cylindrical}, g, I, tile)
-    q = _site(g, I, tile)
+@inline _cell_volume(::Cartesian, g, I) =
+    _prod_widths(siteview(g, I), Val(_geo_ndims(g)))
+@inline function _cell_volume(::Union{Polar,Cylindrical}, g, I)
+    q = siteview(g, I)
     return _coord(q, 1) * _prod_widths(q, Val(_geo_ndims(g)))
 end
-@inline function _cell_volume(::Spherical, g, I, tile)
-    q = _site(g, I, tile)
+@inline function _cell_volume(::Spherical, g, I)
+    q = siteview(g, I)
     N = _geo_ndims(g)
     v = _r2_integral(_coord(q, 1), _width(q, 1))
     N >= 2 && (v *= _sin_integral(_coord(q, 2), _width(q, 2)))
@@ -330,8 +325,8 @@ end
     return v
 end
 
-@inline function _face_center(sys::CoordinateSystem, g, ::Dim{D}, I, tile) where {D}
-    q = _site(g, I, tile)
+@inline function _face_center(sys::CoordinateSystem, g, ::Dim{D}, I) where {D}
+    q = siteview(g, I)
     N = _geo_ndims(g)
     c = SVector(ntuple(d -> _coord(q, d), Val(N)))
     return c + SVector{N,eltype(c)}(versors(Val(N))[D]) * (_width(q, D) / 2)
@@ -347,28 +342,28 @@ end
 @inline _scale_factor(::Spherical,   q, ::Val{N}, ::Val{D}) where {N,D} =
     D == 1 ? one(eltype(q)) : D == 2 ? _coord(q, 1) : _coord(q, 1) * sin(_coord(q, 2))
 
-@inline function _face_distance(sys::CoordinateSystem, g, ::Dim{D}, I::CartesianIndex, tile) where {D}
+@inline function _face_distance(sys::CoordinateSystem, g, ::Dim{D}, I::CartesianIndex) where {D}
     N = _geo_ndims(g)
     J = I + unit_vector(Val(N), D)
-    q = _site(g, I, tile)
-    return _scale_factor(sys, q, Val(N), Val(D)) * (_width(q, D) + _width(_site(g, J, tile), D)) / 2
+    q = siteview(g, I)
+    return _scale_factor(sys, q, Val(N), Val(D)) * (_width(q, D) + _width(siteview(g, J), D)) / 2
 end
 
-@inline _face_area(::Cartesian, g, ::Dim{D}, I, tile) where {D} =
-    _prod_widths_except(_site(g, I, tile), Val(_geo_ndims(g)), Val(D))
-@inline function _face_area(::Polar, g, ::Dim{D}, I, tile) where {D}
-    q = _site(g, I, tile)
+@inline _face_area(::Cartesian, g, ::Dim{D}, I) where {D} =
+    _prod_widths_except(siteview(g, I), Val(_geo_ndims(g)), Val(D))
+@inline function _face_area(::Polar, g, ::Dim{D}, I) where {D}
+    q = siteview(g, I)
     # radial face: an arc r₊ hθ; θ face: a radial segment hr
     return D == 1 ? (_coord(q, 1) + _width(q, 1) / 2) * _width(q, 2) : _width(q, 1)
 end
-@inline function _face_area(::Cylindrical, g, ::Dim{D}, I, tile) where {D}
-    q = _site(g, I, tile)
+@inline function _face_area(::Cylindrical, g, ::Dim{D}, I) where {D}
+    q = siteview(g, I)
     N = _geo_ndims(g)
     r = D == 1 ? _coord(q, 1) + _width(q, 1) / 2 : _coord(q, 1)
     return r * _prod_widths_except(q, Val(N), Val(D))
 end
-@inline function _face_area(::Spherical, g, ::Dim{D}, I, tile) where {D}
-    q = _site(g, I, tile)
+@inline function _face_area(::Spherical, g, ::Dim{D}, I) where {D}
+    q = siteview(g, I)
     N = _geo_ndims(g)
     r, hr = _coord(q, 1), _width(q, 1)
     if D == 1
@@ -386,50 +381,50 @@ end
     end
 end
 
-@inline _face_normal(::CoordinateSystem, g, ::Dim{D}, I, tile) where {D} =
+@inline _face_normal(::CoordinateSystem, g, ::Dim{D}, I) where {D} =
     SVector{_geo_ndims(g),eltype(g)}(versors(Val(_geo_ndims(g)))[D])
 
 
 # ---- metric helpers --------------------------------------------------------------
 # The public helpers take the geometry, which supplies its own system, plus a
-# padded-storage index `I` and, optionally, the tile id (1).
+# padded-storage index `I`.
 
 """
-    cell_center(g::CellGeometry, I[, tile]) -> SVector
+    cell_center(g::CellGeometry, I) -> SVector
 
 Coordinates of the cell at padded-storage index `I` of the geometry `g`
-(see [`cell_geometry`](@ref)); `tile` is `1`, the one tile of a block.
+(see [`cell_geometry`](@ref)).
 """
-@inline cell_center(g::CellGeometry, I, tile=nothing) = _cell_center(coordinate_system(g), parent(g), I, tile)
+@inline cell_center(g::CellGeometry, I) = _cell_center(coordinate_system(g), parent(g), I)
 
 """
-    cell_width(g::CellGeometry, I[, tile]) -> SVector
+    cell_width(g::CellGeometry, I) -> SVector
 
 Extent of the cell at padded-storage index `I` along every axis.
 """
-@inline cell_width(g::CellGeometry, I, tile=nothing) = _cell_width(coordinate_system(g), parent(g), I, tile)
+@inline cell_width(g::CellGeometry, I) = _cell_width(coordinate_system(g), parent(g), I)
 
 """
-    cell_volume(g::CellGeometry, I[, tile]) -> Real
+    cell_volume(g::CellGeometry, I) -> Real
 
 Volume of the cell at padded-storage index `I`: the exact integral of the
 metric over the cell (`∏ h` in Cartesian; `r hr ∏ h` in polar and cylindrical;
 `∫r²dr ∫sinθdθ hφ` in spherical). Missing dimensions count as unit extent.
 """
-@inline cell_volume(g::CellGeometry, I, tile=nothing) = _cell_volume(coordinate_system(g), parent(g), I, tile)
+@inline cell_volume(g::CellGeometry, I) = _cell_volume(coordinate_system(g), parent(g), I)
 
 """
-    face_center(g::CellGeometry, d, I[, tile]) -> SVector
+    face_center(g::CellGeometry, d, I) -> SVector
 
 Coordinates of the **plus** face of cell `I` along axis `d` (the face shared
 with `I + e_d`); the minus face of `I` is the plus face of `I - e_d`. The
 direction `d` of this and the other face functions is a number or a
 [`Dim`](@ref)`(d)`.
 """
-@inline face_center(g::CellGeometry, d::Dim, I, tile=nothing) = _face_center(coordinate_system(g), parent(g), d, I, tile)
+@inline face_center(g::CellGeometry, d::Dim, I) = _face_center(coordinate_system(g), parent(g), d, I)
 
 """
-    face_distance(g::CellGeometry, d, I[, tile]) -> Real
+    face_distance(g::CellGeometry, d, I) -> Real
 
 Physical distance between the centres of cell `I` and its neighbour `I + e_d`
 across the plus face along axis `d`: what a face gradient divides by. It is the
@@ -437,38 +432,38 @@ mean of the two cells' coordinate widths times the metric scale factor along
 `d` (`1` along a radius, `r` along an angle in the plane, `r sin θ` along the
 azimuth of a sphere), so an angular gradient is `Δu / (r Δθ)`, not `Δu / Δθ`.
 """
-@inline face_distance(g::CellGeometry, d::Dim, I::CartesianIndex, tile=nothing) =
-    _face_distance(coordinate_system(g), parent(g), d, I, tile)
+@inline face_distance(g::CellGeometry, d::Dim, I::CartesianIndex) =
+    _face_distance(coordinate_system(g), parent(g), d, I)
 
 """
-    face_area(g::CellGeometry, d, I[, tile]) -> Real
+    face_area(g::CellGeometry, d, I) -> Real
 
 Area of the plus face of cell `I` along axis `d`, exact for the metric
 (`∏_{j≠d} h_j` in Cartesian, with the radius evaluated on the face for radial
 faces in cylindrical and spherical coordinates). Missing dimensions count as
 unit extent.
 """
-@inline face_area(g::CellGeometry, d::Dim, I, tile=nothing) = _face_area(coordinate_system(g), parent(g), d, I, tile)
+@inline face_area(g::CellGeometry, d::Dim, I) = _face_area(coordinate_system(g), parent(g), d, I)
 
 """
-    face_normal(g::CellGeometry, d, I[, tile]) -> SVector
+    face_normal(g::CellGeometry, d, I) -> SVector
 
 Outward unit normal of the plus face of cell `I` along axis `d`, in the local
 coordinate basis. On a tensor-product grid this is the `d`-th basis vector,
 independent of `I`; the argument form is kept so kernels need not change for
 grids whose normals vary per face.
 """
-@inline face_normal(g::CellGeometry, d::Dim, I, tile=nothing) = _face_normal(coordinate_system(g), parent(g), d, I, tile)
+@inline face_normal(g::CellGeometry, d::Dim, I) = _face_normal(coordinate_system(g), parent(g), d, I)
 
 # ---- direction iteration -------------------------------------------------------
 
 # A direction is also accepted as a plain number, as the block's own
 # `unit_vector(b, d)` and `interior_faces(b, d)` do. Inlined, a literal `d`
 # reaches the `Dim` methods as a constant.
-@inline face_center(g::CellGeometry, d::Integer, I, tile=nothing) = face_center(g, Dim(d), I, tile)
-@inline face_distance(g::CellGeometry, d::Integer, I::CartesianIndex, tile=nothing) = face_distance(g, Dim(d), I, tile)
-@inline face_area(g::CellGeometry, d::Integer, I, tile=nothing) = face_area(g, Dim(d), I, tile)
-@inline face_normal(g::CellGeometry, d::Integer, I, tile=nothing) = face_normal(g, Dim(d), I, tile)
+@inline face_center(g::CellGeometry, d::Integer, I) = face_center(g, Dim(d), I)
+@inline face_distance(g::CellGeometry, d::Integer, I::CartesianIndex) = face_distance(g, Dim(d), I)
+@inline face_area(g::CellGeometry, d::Integer, I) = face_area(g, Dim(d), I)
+@inline face_normal(g::CellGeometry, d::Integer, I) = face_normal(g, Dim(d), I)
 
 """
     map_dims(f, Val(N)) -> NTuple{N}
@@ -484,7 +479,7 @@ multiply the result for a reduction over directions:
 ```julia
 flux = sum(map_dims(Val(N)) do D
     e = unit_vector(Val(N), D)
-    face_area(g, D, I, tile) * (u[I + e] - u[I]) / face_distance(g, D, I, tile)
+    face_area(g, D, I) * (u[I + e] - u[I]) / face_distance(g, D, I)
 end)
 ```
 """

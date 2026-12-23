@@ -34,7 +34,6 @@ by name or by position.
 abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 
 # A field of a collection: a single halo array, or (nested) another collection.
-# These are the kinds that have tiles.
 const HaloArrayField = Union{AbstractSingleHaloArray,AbstractHaloCollection}
 
 # Single halo arrays all store their backing array in a `data` field.
@@ -114,27 +113,23 @@ this process can update directly.
 
 """
     interior_to_global_index(u, I) -> NTuple
-    interior_to_global_index(u, tile_id, I) -> NTuple
 
 Map an **interior** index tuple `I` — 1-based over the cells this block owns,
 ghosts excluded — to the **global** index of that cell in the whole domain. On a
 [`LocalHaloArray`](@ref) the two coincide; on an MPI [`HaloArray`](@ref) the
-rank's block offset is added (the tile of the second form is `1`). The offset is constant per block, so take it once:
+rank's block offset is added. The offset is constant per block, so take it once:
 `interior_to_global_index(u, ntuple(_ -> 1, ndims(u)))` is the global index of
 the block's first owned cell. See the *Index spaces* page of the manual.
 """
 function interior_to_global_index end
 
-# The block origin (`_block_origin`, haloarray.jl) plus the bounds check. A
-# single-block array ignores the tile.
-@inline function interior_to_global_index(halo::AbstractSingleHaloArray{T,N}, tile,
+# The block origin (`_block_origin`, haloarray.jl) plus the bounds check.
+@inline function interior_to_global_index(halo::AbstractSingleHaloArray{T,N},
         owned_idx::NTuple{N,<:Integer}) where {T,N}
     owned = map(length, interior_range(halo))
     all(d -> 1 <= owned_idx[d] <= owned[d], 1:N) || throw(BoundsError(halo, owned_idx))
-    return _block_origin(halo, tile) .+ owned_idx .- 1
+    return _block_origin(halo) .+ owned_idx .- 1
 end
-@inline interior_to_global_index(halo::AbstractSingleHaloArray, owned_idx::Tuple) =
-    interior_to_global_index(halo, nothing, owned_idx)
 
 """
     fill_from_global_indices!(f, u)
@@ -192,23 +187,6 @@ _leaf_in(::Tuple{}, k) = throw(BoundsError((), k))
     return k <= n ? _leaf_field(first(fields), k) : _leaf_in(Base.tail(fields), k - n)
 end
 
-"""
-    tile_count(u) -> 1
-
-The number of tiles of `u`. A [`LocalHaloArray`](@ref) and each rank of an MPI
-[`HaloArray`](@ref) are one tile: the whole padded storage of the block.
-"""
-@inline tile_count(::AbstractSingleHaloArray) = 1
-
-"""
-    tile_parent(u, tile)
-
-The padded storage of a tile of `u`: `parent(u)` for a single array, the
-`NamedTuple` of the fields' storages for a [`MultiHaloArray`](@ref). There is
-one tile, so `tile` is `1`. Site access and kernels take this storage:
-`sitevector(tile_parent(state, 1), I)`.
-"""
-@inline tile_parent(halo::AbstractSingleHaloArray, ::Integer) = parent(halo)
 # the halo widths are a type parameter of every single kind: one instance method
 @inline halo_width(halo::AbstractSingleHaloArray) = halo_width(typeof(halo))
 # one dimension's width, for anything that has widths (arrays, collections, types)
@@ -279,7 +257,6 @@ end
     throw(ArgumentError("halo widths must be non-negative, got $halo"))
 
 @inline interior_range(halo::AbstractSingleHaloArray, ::Integer) = interior_range(halo)
-@inline interior_view(halo::AbstractSingleHaloArray, ::Integer) = interior_view(halo)
 
 # One padded storage block: an `owned` interior with `halo[d]` ghost cells on
 # each side of dimension `d`, allocated by `storage(T, sizes...)`. Every single-kind
@@ -381,7 +358,7 @@ since its `size` is `(fields..., spatial...)`.
 
 A halo array has no 1-D form: `Base.vec` would wrap it in a `ReshapedArray` that
 scalar-indexes the interior and knows nothing of halos, boundary conditions,
-tiles, fields or MPI, and that cannot be `similar`ed back into a
+fields or MPI, and that cannot be `similar`ed back into a
 geometry-carrying array. The only callers that flatten the state are
 matrix-oriented ones — the SciML implicit integrators `vec` the state around
 every `mul!` with the Jacobian-free `W` operator and reshape it back for the
@@ -501,7 +478,6 @@ end
 @inline halo_width(mha::AbstractHaloCollection)   = halo_width(_first_field(mha))
 @inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_first_field(mha))
 @inline field_axes(mha::AbstractHaloCollection) = field_axes(_first_field(mha))
-@inline tile_count(mha::AbstractHaloCollection)   = tile_count(_first_field(mha))
 @inline is_root(mha::AbstractHaloCollection; root::Integer=0) =
     is_root(_first_field(mha); root=root)
 @inline is_active(mha::AbstractHaloCollection) = _static_mapreduce(is_active, &, _fields(mha))

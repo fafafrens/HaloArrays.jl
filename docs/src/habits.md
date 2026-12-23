@@ -222,7 +222,7 @@ dimension of halo width 0, or with static cells, than a collection.
 |:-----------|:------|
 | `for i in 1:nx, j in 1:ny; u[i, j] = f(i, j); end` | `fill_from_global_indices!(I -> f(I...), u)` |
 | `u[i, j]` inside a stencil | `s[I]` over `interior_cells(s)` in `foreach_block(u) do s … end` |
-| `for t in 1:tile_count(u)` with `tile_parent(u, t)` and `CellRanges(u, t)` | `foreach_block(u) do s … end` |
+| a hand-written loop on `parent(u)` and `CellRanges(u)` | `foreach_block(u) do s … end` |
 | `IR = IL + unit_vector(u, d)` for every face | `for (IL, IR) in face_pairs(s, d)` |
 | `u[:, 1]`, `vec(u)`, `u[3]` | `interior_view(u)[:, 1]`, `vec(interior_view(u))`, or `gather_haloarray(u)` |
 | writing `parent(u)` ghost cells by hand | `synchronize_halo!(u)`, or a boundary rule, or `apply_coupled_bc!` |

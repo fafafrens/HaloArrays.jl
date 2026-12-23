@@ -22,9 +22,8 @@ using LinearAlgebra
     function rhs!(du, u, p, t)
         dx2inv = p
         synchronize_halo!(u)
-        for tile in 1:tile_count(u)
-            s = tile_parent(u, tile); d = tile_parent(du, tile)
-            @inbounds for I in CartesianIndices(interior_range(u))
+        foreach_block(du, u) do d, s
+            @inbounds for I in interior_cells(s)
                 d[I] = D * (s[I - E1] - 2s[I] + s[I + E1]) * dx2inv + R * s[I] * (1 - s[I])
             end
         end

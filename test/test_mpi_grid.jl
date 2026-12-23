@@ -43,7 +43,7 @@ using HaloArrays
         # the global volume is the sum of the ranks' interior volumes
         V = sum(cell_volume(g, I) for I in CartesianIndices(interior_range(u)))
         @test MPI.Allreduce(V, +, comm) ≈ 2^2 / 2 * 2
-        # the same as one block loop over the array and its geometry: global, no tile number
+        # the same as one block loop over the array and its geometry: global, no block number
         fill!(u, 1.0)
         @test mapreduce_block((s, gb) -> sum(I -> s[I] * cell_volume(gb, I), interior_cells(s)), +, u, g) ≈ 2^2 / 2 * 2
         # the geometry's boundary condition mirrors the topology's periodicity

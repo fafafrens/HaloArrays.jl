@@ -261,7 +261,7 @@ end
 # the whole interior, which is global there). The generic fallback gave the
 # interior view's 1-based indices: right on rank 0, wrong elsewhere.
 function Base.eachindex(halo::HaloArray{T,N}) where {T,N}
-    lo = _block_origin(halo, nothing)
+    lo = _block_origin(halo)
     sz = interior_size(halo)
     return CartesianIndices(ntuple(d -> lo[d]:(lo[d] + sz[d] - 1), Val(N)))
 end
@@ -270,21 +270,20 @@ end
 # offset, UNCHECKED — an empty block (a zero-extent rank of an uneven
 # decomposition) still has an origin, and the boundary fill reads it before its
 # "nothing to fill" early-out. `interior_to_global_index` is this plus the
-# bounds check. The tile argument is ignored.
-@inline function _block_origin(halo::HaloArray{T,N}, _) where {T,N}
+# bounds check.
+@inline function _block_origin(halo::HaloArray{T,N}) where {T,N}
     coords     = halo.topology.cart_coords
     owned_dims = interior_size(halo)
     return ntuple(i -> coords[i]*owned_dims[i] + 1, Val(N))
 end
 
-# Global CartesianIndex of the first ghost cell (`ghost_view(·,s,d[,tile])[1]`)
+# Global CartesianIndex of the first ghost cell (`ghost_view(·,s,d)[1]`)
 # on the (side, dim) face — the ghost analog of `interior_to_global_index`,
 # for every single-block kind: the block's
 # first interior cell, moved outside the interior along `dim` (`1-hw` on the
 # low side, `n+1` on the high side). `ghost[J]` then maps to `origin - oneunit + J`.
-@inline function ghost_origin(halo::AbstractSingleHaloArray{T,N}, ::Side{S}, ::Dim{D},
-        tile=nothing) where {T,N,S,D}
-    first_cell = _block_origin(halo, tile)
+@inline function ghost_origin(halo::AbstractSingleHaloArray{T,N}, ::Side{S}, ::Dim{D}) where {T,N,S,D}
+    first_cell = _block_origin(halo)
     shift = S == 1 ? -_storage_halo_width(halo, D) : length(interior_range(halo)[D])
     return CartesianIndex(Base.setindex(first_cell, first_cell[D] + shift, D))
 end
@@ -366,34 +365,28 @@ end
 # HaloArray dispatch — the dimension is always a compile-time `Dim{D}` so the
 # window view specialises statically (the exchange and BC paths supply it typed).
 """
-    edge_view(u, side, dim[, tile]) -> view
+    edge_view(u, side, dim) -> view
 
 A view of the band of interior cells, as wide as the halo of `dim`, adjacent to the
 `(side, dim)` boundary — the cells a halo exchange reads (and sends), and the
 interior edge a boundary condition reads. Paired with [`ghost_view`](@ref)
 (same shape) when writing a boundary condition.
-
-`tile = nothing` means the whole array: a coupled-BC method passes its
-`tile` argument straight through.
 """
 function edge_view end
 
 """
-    ghost_view(u, side, dim[, tile]) -> view
+    ghost_view(u, side, dim) -> view
 
 A mutable view of the *ghost* band, as wide as the halo of `dim`, on the `(side, dim)` boundary —
 the cells a halo exchange (or a boundary condition) writes. Same shape as
 [`edge_view`](@ref) on that side, so a BC can pair them cell-by-cell.
-`tile` as in [`edge_view`](@ref).
 """
 function ghost_view end
 
-# tile = nothing ⇒ whole array (single-block backends), so coupled-BC code can
-# pass its tile argument through uniformly (ghost_origin takes `tile` itself).
-@inline edge_view(a::AbstractSingleHaloArray, s::Side, d::Dim, tile::Union{Nothing,Integer}=nothing) =
-    edge_view(_cell_storage(a, tile), s, d, _storage_halo_width(a))
-@inline ghost_view(a::AbstractSingleHaloArray, s::Side, d::Dim, tile::Union{Nothing,Integer}=nothing) =
-    ghost_view(_cell_storage(a, tile), s, d, _storage_halo_width(a))
+@inline edge_view(a::AbstractSingleHaloArray, s::Side, d::Dim) =
+    edge_view(parent(a), s, d, _storage_halo_width(a))
+@inline ghost_view(a::AbstractSingleHaloArray, s::Side, d::Dim) =
+    ghost_view(parent(a), s, d, _storage_halo_width(a))
 
 # Plain-array dispatch (used during buffer construction, before the HaloArray exists).
 @inline edge_view(arr::AbstractArray{<:Any,N}, s::Side, ::Dim{D}, halo::NTuple{N,Int}) where {N,D} =

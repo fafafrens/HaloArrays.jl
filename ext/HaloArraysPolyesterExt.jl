@@ -9,20 +9,20 @@ using HaloArrays: PolyesterBackend, _single_thread, _chunking, _reduce_chunk
 using HaloArrays.StaticArrays: StaticArray
 using Polyester: @batch
 
-@inline function HaloArrays.tile_foreach(::PolyesterBackend, f::F, itr) where {F}
+@inline function HaloArrays.foreach_chunk(::PolyesterBackend, f::F, itr) where {F}
     @batch for i in itr
         f(i)
     end
     return nothing
 end
 
-# ---- tile reduction -----------------------------------------------------------
-# The tiles are split into at most one contiguous chunk per thread and every
+# ---- reduction -----------------------------------------------------------
+# The items are split into at most one contiguous chunk per thread and every
 # chunk is reduced inside @batch (all chunks at once: reducing the first one on
 # the calling thread before the @batch, as an earlier version did to learn the
-# result type, made the whole reduction serial with 2 threads and 2 tiles).
+# result type, made the whole reduction serial with 2 threads and 2 items).
 # The partial results are combined in chunk order, so a non-commutative `op`
-# sees the tiles in order.
+# sees the items in order.
 #
 # How the partials are kept is a Holy trait, chosen once from the types by
 # `_reduction_path` (the compiled code holds no trace of the choice):
@@ -33,7 +33,7 @@ end
 #                  all/any), static vectors included.
 #   PartialsPath — one typed slot per chunk in a `partials` vector, for any
 #                  other operator or a non-bits result.
-#   EagerPath    — the result type is not known in advance (or the tiles cannot
+#   EagerPath    — the result type is not known in advance (or the items cannot
 #                  be indexed): the first chunk is reduced on the calling thread
 #                  to fix the slot type, the rest in parallel.
 #
@@ -49,15 +49,15 @@ _reduction_path(op, ::Type{R}) where {R} =
     (isbitstype(R) && _identity(op, R) !== nothing) ? ClausePath() :
                                                       PartialsPath()
 
-# Indexable tiles (`1:tile_count` in this package): choose the path from the
+# Indexable items (`1:count` in this package): choose the path from the
 # inferred result type of one chunk.
-function HaloArrays.tile_mapreduce(::PolyesterBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
+function HaloArrays.mapreduce_chunk(::PolyesterBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
     _single_thread(itr) && return mapreduce(f, op, itr)
     R = Base.promote_op(_reduce_chunk, F, OP, typeof(itr), Int, Int)
     return _reduce(_reduction_path(op, R), f, op, itr, R)
 end
-# Tiles that cannot be indexed (a generator, …): only the eager path applies.
-HaloArrays.tile_mapreduce(::PolyesterBackend, f::F, op::OP, itr) where {F,OP} =
+# Items that cannot be indexed (a generator, …): only the eager path applies.
+HaloArrays.mapreduce_chunk(::PolyesterBackend, f::F, op::OP, itr) where {F,OP} =
     _single_thread(itr) ? mapreduce(f, op, itr) : _eager_reduce(f, op, itr)
 
 _reduce(::ClausePath, f::F, op::OP, itr, ::Type{R}) where {F,OP,R} =

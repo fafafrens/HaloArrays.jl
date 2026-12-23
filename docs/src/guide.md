@@ -252,10 +252,10 @@ implement [`apply_coupled_bc!`](@ref).
 
 ```julia
 struct MyBC <: AbstractCoupledBoundaryCondition end
-function HaloArrays.apply_coupled_bc!(bc::MyBC, state, s::Side{S}, d::Dim{D}, tile) where {S,D}
+function HaloArrays.apply_coupled_bc!(bc::MyBC, state, s::Side{S}, d::Dim{D}) where {S,D}
     for field in eachfield(state)                 # iterate the collection's fields
-        edge  = edge_view(field, s, d, tile)      # interior cells at the boundary (read)
-        ghost = ghost_view(field, s, d, tile)     # ghost cells (write)
+        edge  = edge_view(field, s, d)      # interior cells at the boundary (read)
+        ghost = ghost_view(field, s, d)     # ghost cells (write)
         # ... transform across fields, then write `ghost` ...
     end
 end
@@ -264,8 +264,7 @@ synchronize_halo!(state)          # periodic/reflecting edges, per field
 apply_coupled_bc!(MyBC(), state)  # fills the NoBoundaryCondition physical edges
 ```
 
-One method covers every backend: the driver passes `tile = nothing`
-(whole-array views); forward it to the view helpers. The
+One method covers every backend. The
 two-argument `apply_coupled_bc!(bc, state)` visits every face that is both a
 physical boundary ([`is_physical_boundary`](@ref)) and configured
 `NoBoundaryCondition`.
@@ -552,14 +551,14 @@ thread_backend(u)   # ThreadsBackend()
 
 The backend is part of the array's concrete type (compile-time dispatch) and
 propagates through `similar`, broadcast, and reductions. Add your own by defining
-[`tile_foreach`](@ref)`(backend, f, itr)` and
-[`tile_mapreduce`](@ref)`(backend, f, op, itr)` for a new `<:ThreadBackend`
+[`HaloArrays.foreach_chunk`](@ref)`(backend, f, itr)` and
+[`HaloArrays.mapreduce_chunk`](@ref)`(backend, f, op, itr)` for a new `<:ThreadBackend`
 (another threading package, a scheduler of your own):
 
 ```julia
 struct MyBackend <: ThreadBackend end
-HaloArrays.tile_foreach(::MyBackend, f, itr) = (foreach(f, itr); nothing)       # your parallel loop
-HaloArrays.tile_mapreduce(::MyBackend, f, op, itr) = mapreduce(f, op, itr)      # your parallel reduction
+HaloArrays.foreach_chunk(::MyBackend, f, itr) = (foreach(f, itr); nothing)       # your parallel loop
+HaloArrays.mapreduce_chunk(::MyBackend, f, op, itr) = mapreduce(f, op, itr)      # your parallel reduction
 ```
 
 ### Choosing a backend

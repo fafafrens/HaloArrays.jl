@@ -265,7 +265,7 @@ using LinearAlgebra: dot, norm, axpy!, axpby!, rmul!, lmul!
         @test mapfoldr(identity, -, lu; init=100) == foldr(-, 1:6; init=100)
     end
 
-    # The Local (single-block) path must stay allocation-free: the tile drivers
+    # The Local (single-block) path must stay allocation-free: the chunk drivers
     # take closures, and a regression (e.g. a Core.Box from a reassigned capture,
     # or a lost @inline) would show up as heap allocations on the Krylov hot path.
     # Older Julia versions leave small allocations even for correct code, so the
