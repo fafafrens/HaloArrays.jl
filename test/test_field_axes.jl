@@ -93,14 +93,81 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         @test field_axes(m) === ((), ())
     end
 
+    # The loops run over the cells of the grid: ranges, colours, faces and unit
+    # vectors have the dimensions of the grid, whatever the field axes.
+    @testset "cell loops are those of the grid" begin
+        f3(m, i, j) = Float64(m + 10i + 100j)
+        lead = LocalHaloArray(Float64, (8, 6), (1, 2); leading_axes=3, boundary_condition=:periodic)
+        trail = LocalHaloArray(Float64, (8, 6), (1, 2); trailing_axes=3, boundary_condition=:periodic)
+        plain = LocalHaloArray(Float64, (8, 6), (1, 2); boundary_condition=:periodic)
+        fill_from_global_indices!(I -> f3(I[1], I[2], I[3]), lead)      # the index of an entry: component, then cell
+        fill_from_global_indices!(I -> f3(I[3], I[1], I[2]), trail)     # cell, then component
+        @test lead[2, 5, 3] == f3(2, 5, 3) == trail[5, 3, 2]
+        foreach(synchronize_halo!, (lead, trail, plain))
+
+        for u in (lead, trail)
+            r, rp = CellRanges(u), CellRanges(plain)
+            @test interior_cells(r) == interior_cells(rp) == CartesianIndices((2:9, 3:8))
+            @test r.halo === (1, 2) && r.global_offset === rp.global_offset
+            @test interior_cells(r, 0) == interior_cells(rp, 0) && interior_cells(r, 1) == interior_cells(rp, 1)
+            @test unit_vector(u, 2) === CartesianIndex(0, 1) && unit_vector(u) === unit_vector(plain)
+            fr, fp = FaceRanges(u), FaceRanges(plain)
+            @test all(d -> interior_faces(fr, d) == interior_faces(fp, d), 1:2)
+            @test all(d -> collect(face_pairs(fr, d)) == collect(face_pairs(fp, d)), 1:2)
+            @test interior_cell_window(r).size == (8, 6) && interior_cell_window(r, 1).color == 1
+            @test_throws ArgumentError unit_vector(u, 3)                # 3 is not a grid dimension
+            @test_throws ArgumentError linear_cell_window(u)            # one linear index per cell: not with field axes
+        end
+
+        # on a block: the same, with the global position of a cell, and one
+        # component by its index next to the cell
+        dl, dt = similar(lead), similar(trail)
+        foreach_block(dl, lead) do d, s
+            @test s isa HaloBlock && field_axes(s) === ((3,), ())
+            @test size(interior_view(s)) == (3, 8, 6)
+            e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+            for I in interior_cells(s), m in 1:3
+                @test s[m, I] == f3(m, Tuple(global_index(s, I))...)
+                d[m, I] = s[m, I + e1] + s[m, I - e1] + s[m, I + 2 * e2] - 3s[m, I]
+            end
+        end
+        foreach_block(dt, trail) do d, s
+            e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+            for m in 1:3, I in interior_cells(s)
+                d[I, m] = s[I + e1, m] + s[I - e1, m] + s[I + 2 * e2, m] - 3s[I, m]
+            end
+        end
+        @test gather_haloarray(dl) == permutedims(gather_haloarray(dt), (3, 1, 2))
+        @test !iszero(sum(abs, dl))
+        # the colour of a cell is the parity of its position on the grid
+        ncells = mapreduce_block(+, lead) do s
+            count(iseven(sum(Tuple(global_index(s, I)))) for cells in interior_cells(s, 0) for I in cells) +
+            count(isodd(sum(Tuple(global_index(s, I)))) for cells in interior_cells(s, 1) for I in cells)
+        end
+        @test ncells == 48
+        # arrays that share the grid loop together, with or without field axes
+        w = similar(plain); fill!(w, 2.0); out = similar(lead)
+        foreach_block(out, lead, w) do d, s, c
+            for I in interior_cells(s), m in 1:3
+                d[m, I] = c[I] * s[m, I]
+            end
+        end
+        @test interior_view(out) == 2 .* interior_view(lead)
+        other = LocalHaloArray(Float64, (8, 5), (1, 2); leading_axes=3, boundary_condition=:periodic)
+        @test_throws DimensionMismatch foreach_block((d, s) -> nothing, other, lead)
+        # a collection takes fields without field axes
+        @test_throws ArgumentError MultiHaloArray((; a=lead, b=similar(lead)))
+        @test occursin("(8, 6) cells", sprint(show, HaloArrays._block(lead, CellRanges(lead), 1)))
+    end
+
     @testset "a solver state: elements are numbers" begin
         # (2 - Laplacian along x) u = b on 3 components per cell
         apply!(y, x) = begin
             synchronize_halo!(x)
             foreach_block(y, x) do d, s
-                @inbounds for I in interior_cells(s)
-                    e = CartesianIndex(0, 1, 0)
-                    d[I] = 4s[I] - s[I + e] - s[I - e]
+                e = unit_vector(s, 1)
+                @inbounds for I in interior_cells(s), m in 1:3
+                    d[m, I] = 4s[m, I] - s[m, I + e] - s[m, I - e]
                 end
             end
             return y

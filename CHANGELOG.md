@@ -27,8 +27,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   positional size, the halo width and `boundary_condition=` list the grid
   dimensions only; a field axis has no ghosts and no boundary condition.
   `field_axes(u)` returns `(leading, trailing)`. The elements are numbers, so
-  the array is a solver state. First step: the cell loops do not yet treat
-  these dimensions apart, and tiles and MPI arrays do not take the keywords.
+  the array is a solver state. The cell loops are those of the grid:
+  `CellRanges`, `interior_cells` and its colours, `FaceRanges`, `face_pairs`,
+  `unit_vector`, `global_index` and the kernel windows have the dimensions of
+  the grid on such an array and on its blocks, and one component is `s[m, I]`
+  (leading) or `s[I, m]` (trailing). `field_axes(block)` gives the lengths in a
+  kernel. Tiles and MPI arrays do not take the keywords yet; `linear_cell_window`
+  and a `MultiHaloArray` of such fields are refused.
 - `interior_view(block)`: the interior of a single-array block as one array,
   for work that is not cell by cell (a broadcast, a BLAS call, a reduction of
   Base) inside `foreach_block` / `mapreduce_block`.

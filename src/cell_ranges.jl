@@ -31,10 +31,10 @@ function CellRanges(halo, tile_id::Integer)
     indices = CartesianIndices(sr)
     # `_geometry_field` picks the reference field (a collection's fields share
     # geometry), so the origin works for single arrays and collections.
-    origin = _block_origin(_geometry_field(halo), tile_id)
+    origin = _spatial_block_origin(halo, tile_id)
     global_offset = map(-, origin, Tuple(first(indices)))
     parity_offset = mod(sum(global_offset), 2)
-    return CellRanges(indices, _storage_halo_width(halo), parity_offset, global_offset)
+    return CellRanges(indices, halo_width(halo), parity_offset, global_offset)
 end
 
 """

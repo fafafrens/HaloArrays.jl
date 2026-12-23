@@ -29,6 +29,7 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | `b.name`, `eachfield(b)` | the block of one field of a collection |
 | `global_index(b, I)` | the global position of a cell |
 | `eltype(b)` | the element type of the cells (the common type of the fields of a collection) |
+| `field_axes(b)` | the lengths of the field axes of the array, `(leading, trailing)`; a component is then `b[m, I]` or `b[I, m]` |
 | `parent(b)` | the storage itself |
 | `interior_cell_window(b[, color])`, `interior_face_window(b, dim[, color])`, `linear_cell_window(b[, color])` | launch regions for GPU kernels: [`CellWindow`](@ref), [`CellCheckerboard`](@ref), [`FaceWindow`](@ref), [`FaceCheckerboard`](@ref), [`LinearCellWindow`](@ref) |
 | `CellRanges(b)`, `FaceRanges(b)` | the ranges themselves |
@@ -42,10 +43,16 @@ block: `cell_volume(g, I)`, `face_area(g, d, I)`, `cell_center(g, I)`,
 loop regions of its block (`interior_cells(g)`, `interior_faces(g, d)`,
 `unit_vector(g, d)`, `global_index(g, I)`).
 """
-struct HaloBlock{S,C<:CellRanges}
+struct HaloBlock{S,C<:CellRanges,Axes}
     storage::S
     cells::C
 end
+# `Axes` are the field axes of the array, `(leading, trailing)` lengths: the
+# ranges are those of the grid, the storage has these dimensions around them.
+HaloBlock(storage, cells::CellRanges, field_axes=((), ())) = HaloBlock{typeof(storage),typeof(cells),field_axes}(storage, cells)
+@inline field_axes(::HaloBlock{S,C,Axes}) where {S,C,Axes} = Axes
+# the block of other storage laid out like `b`
+@inline _like(b::HaloBlock, storage) = HaloBlock(storage, _cells(b), field_axes(b))
 
 @inline _storage(b::HaloBlock) = getfield(b, :storage)
 @inline _cells(b::HaloBlock) = getfield(b, :cells)
@@ -80,7 +87,9 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 
 # The interior of a single-array block as one array: for work that is not cell
 # by cell (a broadcast, a BLAS call, a reduction of Base).
-@inline _interior_range(b::HaloBlock) = _cells(b).owned_cells.indices
+# (per storage dimension: the whole of a field axis, the owned cells of the grid)
+@inline _interior_range(b::HaloBlock) = _with_field_axes(_cells(b).owned_cells.indices, map(l -> map(Base.OneTo, l), field_axes(b)))
+@inline _with_field_axes(spatial::Tuple, (leading, trailing)::Tuple{Tuple,Tuple}) = (leading..., spatial..., trailing...)
 @inline interior_view(b::HaloBlock{<:AbstractArray}) = view(_storage(b), _interior_range(b)...)
 
 # Kernel windows and checkerboards of the block: the same launch metadata the
@@ -115,12 +124,12 @@ Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_s
 @inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_storage(b), I)
 
 # The block of one field of a collection.
-@inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> HaloBlock(s, _cells(b)), _storage(b))
-@inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = HaloBlock(getproperty(_storage(b), name), _cells(b))
+@inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> _like(b, s), _storage(b))
+@inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = _like(b, getproperty(_storage(b), name))
 Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
 
 # Into a GPU kernel: the storage is converted, the ranges are plain integers.
-Adapt.adapt_structure(to, b::HaloBlock) = HaloBlock(Adapt.adapt(to, _storage(b)), _cells(b))
+Adapt.adapt_structure(to, b::HaloBlock) = _like(b, Adapt.adapt(to, _storage(b)))
 
 function Base.show(io::IO, b::HaloBlock)
     print(io, "HaloBlock(", size(interior_cells(b)), " cells, halo width ", _cells(b).halo, ", storage ",
@@ -202,7 +211,7 @@ const _BlockArgument = Union{HaloArrayField,CellGeometry}
 const _LoopArgument = Union{_BlockArgument,PerBlock}
 @inline _block_fields(a::HaloArrayField) = a
 @inline _block_fields(g::CellGeometry) = parent(g)
-@inline _block(a::HaloArrayField, cells::CellRanges, t) = HaloBlock(tile_parent(a, t), cells)
+@inline _block(a::HaloArrayField, cells::CellRanges, t) = HaloBlock(tile_parent(a, t), cells, field_axes(a))
 # The number of blocks a loop over `u` runs: the one place that says a block is a tile.
 @inline _block_count(u) = tile_count(_block_fields(u))
 PerBlock(f, u::_BlockArgument) = PerBlock(map(f, 1:_block_count(u)))

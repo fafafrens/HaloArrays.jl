@@ -329,8 +329,28 @@ condition. The elements are numbers, so such an array is a state for
 OrdinaryDiffEq and for every Krylov solver, and broadcast, `norm` and `dot` act
 on all of its entries.
 
-Field axes are on `LocalHaloArray` for now; the loops over cells still run over
-every entry of such an array.
+The loops run over the cells of the grid. Ranges, colours, faces and unit
+vectors have the dimensions of the grid, and a component is addressed by its
+index next to the cell:
+
+```julia
+foreach_block(du, u) do d, s
+    e1, e2 = unit_vector(s, 1), unit_vector(s, 2)        # steps on the grid
+    @inbounds for I in interior_cells(s), m in 1:16      # I is a cell; s[m, I] one component of it
+        d[m, I] = s[m, I + e1] + s[m, I - e1] + s[m, I + e2] + s[m, I - e2] - 4s[m, I]
+    end
+end
+```
+
+With a trailing axis the component comes last, `s[I, m]`, and the faster loop
+has the components outside. `interior_cells(s, color)` colours by the position
+on the grid alone, `face_pairs(s, dim)` counts grid directions, and arrays that
+share the grid loop together whether they have field axes or not (a state and
+a scalar coefficient). `fill_from_global_indices!(f, u)` still visits every
+entry: `f` receives the index of the entry, component included.
+
+Field axes are on `LocalHaloArray` for now. Not available on such an array:
+`linear_cell_window`, and being a field of a `MultiHaloArray`.
 
 For position-dependent initial conditions, use
 [`fill_from_global_indices!`](@ref) — the callback receives the **global** index
