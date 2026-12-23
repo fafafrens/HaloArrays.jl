@@ -106,7 +106,10 @@ end
 
 Blocks of a threaded array run concurrently: a kernel writes only to the
 blocks it receives, and accumulates through [`mapreduce_block`](@ref), not
-into a captured variable.
+into a captured variable. On an array built with `chunks=` the blocks are
+pieces of one storage, and the kernel must also stay inside its piece: a face
+scatter and an in-place stencil run colour by colour there
+(`face_pairs(s, d, color)`, `interior_cells(s, color)`).
 
 When you do need a backend branch, dispatch on [`halo_backend`](@ref)`(u)`
 rather than testing the type, so collections and wrappers fall through.
@@ -180,6 +183,10 @@ between them falls back to scalar indexing.
 
 ## With threads
 
+- Threads on one array: `LocalHaloArray(...; chunks=Threads.nthreads(),
+  thread_backend=ThreadsBackend())` (or the same keywords on the MPI `HaloArray`). The halo refresh stays that of one
+  block. Loops that write a neighbour or update in place need colours; the
+  library does not check it.
 - Keep dimension 1 whole: `dims[1] = 1`, balance the rest. Splitting the
   contiguous axis turns the inter-tile copies into strided gathers.
 - Leave `synchronize_halo!(u)` serial unless a benchmark shows that

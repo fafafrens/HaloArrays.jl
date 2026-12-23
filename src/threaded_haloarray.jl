@@ -131,8 +131,10 @@ end
 """
     thread_backend(u) -> ThreadBackend
 
-The thread-execution backend that dispatches the per-tile work of a
-[`ThreadedHaloArray`](@ref), or of a collection of them (its fields share one).
+The thread-execution backend of an array: the one that runs the tiles of a
+[`ThreadedHaloArray`](@ref), or the chunks of a [`LocalHaloArray`](@ref) or a
+[`HaloArray`](@ref) built with `chunks=`. A collection has that of its fields
+(they share one).
 """
 @inline thread_backend(halo::ThreadedHaloArray) = halo.backend
 @inline thread_backend(c::AbstractHaloCollection) = thread_backend(_first_field(c))

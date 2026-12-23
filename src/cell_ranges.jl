@@ -18,6 +18,26 @@ struct CellRanges{A,Halo,G}
     halo::Halo
     parity_offset::Int   # storage↔global sum-parity offset for this tile/rank
     global_offset::G     # global index minus storage coordinate, per dimension, for this tile/rank
+    first_face::G        # lower cell of the first face of this block, per dimension
+end
+# A whole block owns the face below its first cell (it scatters into a ghost).
+# A chunk of a block does not along the dimension it is cut: that face belongs
+# to the chunk below, so the chunks together visit every face once.
+CellRanges(indices::CartesianIndices, halo, parity_offset, global_offset) =
+    CellRanges(indices, halo, parity_offset, global_offset, map(r -> first(r) - 1, indices.indices))
+
+# Chunk `b` of `n` of a range: contiguous, in order, together the whole range.
+@inline _chunk_rows(rows::AbstractUnitRange, b::Integer, n::Integer) =
+    (first(rows) + ((b - 1) * length(rows)) ÷ n):(first(rows) + (b * length(rows)) ÷ n - 1)
+
+# Chunk `b` of `n` of the cells of a block, cut along the LAST grid dimension:
+# contiguous in storage, and the inner loops keep their length.
+@inline function _cell_chunk(cells::CellRanges, b::Integer, n::Integer)
+    ranges = cells.owned_cells.indices
+    rows = _chunk_rows(last(ranges), b, n)
+    owned = CartesianIndices((Base.front(ranges)..., rows))
+    first_face = (Base.front(cells.first_face)..., b == 1 ? last(cells.first_face) : first(rows))
+    return CellRanges(owned, cells.halo, cells.parity_offset, cells.global_offset, first_face)
 end
 
 # A cell's color is its GLOBAL parity `mod(sum(global_index), 2)`, kept consistent

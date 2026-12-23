@@ -153,6 +153,27 @@ of the **storage** coordinate, not the global one: the race it prevents is
 between writes into one block's storage, and nothing has to agree across a
 seam. The two colours together are the full face set.
 
+The blocks of an array built with `chunks=` are pieces of **one** storage, so
+there the scatter above must be written by colour: at a chunk boundary the
+upper cell of a face belongs to the next chunk, which is scattering at the
+same time.
+
+```julia
+for dim in 1:2, color in 0:1
+    foreach_block(du, u) do d, s
+        @inbounds for (IL, IR) in face_pairs(s, dim, color)
+            F = flux(s[IL], s[IR])
+            d[IL] -= F
+            d[IR] += F
+        end
+    end
+end
+```
+
+Each face is still visited once: an inner chunk leaves the face below its
+first row to the chunk below. The same loop is correct on every other array
+(one block, tiles, ranks), so a kernel written by colour runs everywhere.
+
 ## Several fields at one cell
 
 The block of a [`MultiHaloArray`](@ref) holds every field, and one storage

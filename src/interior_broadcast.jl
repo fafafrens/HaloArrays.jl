@@ -137,6 +137,29 @@ function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
     return dest
 end
 
+# One storage assigns chunk by chunk: each chunk the rows it owns along the last
+# grid dimension, of the destination and of every operand that spans that dimension.
+function _broadcast!(dest::_SingleBlock, bc::Broadcasted)
+    tree = unpack_ha(Broadcast.flatten(bc))
+    interior = interior_view(dest)
+    dim = _last_grid_dim(dest)
+    loop = dest.loop
+    function assign_chunk(b)
+        rows = _chunk_rows(axes(interior, _value(dim)), b, loop.count)
+        _assign!(_rows(interior, rows, dim), _map_operands(x -> _rows(x, rows, dim), tree, HaloArrayStyle))
+        return nothing
+    end
+    tile_foreach(loop.backend, assign_chunk, 1:loop.count)
+    return dest
+end
+@inline _last_grid_dim(u) = Val(ndims(u) - length(field_axes(u)[2]))
+@inline _value(::Val{D}) where {D} = D
+@inline _rows(x, rows, dim) = x
+@inline function _rows(x::AbstractArray{<:Any,N}, rows, ::Val{D}) where {N,D}
+    (N < D || size(x, D) == 1) && return view(x, ntuple(_ -> :, Val(N))...)
+    return view(x, ntuple(d -> d == D ? rows : Colon(), Val(N))...)
+end
+
 # `dest .= bc` on the interior of one block. Device storage: Base's broadcast,
 # which launches the kernel of the array type.
 @inline _assign!(dest::AbstractArray, bc::Broadcasted) = Broadcast.materialize!(dest, bc)

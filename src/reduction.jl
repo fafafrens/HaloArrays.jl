@@ -197,14 +197,23 @@ for func in (:mapfoldl, :mapfoldr)
             f::F, op::OP, halo::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloArray}; kws...,
         ) where {F, OP}
         _refuse_dims(kws)
-        # Folds forward `init` into the tile fold (it seeds one end): exact Base
-        # on a single tile; on a tiled or distributed array the cross-tile /
+        # Folds forward `init` into the local fold (it seeds one end): exact Base
+        # on one storage; on a tiled or distributed array the cross-tile /
         # cross-rank order is unspecified regardless — use `mapreduce` for a
         # commutative reduction.
-        r = _local_mapreduce($func, f, op, (halo, etc...); kws...)
+        r = _local_fold($func, f, op, (halo, etc...); kws...)
         return _global(r, op, communicator(halo); iscommutative=false)
     end
 end
+
+# An ordered fold of one storage runs over its whole interior, in order, on the
+# calling thread: chunks would each fold their part and each take the seed.
+function _local_fold(fold::R, f::F, op::OP, arrays::Tuple{_SingleBlock,Vararg{_SingleBlock}}; kws...) where {R,F,OP}
+    _check_same_geometry(first(arrays), Base.tail(arrays), "multi-array reduction")
+    return _reduce_views(fold, f, op, map(interior_view, arrays); kws...)
+end
+# Tiles fold one by one and are combined with `op`.
+_local_fold(fold::R, f::F, op::OP, arrays::Tuple; kws...) where {R,F,OP} = _local_mapreduce(fold, f, op, arrays; kws...)
 
 # `mapreduce(f, op, zip(u, v))` is `mapreduce(f ∘ tuple, op, u, v)`: one method
 # for every kind (single, collection), the multi-array methods dispatch.

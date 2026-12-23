@@ -184,7 +184,7 @@ end
 #   CS          comm-state type (HaloCommState)
 """
     HaloArray(T, owned_dims, halo, topology; boundary_condition=:repeating, storage=zeros,
-              leading_axes=(), trailing_axes=())
+              leading_axes=(), trailing_axes=(), chunks=1, thread_backend=SerialBackend())
     HaloArray(T, owned_dims, halo; boundary_condition=:repeating, storage=zeros)   # builds a topology
     HaloArray(data::AbstractArray, halo, topology, boundary_condition)
 
@@ -212,17 +212,21 @@ and applies the boundary condition at the physical domain edges.
   a [`LocalHaloArray`](@ref). `owned_dims`, `halo`, the topology and the
   boundary conditions are those of the grid; every rank holds the whole of
   each field axis.
+- `chunks`, `thread_backend`: threads inside a rank, as on a
+  [`LocalHaloArray`](@ref): the loops over the block of each rank run in
+  `chunks` pieces of its cells. The exchange between ranks is unchanged.
 
 See also [`LocalHaloArray`](@ref), [`ThreadedHaloArray`](@ref),
 [`halo_exchange!`](@ref); `gather_haloarray` to collect a global array on the root.
 """
-mutable struct HaloArray{T,N,A,Halo,Axes,B,BCondition,Topo,CS} <: AbstractDistributedHaloArray{T,N}
+mutable struct HaloArray{T,N,A,Halo,Axes,B,BCondition,Topo,CS,L} <: AbstractDistributedHaloArray{T,N}
     data::A
     topology::Topo
     comm_state::CS
     receive_bufs::B
     send_bufs::B
     boundary_condition::BCondition
+    loop::L                          # chunks of the block of this rank, as on LocalHaloArray
 end
 
 @inline halo_backend(::Type{<:HaloArray}) = MPIHaloBackend()

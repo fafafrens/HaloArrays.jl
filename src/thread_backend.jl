@@ -168,3 +168,18 @@ function _require_thread_backend(::PolyesterBackend)
     end
     return nothing
 end
+
+# How the loops over one storage (a `LocalHaloArray`, the block of one MPI rank)
+# are run: its cells in `count` chunks along the last grid dimension, on
+# `backend`. One chunk is the whole block, run on the calling thread.
+struct _LoopChunks{B<:ThreadBackend}
+    count::Int
+    backend::B
+    function _LoopChunks(count::Integer, backend::B) where {B<:ThreadBackend}
+        count >= 1 || throw(ArgumentError("chunks must be at least 1, got $count"))
+        _require_thread_backend(backend)
+        return new{B}(Int(count), backend)
+    end
+end
+_LoopChunks() = _LoopChunks(1, SerialBackend())
+Base.show(io::IO, loop::_LoopChunks) = print(io, loop.count, " chunks on ", loop.backend)

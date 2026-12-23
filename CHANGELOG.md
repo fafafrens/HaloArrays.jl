@@ -6,6 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Threads on one block of storage: `LocalHaloArray(...; chunks=n,
+  thread_backend=ThreadsBackend())`, and the same two keywords on the MPI
+  `HaloArray` (threads inside a rank). `foreach_block`, `mapreduce_block`, the
+  reductions, the broadcast and the BLAS-1 operations cut the cells into `n`
+  contiguous chunks along the last grid dimension and run one chunk per block
+  on the thread backend. The storage, the ghosts and `synchronize_halo!` are
+  those of one block (no tiles, no exchange between them); `similar`, `copy`
+  and `adapt` keep the chunks, `PerBlock(f, u)` has one value per chunk, and
+  `thread_backend(u)` answers for these arrays too. Each face is visited once
+  (an inner chunk leaves the face below its first row to the chunk below). The
+  defaults are one chunk and `SerialBackend()`: nothing changes for existing
+  code, and chunks run on threads only with a thread backend that has them.
+  The ordered folds (`mapfoldl`, `mapfoldr`) stay one fold over the whole
+  block, on the calling thread, with `init` applied once.
+  The chunks share their storage and the library does not guard it: a face
+  scatter and an in-place stencil must run colour by colour
+  (`face_pairs(s, d, color)`, `interior_cells(s, color)`). Refused at
+  construction: more chunks than rows of cells along the last grid dimension;
+  arrays of one block loop, or fields of one collection, with different
+  chunks or thread backends.
+
 ### Changed
 - Internal, no behaviour change: places that asked small per-kind helper
   functions or tested a type inside one body are one method per kind of

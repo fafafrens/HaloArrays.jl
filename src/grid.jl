@@ -170,13 +170,13 @@ _zeros_like(a::AbstractArray, ::Type{T}, axes) where {T} =
 function _coordinate_field(u::LocalHaloArray, ::Type{T}, value) where {T}
     axes = field_axes(u)
     bc = _geometry_bc(_grid_part(infer_periodicity(u.boundary_condition), axes), value)
-    return _local_haloarray(_zeros_like(parent(u), T, axes), halo_width(u), bc, (), ())
+    return _local_haloarray(_zeros_like(parent(u), T, axes), halo_width(u), bc, (), (), u.loop)
 end
 function _coordinate_field(u::HaloArray, ::Type{T}, value) where {T}
     axes = field_axes(u)
     topology = _grid_topology(u.topology, axes)
     bc = _geometry_bc(topology.periodic_boundary_condition, value)
-    return _haloarray(_zeros_like(parent(u), T, axes), halo_width(u), _no_field_axes, topology, bc)
+    return _haloarray(_zeros_like(parent(u), T, axes), halo_width(u), _no_field_axes, topology, bc, u.loop)
 end
 function _coordinate_field(u::ThreadedHaloArray, ::Type{T}, value) where {T}
     axes = field_axes(u)
