@@ -152,4 +152,10 @@ struct _LoopChunks{B<:ThreadBackend}
     end
 end
 _LoopChunks() = _LoopChunks(1, SerialBackend())
+# The chunks a storage can run. Host memory: as asked. A device array (the
+# KernelAbstractions extension) is one chunk: a chunk there is one more kernel
+# launch, not a thread, and launches from several tasks are not ordered.
+@inline _storage_loop(data, loop::_LoopChunks) = loop
+_check_chunk_storage(loop::_LoopChunks, data) = _storage_loop(data, loop).count == loop.count || throw(ArgumentError(
+    "chunks = $(loop.count) on $(nameof(typeof(data))) storage: a device array runs as one chunk"))
 Base.show(io::IO, loop::_LoopChunks) = print(io, loop.count, " chunks on ", loop.backend)

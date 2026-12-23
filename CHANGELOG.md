@@ -14,7 +14,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   contiguous chunks along the last grid dimension and run one chunk per block
   on the thread backend. The storage, the ghosts and `synchronize_halo!` are
   those of one block (no tiles, no exchange between them); `similar`, `copy`
-  and `adapt` keep the chunks, `PerBlock(f, u)` has one value per chunk, and
+  and `adapt` between host arrays keep the chunks (a GPU array runs as one
+  chunk: more are refused at construction and `adapt` to a device drops them), `PerBlock(f, u)` has one value per chunk, and
   `thread_backend(u)` answers for these arrays too. Each face is visited once
   (an inner chunk leaves the face below its first row to the chunk below). The
   defaults are one chunk and `SerialBackend()`: nothing changes for existing

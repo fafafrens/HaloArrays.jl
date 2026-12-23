@@ -76,6 +76,7 @@ function _local_haloarray(data::AbstractArray{T,N}, halo::_HaloSpec, boundary_co
     bc = _with_field_axes(normalize_boundary_condition(boundary_condition, N - NL - NT), field_axes, (NoBoundaryCondition(), NoBoundaryCondition()))
     _check_periodic_extent(size(data), _with_field_axes(widths, field_axes, 0), bc)
     _check_chunk_rows(loop, size(data), widths, field_axes)
+    _check_chunk_storage(loop, data)
     return LocalHaloArray{T,N,typeof(data),widths,field_axes,typeof(bc),typeof(loop)}(data, bc, loop)
 end
 
@@ -169,10 +170,11 @@ function Base.similar(halo::LocalHaloArray{T,N,A,Halo,Axes,BCondition}, ::Type{A
 end
 # Another array with the layout of `halo` (halo widths, field axes) on the given
 # storage; the boundary conditions are per storage dimension, as stored.
-function _like(halo::LocalHaloArray{T,N,A,Halo,Axes}, data::AbstractArray{S,N}, bc) where {T,N,A,Halo,Axes,S}
+function _like(halo::LocalHaloArray{T,N,A,Halo,Axes}, data::AbstractArray{S,N}, bc, loop=halo.loop) where {T,N,A,Halo,Axes,S}
     _check_field_axes(size(data), Axes)
     _check_periodic_extent(size(data), _storage_halo_width(halo), bc)
-    return LocalHaloArray{S,N,typeof(data),Halo,Axes,typeof(bc),typeof(halo.loop)}(data, bc, halo.loop)
+    _check_chunk_storage(loop, data)
+    return LocalHaloArray{S,N,typeof(data),Halo,Axes,typeof(bc),typeof(loop)}(data, bc, loop)
 end
 
 global_to_storage_index(halo::LocalHaloArray, global_idx::NTuple{N,<:Integer}) where {N} =
