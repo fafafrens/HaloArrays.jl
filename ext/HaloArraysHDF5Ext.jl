@@ -25,9 +25,6 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 
 # ---- geometry helpers ---------------------------------------------------------
 
-# One dataset per single array: the global interior, chunked by the block a
-# rank (or the serial process) writes.
-@inline _chunk_dims(halo::AbstractSingleHaloArray) = interior_size(halo)
 
 # ---- dataset creation and validation ------------------------------------------
 
@@ -57,7 +54,7 @@ function _dataset(parent::_Parent, name::String, halo)
     global_dims = size(halo)
     haskey(parent, name) && return _assert_appendable(parent[name], T, global_dims, name)
     dspace = dataspace((0, global_dims...); max_dims=(-1, global_dims...))
-    return HDF5.create_dataset(parent, name, T, dspace; chunk=(1, _chunk_dims(halo)...))
+    return HDF5.create_dataset(parent, name, T, dspace; chunk=(1, interior_size(halo)...))
 end
 
 function _group(parent::_Parent, name::String)

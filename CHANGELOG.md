@@ -126,6 +126,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   device synchronization of the KernelAbstractions extension. Removed
   duplicates: `_geometry_field_source`, `_interior_extent`, four `_spatial_*`
   forwarders.
+- Internal: one function runs the chunks of an array (`_foreach_chunk`,
+  `_mapreduce_chunk` on its loop description), used by the block loops and the
+  chunked broadcast; `foreach_block` holds its own loop (the one-method
+  `_foreach_block` layer is gone), `size` is defined per array kind
+  (`_global_size` removed), and four forwarding helpers are inlined. The test
+  files `test_local_threaded_reduction.jl` and `test_hdf5_local_threaded.jl`
+  are `test_local_reduction.jl` and `test_hdf5_local.jl`. No behaviour change;
+  a threaded block loop allocates about 250 B less per call.
 
 ### Fixed
 - `==` between a `LocalHaloArray` and a `ThreadedHaloArray`, and between two

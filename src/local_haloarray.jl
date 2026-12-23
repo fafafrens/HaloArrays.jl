@@ -177,7 +177,7 @@ end
 
 global_to_storage_index(halo::LocalHaloArray, global_idx::NTuple{N,<:Integer}) where {N} =
     all(i -> 1 <= global_idx[i] <= interior_size(halo, i), 1:N) ? ntuple(i -> global_idx[i] + _storage_halo_width(halo, i), Val(N)) : nothing
-_global_size(halo::LocalHaloArray) = interior_size(halo)
+Base.size(halo::LocalHaloArray) = interior_size(halo)   # one block: the whole grid
 
 # Scalar indexing by GLOBAL index on the single-block kinds. The explicit
 # `nothing` check narrows the Union return before the splat (without it every

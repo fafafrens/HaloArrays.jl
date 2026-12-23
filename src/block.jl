@@ -197,10 +197,8 @@ const _LoopArgument = Union{_BlockArgument,PerBlock}
 @inline _block(a::AbstractHaloArray, cells::CellRanges, b) = HaloBlock(a, cells)       # `b` is for `PerBlock`
 HaloBlock(a::AbstractHaloArray, cells::CellRanges) = HaloBlock(field_storages(a), cells, field_axes(a))
 
-# The array that says how a loop is cut: the first argument, or its first field.
-@inline _loop_array(u) = _geometry_field(_block_fields(u))
-# The number of blocks: the chunks of the storage.
-@inline _block_count(u) = _block_count(_loop_array(u))
+# The number of blocks: the chunks of the array that cuts the loop (the first argument, or its first field).
+@inline _block_count(u) = _block_count(_geometry_field(_block_fields(u)))
 @inline _block_count(u::AbstractSingleHaloArray) = u.loop.count
 PerBlock(f, u::_BlockArgument) = PerBlock(map(f, 1:_block_count(u)))
 _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) || throw(DimensionMismatch(
@@ -211,15 +209,8 @@ _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) 
     CellGeometry(coordinate_system(g), _block(parent(g), cells, b))
 @inline _blocks(arrays::Tuple, cells::CellRanges, b) = map(a -> _block(a, cells, b), arrays)
 
-# One storage (a local array, the block of one MPI rank): block b is chunk b of its cells.
-@inline function _foreach_block(f::F, ref::AbstractSingleHaloArray, arrays) where {F}
-    whole, loop = CellRanges(ref), ref.loop
-    foreach_chunk(loop.backend, b -> (f(_blocks(arrays, _cell_chunk(whole, b, loop.count), b)...); nothing), 1:loop.count)
-end
-@inline function _mapreduce_block(f::F, op::OP, ref::AbstractSingleHaloArray, arrays) where {F,OP}
-    whole, loop = CellRanges(ref), ref.loop
-    return mapreduce_chunk(loop.backend, b -> f(_blocks(arrays, _cell_chunk(whole, b, loop.count), b)...), op, 1:loop.count)
-end
+# Block `b` of every argument: chunk `b` of the cells of `ref`, the array that cuts the loop.
+@inline _blocks(arrays::Tuple, ref::AbstractSingleHaloArray, b) = _blocks(arrays, _cell_chunk(CellRanges(ref), b, ref.loop.count), b)
 
 Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
 # The geometry of a block answers the loop questions of the block it lies on,
@@ -284,7 +275,8 @@ buffer, goes in a [`PerBlock`](@ref) after the arrays; a
 """
 function foreach_block(f::F, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,N}
     arrays = (u, others...)
-    _foreach_block(f, _geometry_field(_checked_block_reference(arrays)), arrays)
+    ref = _geometry_field(_checked_block_reference(arrays))
+    _foreach_chunk(b -> (f(_blocks(arrays, ref, b)...); nothing), ref.loop)
     return nothing
 end
 
@@ -330,5 +322,6 @@ end
 # ranks. The reductions of the package (`sum`, `dot`, ...) end in `_global` themselves.
 @inline function _local_mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
     arrays = (u, others...)
-    return _mapreduce_block(f, op, _geometry_field(_checked_block_reference(arrays)), arrays)
+    ref = _geometry_field(_checked_block_reference(arrays))
+    return _mapreduce_chunk(b -> f(_blocks(arrays, ref, b)...), op, ref.loop)
 end

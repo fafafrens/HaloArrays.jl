@@ -286,9 +286,8 @@ end
 
 # ---- AbstractSingleHaloArray defaults ---------------------------------
 
-# `size` is the one primitive: `size(u, i)`, `axes`, `length` (and the
-# trailing-dimension rule `axes(u, ndims + 1) == OneTo(1)`) are Base's defaults.
-@inline Base.size(halo::AbstractSingleHaloArray) = _global_size(halo)
+# `size` (one method per kind) is the one primitive: `size(u, i)`, `axes`, `length` (and
+# the trailing-dimension rule `axes(u, ndims + 1) == OneTo(1)`) are Base's defaults.
 
 function Base.foreach(f, halo::AbstractSingleHaloArray)
     foreach(f, interior_view(halo))
@@ -451,9 +450,8 @@ end
 @inline _leaf_count(::AbstractSingleHaloArray) = 1
 @inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
 @inline interior_size(c::AbstractHaloCollection) = (n_field(c), _spatial_interior_size(c)...)
-@inline _global_size(c::AbstractHaloCollection)  = (n_field(c), _global_size(_geometry_field(c))...)
 @inline storage_size(c::AbstractHaloCollection)  = (n_field(c), storage_size(_geometry_field(c))...)
-@inline Base.size(c::AbstractHaloCollection) = _global_size(c)
+@inline Base.size(c::AbstractHaloCollection) = (n_field(c), size(_geometry_field(c))...)
 @inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(n_field(c)), axes(_geometry_field(c))...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 

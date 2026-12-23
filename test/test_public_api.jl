@@ -8,7 +8,7 @@ struct NoSizeHalo <: HaloArrays.AbstractSingleHaloArray{Float64,2} end
     u = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
     fill!(u, 2.0)
     @test size(u) == (4, 3) && size(u, 3) == 1 && axes(u, 3) == Base.OneTo(1) && length(u) == 12
-    @test_throws MethodError size(NoSizeHalo())   # a kind without _global_size errors cleanly
+    @test_throws MethodError size(NoSizeHalo())   # a kind without `size` errors cleanly
     new = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
     @test propertynames(new) == (:a, :b) && size(new, 4) == 1 && length(new) == 24
     @test synchronize_halo!(u) === u

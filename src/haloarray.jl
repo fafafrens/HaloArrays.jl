@@ -241,16 +241,8 @@ halo_width(u, 1)    # 2
 
 # ---- global / topology accessors (pure field access, no MPI calls) ----
 
-#     size(u) -> dims   (the per-backend primitive behind Base.size)
-#
-# Size of the **whole** grid across all ranks (`interior_size .* topology.dims`).
-# For [`LocalHaloArray`](@ref) it equals [`interior_size`](@ref); for [`HaloArray`](@ref)
-# (MPI) it is larger than this rank's share.
-function _global_size(halo::HaloArray{T,N}) where {T,N}
-    local_interior = interior_size(halo)
-    dims = halo.topology.dims
-    ntuple(i -> local_interior[i] * dims[i], Val(N))
-end
+# The whole grid across all ranks, larger than this rank's share.
+Base.size(halo::HaloArray) = interior_size(halo) .* halo.topology.dims
 
 @inline communicator(halo::HaloArray) = halo.topology.cart_comm
 @inline is_active(a::HaloArray)    = is_active(a.topology)
@@ -405,12 +397,3 @@ function make_send_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where 
     ntuple(D -> ntuple(S -> similar(edge_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
 end
 
-# ---- per-block interior size of a `similar` with global `dims` ----------------
-# `grid` is the block grid (ranks per dimension).
-function _global_to_block_dims(halo::AbstractSingleHaloArray{T,N}, grid::NTuple{N,Int},
-        dims::NTuple{M,<:Integer}) where {T,N,M}
-    M == N || throw(DimensionMismatch("$(nameof(typeof(halo))) similar dims must have $N dimensions"))
-    all(d -> Int(dims[d]) % grid[d] == 0, 1:N) ||
-        throw(DimensionMismatch("$(nameof(typeof(halo))) global similar dims $dims are not divisible by topology dims $grid"))
-    return ntuple(d -> Int(dims[d]) ÷ grid[d], Val(N))
-end
