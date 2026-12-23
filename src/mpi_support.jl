@@ -67,7 +67,7 @@ end
 # no neighbour, no ghosts and no boundary condition.
 function build_haloarray_from_data(data::AbstractArray, halo::NTuple{G,Int},
         topology::CartesianTopology{G}, boundary_condition_raw;
-        leading_axes=(), trailing_axes=(), chunks::Integer=1, thread_backend::ThreadBackend=ThreadsBackend()) where {G}
+        leading_axes=(), trailing_axes=(), chunks::Integer=1, thread_backend::ThreadBackend=SerialBackend()) where {G}
     field_axes = (_axis_lengths(leading_axes), _axis_lengths(trailing_axes))
     _require_nonnegative_widths(halo)
     _check_field_axes(size(data), field_axes)

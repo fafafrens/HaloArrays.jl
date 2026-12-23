@@ -181,5 +181,5 @@ struct _LoopChunks{B<:ThreadBackend}
         return new{B}(Int(count), backend)
     end
 end
-_LoopChunks() = _LoopChunks(1, ThreadsBackend())
+_LoopChunks() = _LoopChunks(1, SerialBackend())
 Base.show(io::IO, loop::_LoopChunks) = print(io, loop.count, " chunks on ", loop.backend)

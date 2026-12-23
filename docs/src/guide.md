@@ -393,20 +393,21 @@ end
 ```
 
 A `LocalHaloArray` runs its loops on several threads when it is built with
-`chunks=`:
+`chunks=` and a thread backend:
 
 ```julia
 u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic,
-                   chunks=Threads.nthreads())
+                   chunks=Threads.nthreads(), thread_backend=ThreadsBackend())
 ```
 
 The array is still one block of storage with one layer of ghosts, and
 `synchronize_halo!` is that of a serial array. Only the loops change:
 [`foreach_block`](@ref), [`mapreduce_block`](@ref), the reductions, the
 broadcast and the BLAS-1 operations cut the cells into `chunks` contiguous
-pieces along the last grid dimension and run one piece per thread, on the
-`thread_backend=` of the array (`ThreadsBackend()` by default). The default is
-one chunk: a serial array, as before. The MPI `HaloArray` takes the same two
+pieces along the last grid dimension and run them on the `thread_backend=` of
+the array. The defaults are one chunk and `SerialBackend()`: a serial array,
+as before. Chunks alone do not start threads: on the default backend they run
+one after the other. The MPI `HaloArray` takes the same two
 keywords, for threads inside every rank.
 
 !!! warning "Chunks share their storage"
@@ -577,7 +578,8 @@ update!(::ThreadedHaloBackend, du, u, p) = threaded_update!(du, u, p)
 `halo_backend` describes *where* data lives; a [`ThreadBackend`](@ref) describes
 *how* the per-tile work of a `ThreadedHaloArray`, or the chunks of an array
 built with `chunks=`, are dispatched. Choose it at construction with the
-`thread_backend` keyword (default `ThreadsBackend()`):
+`thread_backend` keyword (default `ThreadsBackend()` on a `ThreadedHaloArray`,
+`SerialBackend()` on the other two):
 
 ```julia
 u = ThreadedHaloArray(Float64, (32, 32), 1; dims=(2, 2),

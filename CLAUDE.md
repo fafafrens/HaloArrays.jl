@@ -118,7 +118,8 @@ bite when running them:
 ```julia
 u = LocalHaloArray(Float64, (64, 64), 1; boundary_condition=:periodic)
 # threads on one block: loops run in chunks of the cells (last grid dimension); same keywords on HaloArray
-u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic, chunks=Threads.nthreads())
+u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic,
+                   chunks=Threads.nthreads(), thread_backend=ThreadsBackend())   # default backend: SerialBackend()
 # size is per tile: 2×2 tiles of 64×64 give a 128×128 domain
 u = ThreadedHaloArray(Float64, (64, 64), 1; dims=(2, 2), boundary_condition=:periodic,
                       thread_backend=ThreadsBackend())

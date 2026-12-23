@@ -76,15 +76,16 @@ end
 
     @testset "construction" begin
         u = scalar()
-        @test thread_backend(u) === ThreadsBackend()
+        @test thread_backend(u) === SerialBackend()
         @test length(PerBlock(b -> b, u)) == 1
-        c = scalar(chunks=5, thread_backend=SerialBackend())
-        @test thread_backend(c) === SerialBackend()
+        @test thread_backend(scalar(chunks=5)) === SerialBackend()      # chunks alone start no thread
+        c = scalar(chunks=5, thread_backend=ThreadsBackend())
+        @test thread_backend(c) === ThreadsBackend()
         @test parent(PerBlock(b -> b, c)) == 1:5
         @test tile_count(c) == 1 && size(c) == size(u) && c == u
         # arrays made from one keep its chunks
         for v in (similar(c), copy(c), similar(c, Float32), zero(c))
-            @test length(PerBlock(b -> b, v)) == 5 && thread_backend(v) === SerialBackend()
+            @test length(PerBlock(b -> b, v)) == 5 && thread_backend(v) === ThreadsBackend()
         end
         w = LocalHaloArray(zeros(26, 29), 1, :periodic; chunks=3)
         @test length(PerBlock(b -> b, w)) == 3
@@ -117,6 +118,11 @@ end
             @test interior_view(v) == (interior_view(u) .^ 2 .- 3 .* (2 .+ 0.5 .* interior_view(u))) .+ interior_view(u)
             @test parent(copyto!(similar(c), c)) == parent(c)
             @test interior_view(map!(x -> 2x, similar(c), c)) == 2 .* interior_view(u)
+            # ordered folds: over the whole block in order, the seed once
+            @test mapfoldl(identity, -, c) == mapfoldl(identity, -, u) == mapfoldl(identity, -, interior_view(u))
+            @test mapfoldr(identity, -, c) == mapfoldr(identity, -, interior_view(u))
+            @test mapfoldl(x -> 1, +, c; init=10) == mapfoldr(x -> 1, +, c; init=10) == 10 + 24 * 27
+            @test mapreduce(x -> 1, +, c; init=10) == 10 + 24 * 27
         end
 
         @testset "coloured loops" begin
@@ -205,7 +211,7 @@ end
     @testset "arrays of one loop share their chunks" begin
         a, b = scalar(chunks=2), scalar(chunks=3)
         @test_throws DimensionMismatch foreach_block((x, y) -> nothing, a, b)
-        @test_throws DimensionMismatch foreach_block((x, y) -> nothing, a, scalar(chunks=2, thread_backend=SerialBackend()))
+        @test_throws DimensionMismatch foreach_block((x, y) -> nothing, a, scalar(chunks=2, thread_backend=ThreadsBackend()))
         @test_throws ArgumentError MultiHaloArray((; a, b))
         @test MultiHaloArray((; a, b=similar(a))) isa MultiHaloArray
     end

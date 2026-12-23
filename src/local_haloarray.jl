@@ -1,8 +1,8 @@
 """
     LocalHaloArray(T, owned_dims, halo; boundary_condition=:repeating, storage=zeros,
-                   leading_axes=(), trailing_axes=(), chunks=1, thread_backend=ThreadsBackend())
+                   leading_axes=(), trailing_axes=(), chunks=1, thread_backend=SerialBackend())
     LocalHaloArray(data::AbstractArray, halo, boundary_condition; leading_axes=(), trailing_axes=(),
-                   chunks=1, thread_backend=ThreadsBackend())
+                   chunks=1, thread_backend=SerialBackend())
 
 A single-process halo array: a plain array padded with `halo` ghost cells on
 every side of the `owned_dims` interior, carrying the boundary condition to
@@ -34,13 +34,15 @@ and `eachindex` address the interior cells only; the ghost padding is hidden.
   storage: a kernel that writes cells other than the one it visits (a face
   scatter), or that reads cells it also writes (an in-place stencil), must run
   colour by colour. At most one chunk per row of cells along that dimension.
-- `thread_backend`: the [`ThreadBackend`](@ref) the chunks run on
-  (`ThreadsBackend()` by default).
+- `thread_backend`: the [`ThreadBackend`](@ref) the chunks run on.
+  `SerialBackend()` by default, the chunks one after the other on the calling
+  thread: pass `ThreadsBackend()` or `PolyesterBackend()` to run them on threads.
 
 # Examples
 ```julia
 u = LocalHaloArray(Float64, (64, 64), 1; boundary_condition=:periodic)
-t = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic, chunks=Threads.nthreads())
+t = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic,
+                   chunks=Threads.nthreads(), thread_backend=ThreadsBackend())
 interior_view(u) .= 1.0      # write the interior cells
 synchronize_halo!(u)         # fill ghost cells from the boundary condition
 g = LocalHaloArray(Float32, (64, 64), 1; boundary_condition=:periodic, storage=Metal.zeros)
@@ -60,7 +62,7 @@ end
 # `halo` and `boundary_condition` list the grid dimensions; the field axes
 # are the first `NL` and the last `NT` dimensions of `data`.
 function LocalHaloArray(data::AbstractArray, halo::_HaloSpec, boundary_condition;
-        leading_axes=(), trailing_axes=(), chunks::Integer=1, thread_backend::ThreadBackend=ThreadsBackend())
+        leading_axes=(), trailing_axes=(), chunks::Integer=1, thread_backend::ThreadBackend=SerialBackend())
     return _local_haloarray(data, halo, boundary_condition, _axis_lengths(leading_axes), _axis_lengths(trailing_axes),
                             _LoopChunks(chunks, thread_backend))
 end
@@ -107,7 +109,7 @@ end
 
 function LocalHaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec;
         boundary_condition=:repeating, storage=zeros, leading_axes=(), trailing_axes=(),
-        chunks::Integer=1, thread_backend::ThreadBackend=ThreadsBackend()) where {T,N}
+        chunks::Integer=1, thread_backend::ThreadBackend=SerialBackend()) where {T,N}
     field_axes = (_require_positive_lengths(_axis_lengths(leading_axes)), _require_positive_lengths(_axis_lengths(trailing_axes)))
     widths = _halo_widths(halo, Val(N))
     data = _padded_storage(storage, T, (field_axes[1]..., map(Int, owned_dims)..., field_axes[2]...), _with_field_axes(widths, field_axes, 0))

@@ -184,7 +184,7 @@ end
 #   CS          comm-state type (HaloCommState)
 """
     HaloArray(T, owned_dims, halo, topology; boundary_condition=:repeating, storage=zeros,
-              leading_axes=(), trailing_axes=(), chunks=1, thread_backend=ThreadsBackend())
+              leading_axes=(), trailing_axes=(), chunks=1, thread_backend=SerialBackend())
     HaloArray(T, owned_dims, halo; boundary_condition=:repeating, storage=zeros)   # builds a topology
     HaloArray(data::AbstractArray, halo, topology, boundary_condition)
 

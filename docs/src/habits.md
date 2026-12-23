@@ -183,8 +183,8 @@ between them falls back to scalar indexing.
 
 ## With threads
 
-- Threads on one array: `LocalHaloArray(...; chunks=Threads.nthreads())` (or
-  the same keyword on the MPI `HaloArray`). The halo refresh stays that of one
+- Threads on one array: `LocalHaloArray(...; chunks=Threads.nthreads(),
+  thread_backend=ThreadsBackend())` (or the same keywords on the MPI `HaloArray`). The halo refresh stays that of one
   block. Loops that write a neighbour or update in place need colours; the
   library does not check it.
 - Keep dimension 1 whole: `dims[1] = 1`, balance the rest. Splitting the

@@ -17,7 +17,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `adapt` keep the chunks, `PerBlock(f, u)` has one value per chunk, and
   `thread_backend(u)` answers for these arrays too. Each face is visited once
   (an inner chunk leaves the face below its first row to the chunk below). The
-  default is one chunk: nothing changes for existing code.
+  defaults are one chunk and `SerialBackend()`: nothing changes for existing
+  code, and chunks run on threads only with a thread backend that has them.
+  The ordered folds (`mapfoldl`, `mapfoldr`) stay one fold over the whole
+  block, on the calling thread, with `init` applied once.
   The chunks share their storage and the library does not guard it: a face
   scatter and an in-place stencil must run colour by colour
   (`face_pairs(s, d, color)`, `interior_cells(s, color)`). Refused at
