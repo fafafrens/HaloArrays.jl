@@ -668,3 +668,8 @@ allocator; `zeros` by default), and the same keyword on
 an MPI `HaloArray` (its exchange buffers follow) or a `MultiHaloArray`
 places every field there. Wrapping an existing
 device array, `LocalHaloArray(CuArray(data), halo, bc)`, is the other way in.
+
+A device array runs as one chunk: there a chunk would be one more kernel
+launch, not a thread. `chunks=` above 1 is refused on GPU storage, and
+`adapt(CuArray, u)` of an array built with chunks returns one with a single
+chunk (and the same thread backend).

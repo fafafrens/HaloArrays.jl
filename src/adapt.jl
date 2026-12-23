@@ -21,8 +21,11 @@
 
 Adapt.adapt_structure(to, bc::FunctionBC) = FunctionBC(Adapt.adapt(to, bc.f))
 
-Adapt.adapt_structure(to, h::AbstractSingleHaloArray) =
-    _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
+# The chunks follow the storage: a device array runs as one (`_storage_loop`).
+function Adapt.adapt_structure(to, h::AbstractSingleHaloArray)
+    data = Adapt.adapt(to, h.data)
+    return _like(h, data, Adapt.adapt(to, h.boundary_condition), _storage_loop(data, h.loop))
+end
 
 # Collections: without this, Adapt's generic AbstractArray
 # recursion strips the wrapper and returns a bare device array — losing the halo

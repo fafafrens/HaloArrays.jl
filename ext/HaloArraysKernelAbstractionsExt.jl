@@ -12,6 +12,10 @@ using KernelAbstractions
 using GPUArraysCore: AbstractGPUArray
 const KA = KernelAbstractions
 
+# ---- chunks ---------------------------------------------------------------
+# A device array runs as one chunk: the constructors refuse more, `adapt` drops them.
+HaloArrays._storage_loop(::AbstractGPUArray, loop::HaloArrays._LoopChunks) = HaloArrays._LoopChunks(1, loop.backend)
+
 # ---- which queue writes this storage ------------------------------------
 # The kernels index the storage array by offsets, so a view qualifies only
 # when every index is a contiguous range over a dense parent (every HaloArrays
