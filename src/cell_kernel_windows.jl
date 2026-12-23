@@ -233,10 +233,8 @@ end
 
 # The index type must also hold the global index of every cell of the region
 # (`global_cell_index`): the last one is the largest.
-@inline _interior_extent(region::CellWindow) = region.size
-@inline _interior_extent(region::CellCheckerboard) = region.full_size
 function _check_global_index_type(::Type{T}, region) where {T}
-    last_global = Tuple(region.first) .+ _interior_extent(region) .- 1 .+ region.global_offset
+    last_global = Tuple(region.first) .+ _cell_region_full_size(region) .- 1 .+ region.global_offset
     all(<=(typemax(T)), last_global) || throw(ArgumentError(
         "the global cell index $(last_global) of this block does not fit index_type=$T; pass index_type=Int"))
     return nothing
@@ -304,11 +302,11 @@ end
                            kwargs...) where {D} =
     linear_cell_window(ranges, data, color; compressed_dim=D, kwargs...)
 
-# The shorthand addresses the one tile's padded storage: `parent` of a
-# ThreadedHaloArray is the vector of tiles, `tile_parent(u, 1)` is the storage on
-# every backend. More tiles need one window per tile (each has its own storage
-# and parity offset).
-function _single_tile_storage(u::AbstractSingleHaloArray)
+# The shorthand addresses ONE padded storage: that of a local array or of an
+# MPI rank. A threaded array has one storage per tile, each with its own parity
+# offset, so it needs one window per tile (unless it has a single tile).
+_single_tile_storage(u::_SingleBlock) = parent(u)
+function _single_tile_storage(u::ThreadedHaloArray)
     tile_count(u) == 1 || throw(ArgumentError(
         "linear_cell_window(u, ...) addresses one tile's storage, but u has $(tile_count(u)) tiles; " *
         "build one window per tile: linear_cell_window(CellRanges(u, tile_id), tile_parent(u, tile_id), ...)"))

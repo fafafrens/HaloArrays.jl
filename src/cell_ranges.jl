@@ -26,15 +26,16 @@ end
 # single-block backends have one tile.
 CellRanges(halo) = CellRanges(halo, 1)
 
-function CellRanges(halo, tile_id::Integer)
-    sr = _spatial_interior_range(halo)
-    indices = CartesianIndices(sr)
-    # `_geometry_field` picks the reference field (a collection's fields share
-    # geometry), so the origin works for single arrays and collections.
-    origin = _spatial_block_origin(halo, tile_id)
+# The cells of a collection are those of its fields, which share the grid.
+CellRanges(c::AbstractHaloCollection, tile_id::Integer) = CellRanges(_geometry_field(c), tile_id)
+# A single array: its owned cells on the grid (field axes left out) and where
+# they sit in the global domain.
+function CellRanges(u::AbstractSingleHaloArray, tile_id::Integer)
+    indices = CartesianIndices(_spatial_interior_range(u))
+    origin = _grid_part(_block_origin(u, tile_id), field_axes(u))
     global_offset = map(-, origin, Tuple(first(indices)))
     parity_offset = mod(sum(global_offset), 2)
-    return CellRanges(indices, halo_width(halo), parity_offset, global_offset)
+    return CellRanges(indices, halo_width(u), parity_offset, global_offset)
 end
 
 """

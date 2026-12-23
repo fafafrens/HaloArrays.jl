@@ -30,20 +30,14 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 @inline _chunk_dims(halo::HaloArray) = interior_size(halo)
 @inline _chunk_dims(halo::AbstractSerialHaloArray) = size(halo)
 
-# The block a rank writes and where it lands in the global spatial axes.
-@inline _block(halo::HaloArray) = interior_view(halo)
-@inline _block(halo::AbstractSerialHaloArray) = gather_haloarray(halo)
-@inline _block_slices(halo::HaloArray) = eachindex(halo).indices   # the global cells this rank owns
-@inline _block_slices(halo::AbstractSerialHaloArray) = ntuple(_ -> Colon(), ndims(halo))
-
 # ---- dataset creation and validation ------------------------------------------
 
 # Reusing an existing dataset must match the halo array that will be written: a
 # SMALLER array would silently write a partial slab into each appended step (the
 # rest stays stale); a larger one errors late inside HDF5.
-function _assert_appendable(obj, ::Type{T}, global_dims, name::String) where {T}
-    obj isa HDF5.Dataset || throw(ArgumentError(
-        "HDF5: \"$name\" already exists as $(typeof(obj)), not an appendable dataset."))
+_assert_appendable(obj, ::Type, global_dims, name::String) = throw(ArgumentError(
+    "HDF5: \"$name\" already exists as $(typeof(obj)), not an appendable dataset."))
+function _assert_appendable(obj::HDF5.Dataset, ::Type{T}, global_dims, name::String) where {T}
     eltype(obj) === T || throw(ArgumentError(
         "HDF5: existing dataset \"$name\" has eltype $(eltype(obj)), expected $T."))
     dims = size(obj)
@@ -73,8 +67,15 @@ end
 
 # ---- writing one step -----------------------------------------------------------
 
-function _write_step!(dset, halo::AbstractSingleHaloArray, step::Int)
-    dset[step, _block_slices(halo)...] = _block(halo)
+# What one process writes for a step, and where it lands in the global axes:
+# a rank its own block, at the global cells it owns;
+function _write_step!(dset, halo::HaloArray, step::Int)
+    dset[step, eachindex(halo).indices...] = interior_view(halo)
+    return nothing
+end
+# a serial array the whole interior (assembled from the tiles of a threaded one).
+function _write_step!(dset, halo::AbstractSerialHaloArray, step::Int)
+    dset[step, ntuple(_ -> Colon(), ndims(halo))...] = gather_haloarray(halo)
     return nothing
 end
 
@@ -105,10 +106,13 @@ append_haloarray!(parent::_Parent, name::AbstractString, g::CellGeometry) =
 append_haloarray!(filename::AbstractString, name::AbstractString, g::CellGeometry) =
     append_haloarray!(filename, name, Base.parent(g))
 
+# One process opens the file itself; the ranks of a communicator open it together.
+_h5open(filename, mode, ::Nothing) = h5open(filename, mode)
+_h5open(filename, mode, comm::MPI.Comm) = h5open(filename, mode, comm, MPI.Info())
+
 function append_haloarray!(filename::AbstractString, name::AbstractString, halo::AbstractHaloArray)
-    comm = communicator(halo)
     mode = isfile(filename) ? "r+" : "w"
-    fid = comm === nothing ? h5open(filename, mode) : h5open(filename, mode, comm, MPI.Info())
+    fid = _h5open(filename, mode, communicator(halo))
     try
         _append!(fid, String(name), halo)
     finally

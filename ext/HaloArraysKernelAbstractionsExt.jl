@@ -56,12 +56,9 @@ end
 
 # The MPI sends read device memory directly: the pack kernels must have run.
 # A backend without `synchronize` (JLArrays' reference backend) executes eagerly.
-function HaloArrays._device_synchronize(x::AbstractArray)
-    backend = _ka_backend(x)
-    backend === nothing && return nothing
-    applicable(KA.synchronize, backend) && KA.synchronize(backend)
-    return nothing
-end
+HaloArrays._device_synchronize(x::AbstractArray) = _synchronize(_ka_backend(x))
+_synchronize(::Nothing) = nothing                              # host storage: nothing is pending
+_synchronize(backend) = (applicable(KA.synchronize, backend) && KA.synchronize(backend); nothing)
 
 # ---- the rule faces of a block in one launch -----------------------------
 # One kernel for any set of prepared faces: the per-face fill passes one face,

@@ -566,19 +566,13 @@ end
 @inline _geometry_field(a::AbstractSingleHaloArray) = a
 @inline _geometry_field(c::AbstractHaloCollection) = _geometry_field(_first_field(c))   # down to a leaf
 
-@inline _spatial_ndims(x) = ndims(_geometry_field(x))
 # A single array: its grid dimensions, the field axes left out. The cell loops
 # (ranges, colours, faces, windows) are built from these.
 @inline _spatial_ndims(x::AbstractSingleHaloArray) = length(halo_width(x))
 @inline _spatial_interior_range(x::AbstractSingleHaloArray) = _grid_part(interior_range(x), field_axes(x))
-@inline _spatial_block_origin(x::AbstractSingleHaloArray, tile) = _grid_part(_block_origin(x, tile), field_axes(x))
-@inline _spatial_block_origin(x, tile) = _spatial_block_origin(_geometry_field(x), tile)
 @inline _spatial_ndims(::AbstractHaloCollection{T,N,S}) where {T,N,S} = S
 @inline _spatial_interior_range(x) = interior_range(_geometry_field(x))
 @inline _spatial_interior_size(x)  = interior_size(_geometry_field(x))
-@inline _spatial_global_size(x)    = _global_size(_geometry_field(x))
-@inline _spatial_storage_size(x)   = storage_size(_geometry_field(x))
-@inline _spatial_axes(x)           = axes(_geometry_field(x))
 
 # ---- collection shape / axes -------------------------------------------
 # Every size/axes query on a collection is its one field axis (all leaf fields,
@@ -589,10 +583,10 @@ end
 @inline _leaf_count(::AbstractSingleHaloArray) = 1
 @inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
 @inline interior_size(c::AbstractHaloCollection) = (n_field(c), _spatial_interior_size(c)...)
-@inline _global_size(c::AbstractHaloCollection)  = (n_field(c), _spatial_global_size(c)...)
-@inline storage_size(c::AbstractHaloCollection)  = (n_field(c), _spatial_storage_size(c)...)
+@inline _global_size(c::AbstractHaloCollection)  = (n_field(c), _global_size(_geometry_field(c))...)
+@inline storage_size(c::AbstractHaloCollection)  = (n_field(c), storage_size(_geometry_field(c))...)
 @inline Base.size(c::AbstractHaloCollection) = _global_size(c)
-@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(n_field(c)), _spatial_axes(c)...)
+@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(n_field(c)), axes(_geometry_field(c))...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 
 # ---- whole-collection data ops via the field container -------------------
