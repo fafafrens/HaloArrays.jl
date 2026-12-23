@@ -3,8 +3,7 @@
 ## Main types
 
 - [`HaloArray`](@ref): MPI-backed array with local interior cells and halo cells.
-- [`LocalHaloArray`](@ref): no-MPI halo array for local problems and boundary-condition-only workflows.
-- [`ThreadedHaloArray`](@ref): thread-local tiled halo array for shared-memory workflows.
+- [`LocalHaloArray`](@ref): no-MPI halo array for local problems and boundary-condition-only workflows; with `chunks=` its loops run on threads.
 - [`MultiHaloArray`](@ref): collection of named halo fields on one grid, on any backend.
 - [`CartesianTopology`](@ref): MPI Cartesian topology helper.
 
@@ -93,9 +92,7 @@ hand.
 Both take the state itself when its fields are single blocks (`LocalHaloArray`,
 MPI `HaloArray`), which is convenient for setup and inspection. In a loop,
 take them on the block that [`foreach_block`](@ref) passes, `sitevector(s, I)`
-and `siteview(d, I)`: that form runs on every backend, including a
-`ThreadedHaloArray`, which has one storage per tile and refuses the form on
-the state (see [Cell and face loops](loops.md)).
+and `siteview(d, I)` (see [Cell and face loops](loops.md)).
 
 Site access takes one level of fields. For a nested state, take the
 sub-collection first:
@@ -118,8 +115,7 @@ q .*= 3                     # the cell now contains 6.0
 
 A vector- or matrix-valued cell is one component; its contents are not flattened.
 Collections must be flat. `length(q)` is the number of fields; indexing and
-`copyto!` follow the declaration order of the fields. Threaded arrays and
-collections require a final tile ID argument. The view is not contiguous memory.
+`copyto!` follow the declaration order of the fields. The view is not contiguous memory.
 
 Writes take effect immediately. Take a snapshot if a calculation needs the
 original state throughout an update. Site views have no internal snapshot buffer.
@@ -139,9 +135,8 @@ values and refresh them before subsequent stencil reads. Do not resize or
 replace fields while a view is in use. Parallel writes must access disjoint
 storage or be synchronized.
 
-Construction performs no validation: callers must supply a single array or flat fields, a valid
-storage index of the correct dimension, and a valid tile (explicit for threaded
-storage). Ordinary scalar indexing still checks bounds; `@inbounds` can skip it.
+Construction performs no validation: callers must supply a single array or flat fields and a valid
+storage index of the correct dimension. Ordinary scalar indexing still checks bounds; `@inbounds` can skip it.
 
 Copying and broadcasting use Julia's standard implementations and validation.
 `copyto!` checks destination capacity (a larger destination is allowed), while
@@ -176,13 +171,6 @@ All mutating drivers (`halo_exchange!`, `synchronize_halo!`,
 `boundary_condition!`, `fill!`, `copyto!`, the BLAS-1 updates, …) return their
 array on **every** backend, so backend-agnostic chaining like
 `u = synchronize_halo!(u)` always works.
-
-For `ThreadedHaloArray`, the default `halo_exchange!`, `boundary_condition!`, and
-`synchronize_halo!` use a serial tile loop because this is allocation-free and
-fastest for small halo surfaces. Explicit threaded variants
-(`halo_exchange!(u; threads=true)`, `boundary_condition!(u; threads=true)`,
-`synchronize_halo!(u; threads=true)`) are available; reach for them only after
-benchmarking, when the halo surface is large.
 
 ## Boundary conditions
 
@@ -222,7 +210,7 @@ u = LocalHaloArray(Float64, (64, 64), 1;
 ```
 
 One method runs everywhere: a loop over the face on the CPU, a kernel on GPU
-storage, per tile on a `ThreadedHaloArray`, on the physical faces of an MPI
+storage, on the physical faces of an MPI
 `HaloArray`. In a kernel the condition travels as a kernel argument: scalar
 fields and captures as they are, an array it holds (a lookup table, an inflow
 profile) as a device array — `adapt(CuArray, u)` moves the conditions with the
@@ -276,9 +264,8 @@ synchronize_halo!(state)          # periodic/reflecting edges, per field
 apply_coupled_bc!(MyBC(), state)  # fills the NoBoundaryCondition physical edges
 ```
 
-One method covers every backend: the driver passes `tile = nothing` for
-`LocalHaloArray`/MPI fields (whole-array views) and the boundary tile id for
-`ThreadedHaloArray` fields — you just forward it to the view helpers. The
+One method covers every backend: the driver passes `tile = nothing`
+(whole-array views); forward it to the view helpers. The
 two-argument `apply_coupled_bc!(bc, state)` visits every face that is both a
 physical boundary ([`is_physical_boundary`](@ref)) and configured
 `NoBoundaryCondition`.
@@ -305,7 +292,7 @@ halo_width(u)        # (2, 1, 0): always a tuple
 halo_width(u, 1)     # 2
 ```
 
-The halo refresh fills nothing along a dimension of width 0, and tiles and MPI
+The halo refresh fills nothing along a dimension of width 0, and MPI
 ranks exchange nothing across it. See [Index spaces](indexing.md#Storage).
 
 ### Field axes: several numbers per cell
@@ -368,9 +355,9 @@ share the grid loop together whether they have field axes or not (a state and
 a scalar coefficient). `fill_from_global_indices!(f, u)` still visits every
 entry: `f` receives the index of the entry, component included.
 
-`ThreadedHaloArray` and the MPI `HaloArray` take the same two keywords: the
-per-block size, the halo width, `dims` or the topology list the grid dimensions,
-and every tile or rank holds all the components of its cells.
+The MPI `HaloArray` takes the same two keywords: the
+per-rank size, the halo width and the topology list the grid dimensions,
+and every rank holds all the components of its cells.
 
 What works on the grid works here. [`cell_geometry`](@ref)`(u, axes)` takes one
 axis per grid dimension and its fields are plain arrays on the grid of `u`, so
@@ -384,7 +371,7 @@ array as a field of a `MultiHaloArray`.
 For position-dependent initial conditions, use
 [`fill_from_global_indices!`](@ref) — the callback receives the **global** index
 tuple, so the same `f` produces one consistent field regardless of how the
-domain is decomposed across ranks or tiles:
+domain is decomposed across ranks:
 
 ```julia
 fill_from_global_indices!(u) do I
@@ -422,22 +409,6 @@ keywords, for threads inside every rank.
     `interior_cells(s, color)`. An uncoloured loop of either kind gives
     results that change from run to run, without an error. See
     [Cell and face loops](loops.md).
-
-`ThreadedHaloArray` is the other way to use threads: it splits the domain into
-tiles, each with its own storage and ghosts, and exchanges halos across tiles:
-
-```julia
-u = ThreadedHaloArray(Float64, (32, 32, 32), 2; dims=(2, 2, 2), boundary_condition=:periodic)
-synchronize_halo!(u)
-```
-
-!!! tip "Choosing the tile layout `dims`"
-    Julia arrays are column-major: dimension 1 is the contiguous, SIMD/prefetch
-    direction. Prefer decompositions that keep it intact — `dims[1] = 1`, balance
-    the remaining dimensions (e.g. 8 threads in 3-D → `dims = (1, 2, 4)`). The
-    default (`nthreads()` tiles along the **last** dimension) already follows
-    this rule; splitting dimension 1 chops the contiguous runs and turns the
-    inter-tile edge copies into strided gathers.
 
 ### When multi-field containers are useful
 
@@ -505,7 +476,7 @@ matrices. Two limits come with them:
   boundary rules, reductions, HDF5 output and gather work
   with static cells.
 
-A field axis has neither limit. `reinterpret(reshape, E, tile_parent(u, t))`
+A field axis has neither limit. `reinterpret(reshape, E, parent(u))`
 shows the storage of static cells with a leading component axis, for a kernel
 that wants plain numbers of type `E`.
 
@@ -532,7 +503,7 @@ norm(u)            # global 2-norm
 
 `sum`/`prod`/`maximum`/`minimum` and `mapreduce` all work; `dot`/`norm` and the
 in-place BLAS‑1 updates make a halo array a drop-in Krylov/`OrdinaryDiffEq`
-vector. `mapfoldl`/`mapfoldr` also work; across tiles and ranks their order is
+vector. `mapfoldl`/`mapfoldr` also work; across ranks their order is
 unspecified, so use them with an order-sensitive operation on a single block only.
 
 ### Profiles along a dimension
@@ -549,7 +520,7 @@ the whole domain.
 ### Gather and output
 
 [`gather_haloarray`](@ref)`(u)` assembles the global interior into an `Array` on
-any backend (a copy on `LocalHaloArray`, stitched tiles on `ThreadedHaloArray`,
+any backend (a copy on `LocalHaloArray`,
 the root rank on MPI; a collection gives a `NamedTuple` with one array per
 field). HDF5 output (weak dependency, `using HDF5`) is one function,
 [`append_haloarray!`](@ref)`(file, name, u)`: it appends the interior as the next
@@ -561,37 +532,23 @@ the array's own communicator. For a gathered global array use plain HDF5.jl:
 `A = gather_haloarray(u); is_root(u) && h5write("snap.h5", "rho", A)`.
 See [Arrays, layout & reductions](@ref) for the full API.
 
-## Backend traits
-
-Use [`halo_backend`](@ref)`(u)` when an algorithm needs separate implementations
-for MPI, local, and threaded storage while still accepting collection wrappers.
-It returns `MPIHaloBackend()`, `LocalHaloBackend()`, or `ThreadedHaloBackend()`.
-
-```julia
-update!(du, u, p) = update!(halo_backend(u), du, u, p)
-update!(::Union{MPIHaloBackend,LocalHaloBackend}, du, u, p) = serial_update!(du, u, p)
-update!(::ThreadedHaloBackend, du, u, p) = threaded_update!(du, u, p)
-```
-
 ## Thread backends
 
-`halo_backend` describes *where* data lives; a [`ThreadBackend`](@ref) describes
-*how* the per-tile work of a `ThreadedHaloArray`, or the chunks of an array
-built with `chunks=`, are dispatched. Choose it at construction with the
-`thread_backend` keyword (default `ThreadsBackend()` on a `ThreadedHaloArray`,
-`SerialBackend()` on the other two):
+A [`ThreadBackend`](@ref) describes
+*how* the chunks of an array built with `chunks=` are dispatched. Choose it at
+construction with the `thread_backend` keyword (default `SerialBackend()`):
 
 ```julia
-u = ThreadedHaloArray(Float64, (32, 32), 1; dims=(2, 2),
-                      boundary_condition=:periodic, thread_backend=SerialBackend())
-thread_backend(u)   # SerialBackend()
+u = LocalHaloArray(Float64, (64, 64), 1; boundary_condition=:periodic,
+                   chunks=4, thread_backend=ThreadsBackend())
+thread_backend(u)   # ThreadsBackend()
 ```
 
 | Backend | Notes |
 |---|---|
-| [`ThreadsBackend`](@ref)     | Default. Base tasks (`Threads.@spawn`), no extra package; composes and nests. |
+| [`SerialBackend`](@ref)      | Default. The chunks run one after the other on the calling thread: debugging races, deterministic runs. |
+| [`ThreadsBackend`](@ref)     | Base tasks (`Threads.@spawn`), no extra package; composes and nests. |
 | [`PolyesterBackend`](@ref)   | Lowest overhead (`@batch`, persistent workers). Requires `using Polyester`. Does not nest. |
-| [`SerialBackend`](@ref)      | Per-tile work on the calling thread — debugging races / deterministic runs. |
 
 The backend is part of the array's concrete type (compile-time dispatch) and
 propagates through `similar`, broadcast, and reductions. Add your own by defining
@@ -607,11 +564,11 @@ HaloArrays.tile_mapreduce(::MyBackend, f, op, itr) = mapreduce(f, op, itr)      
 
 ### Choosing a backend
 
-Both parallel backends do the same per-tile work; they differ in the fixed
+Both parallel backends do the same work per chunk; they differ in the fixed
 cost paid per threaded call, which matters when each call does little work
-(`fill!`, broadcasts, boundary fills, the halo sync, Krylov dot products):
+(`fill!`, broadcasts, Krylov dot products):
 
-- `ThreadsBackend` splits the tiles into one chunk per thread, spawns all but
+- `ThreadsBackend` runs at most one group of chunks per thread, spawns all but
   the first as Base tasks and works on the first itself: about 1 µs per call
   and ~6 allocations per spawned task. It nests inside other threaded code.
 - `PolyesterBackend` hands the work to persistent worker threads through
@@ -620,11 +577,10 @@ cost paid per threaded call, which matters when each call does little work
   threaded region.
 
 For coarse-grained work — a full stencil sweep, an RHS evaluation — the spawn
-cost is amortised and the backends converge. `synchronize_halo!(u; threads=true)`
-copies only thin edge slabs, so whether it beats the serial default
-(`threads=false`) depends on the backend overhead: measure on your problem size.
+cost is amortised and the backends converge. `synchronize_halo!` is not
+threaded: it fills the ghosts of one block.
 
-`benchmark/thread_backends.jl` measures the backends on exactly these operations.
+`benchmark/thread_backends.jl` measures the backends on the small operations.
 As a rule, no threaded backend helps a purely memory-bandwidth-bound kernel scale
 past the machine's memory bandwidth — the backend choice only changes the *fixed*
 per-call overhead, not the bandwidth ceiling.
@@ -635,8 +591,8 @@ Sweeps are written as a kernel on one block and run with
 [`foreach_block`](@ref); the page [Cell and face loops](loops.md) is the full
 description, this is the summary. The kernel receives one [`HaloBlock`](@ref)
 per array, the padded storage of the block with its loop regions, and is the
-same on a `LocalHaloArray`, on every tile of a `ThreadedHaloArray` and on every
-MPI rank.
+same on a `LocalHaloArray`, on every chunk of one built with `chunks=` and on
+every MPI rank.
 
 A stencil loops over [`interior_cells`](@ref)`(s)`:
 
@@ -672,7 +628,7 @@ end
 For in-place nearest-neighbour updates (red-black Gauss–Seidel, Metropolis),
 `interior_cells(s, color)` gives one checkerboard colour as strided ranges, so
 the inner loop has no parity branch. A cell's colour is its **global** parity
-`mod(sum(global_index), 2)`, so the checkerboard is continuous across tile and
+`mod(sum(global_index), 2)`, so the checkerboard is continuous across chunk and
 rank seams; call `synchronize_halo!` between the colours. For a race-free
 parallel scatter, `face_pairs(s, dim, color)` gives one face colour at a time.
 
@@ -709,7 +665,7 @@ storage.
 Where an array's memory lives is the `storage=` keyword of every constructor:
 `LocalHaloArray(Float32, (64, 64), 1; boundary_condition=:periodic, storage=CUDA.zeros)`
 allocates the padded block on the device (`storage(T, sizes...)` is the
-allocator; `zeros` by default), and the same keyword on a `ThreadedHaloArray`,
+allocator; `zeros` by default), and the same keyword on
 an MPI `HaloArray` (its exchange buffers follow) or a `MultiHaloArray`
-places every tile or field there. Wrapping an existing
+places every field there. Wrapping an existing
 device array, `LocalHaloArray(CuArray(data), halo, bc)`, is the other way in.

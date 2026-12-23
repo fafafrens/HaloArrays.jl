@@ -137,6 +137,56 @@ end
         end
     end
 
+    # A plain array in a broadcast is indexed by the global interior
+    # coordinates: every chunk reads its own rows of it.
+    @testset "plain arrays as broadcast operands" begin
+        u, c = scalar(), scalar(chunks=5, thread_backend=ThreadsBackend())
+        G = [100.0 * i - j for i in 1:24, j in 1:27]
+        row = reshape(collect(1.0:27.0), 1, 27)            # a dimension of size 1 expands, as in Base
+        v = similar(c)
+        v .= c .+ G .+ row .+ u .+ 1                       # also an array of the same grid in one chunk
+        @test interior_view(v) == interior_view(u) .+ G .+ row .+ interior_view(u) .+ 1
+        c .= c .+ G                                        # the destination is an operand
+        @test interior_view(c) == interior_view(u) .+ G
+        # an operand that matches neither the extent nor 1 along the first dimension is
+        # refused, before anything is written
+        before = copy(interior_view(c))
+        @test_throws DimensionMismatch c .= c .+ ones(23, 27)
+        @test interior_view(c) == before
+        s = scalar(chunks=5)
+        @test_throws DimensionMismatch copyto!(LocalHaloArray(Float64, (24, 26), 1; chunks=5), s)
+    end
+
+    @testset "map and map!" begin
+        u, c = scalar(), scalar(chunks=5, thread_backend=ThreadsBackend())
+        v = map(x -> 2x, c)
+        @test typeof(v) === typeof(c) && v !== c && length(PerBlock(identity, v)) == 5
+        @test interior_view(v) == 2 .* interior_view(u)
+        w = similar(c)
+        @test map!(+, w, c, v) === w
+        @test interior_view(w) == 3 .* interior_view(u)
+        @test map!(x -> x - 1, w, w) === w                 # in place
+        @test interior_view(w) == 3 .* interior_view(u) .- 1
+        @test interior_view(map(+, c, v)) == interior_view(map(+, u, map(x -> 2x, u)))
+        # the halo widths may not differ
+        wide = LocalHaloArray(Float64, (24, 27), 2; boundary_condition=:periodic, chunks=5, thread_backend=ThreadsBackend())
+        @test_throws DimensionMismatch map!(identity, wide, c)
+
+        # a collection: the map on each field, also through fields that are collections
+        s = fields(chunks=5, thread_backend=ThreadsBackend())
+        t = map(x -> x + 1, s)
+        @test t isa MultiHaloArray && propertynames(t) == (:a, :b, :c)
+        @test all(k -> interior_view(t[k]) == interior_view(s[k]) .+ 1, 1:3)
+        r = similar(s)
+        @test map!(*, r, s, t) === r
+        @test all(k -> interior_view(r[k]) == interior_view(s[k]) .* (interior_view(s[k]) .+ 1), 1:3)
+        nested = MultiHaloArray((; p=s, q=t))
+        @test sum(map(x -> 2x, nested)) ≈ 2sum(nested)
+        renamed = MultiHaloArray(LocalHaloArray, Float64, (24, 27), 1; fields=(:a, :b, :d), boundary_condition=:periodic,
+                                 chunks=5, thread_backend=ThreadsBackend())
+        @test_throws DimensionMismatch map!(+, r, s, renamed)
+    end
+
     @testset "refused" begin
         @test_throws ArgumentError LocalHaloArray(Float64, (6, 3), 1; trailing_axes=(8,), chunks=4)
         @test LocalHaloArray(Float64, (6, 4), 1; trailing_axes=(2,), chunks=4) isa LocalHaloArray
@@ -208,12 +258,26 @@ end
         @test interior_view(v) == 2 .* interior_view(u)
     end
 
-    @testset "arrays of one loop share their chunks" begin
-        a, b = scalar(chunks=2), scalar(chunks=3)
-        @test_throws DimensionMismatch foreach_block((x, y) -> nothing, a, b)
-        @test_throws DimensionMismatch foreach_block((x, y) -> nothing, a, scalar(chunks=2, thread_backend=ThreadsBackend()))
-        @test_throws ArgumentError MultiHaloArray((; a, b))
-        @test MultiHaloArray((; a, b=similar(a))) isa MultiHaloArray
+    @testset "arrays with different chunks share a loop: the first one cuts it" begin
+        a, b, c = scalar(chunks=2), scalar(chunks=3), scalar(chunks=2, thread_backend=ThreadsBackend())
+        fill_from_global_indices!(I -> Float64(I[1] + 100 * I[2]), b)
+        for other in (b, copyto!(c, b))
+            fill!(a, 0)
+            blocks = Threads.Atomic{Int}(0)
+            foreach_block(a, other) do x, y
+                Threads.atomic_add!(blocks, 1)
+                for I in interior_cells(x)
+                    x[I] = 2 * y[I]
+                end
+            end
+            @test blocks[] == 2                                    # the chunks of the first argument
+            @test interior_view(a) == 2 .* interior_view(b)
+            @test dot(a, other) == dot(interior_view(a), interior_view(b))
+            @test mapreduce(+, +, other, a) == 3 * sum(interior_view(b))
+        end
+        state = MultiHaloArray((; a, b))                           # fields with different chunks
+        @test sum(state) == sum(interior_view(a)) + sum(interior_view(b))
+        @test mapreduce_block(s -> sum(I -> s.a[I] - 2 * s.b[I], interior_cells(s)), +, state) == 0
     end
 
     @testset "one chunk allocates nothing" begin
@@ -226,4 +290,25 @@ end
         @test K.block_loop_allocations(ds, s) == 0
         @test K.broadcast_allocations(ds, s) == 0
     end
+end
+
+@testset "a plain-array operand of the wrong shape is refused before anything is written" begin
+    for chunks in (1, 5), backend in (SerialBackend(), ThreadsBackend())
+        s = LocalHaloArray(Float64, (24, 27), 1; chunks, thread_backend=backend)
+        for M in (ones(24, 26), ones(24, 28), ones(23, 27), ones(25, 27))   # last and first dimension, short and long
+            fill!(s, 0)
+            @test_throws DimensionMismatch (s .= s .+ M)
+            @test iszero(sum(s))
+        end
+        for M in (ones(24, 27), ones(24, 1), ones(1, 27), ones(24))
+            fill!(s, 0)
+            s .= s .+ M
+            @test sum(s) == 24 * 27
+        end
+    end
+    serial = LocalHaloArray(Float64, (24, 27), 1; chunks=5)
+    add!(s, M) = (s .= s .+ M; nothing)
+    M = ones(24, 27)
+    add!(serial, M)
+    @test (@allocated add!(serial, M)) == 0
 end

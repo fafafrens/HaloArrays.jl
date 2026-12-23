@@ -48,16 +48,18 @@ synchronize_halo!(u)         # fill ghost cells from the boundary condition
 g = LocalHaloArray(Float32, (64, 64), 1; boundary_condition=:periodic, storage=Metal.zeros)
 ```
 
-See also [`HaloArray`](@ref) (MPI), [`ThreadedHaloArray`](@ref) (threads),
+See also [`HaloArray`](@ref) (MPI),
 [`interior_view`](@ref), [`interior_range`](@ref).
 """
-mutable struct LocalHaloArray{T,N,A,Halo,Axes,BCondition,L} <: AbstractSerialHaloArray{T,N}
+mutable struct LocalHaloArray{T,N,A,Halo,Axes,BCondition,L} <: AbstractSingleHaloArray{T,N}
     data::A
     boundary_condition::BCondition   # one pair per storage dimension (none along a field axis)
     loop::L                          # how loops over the block are run: chunks of its cells, thread backend
 end
 
-@inline halo_backend(::Type{<:LocalHaloArray}) = LocalHaloBackend()
+# One process: always active, no communicator.
+@inline is_active(::LocalHaloArray) = true
+@inline communicator(::LocalHaloArray) = nothing
 
 # `halo` and `boundary_condition` list the grid dimensions; the field axes
 # are the first `NL` and the last `NT` dimensions of `data`.
@@ -137,8 +139,15 @@ function Base.copyto!(dest::_SingleBlock, src::_SingleBlock)
     return dest
 end
 
-# A single block runs its chunks on its own backend.
+"""
+    thread_backend(u) -> ThreadBackend
+
+The thread-execution backend that runs the chunks of a [`LocalHaloArray`](@ref)
+or a [`HaloArray`](@ref) (`chunks=`, `thread_backend=` at construction;
+`SerialBackend()` by default). A collection has that of its fields (they share one).
+"""
 @inline thread_backend(u::_SingleBlock) = u.loop.backend
+@inline thread_backend(c::AbstractHaloCollection) = thread_backend(_first_field(c))
 
 # the block origin of a LocalHaloArray is the global origin (haloarray.jl)
 @inline _block_origin(::LocalHaloArray{T,N}, _) where {T,N} = ntuple(_ -> 1, Val(N))
@@ -147,8 +156,7 @@ end
     interior_view(u) -> view
 
 A mutable view of `u`'s interior (ghost-free) cells. The usual way to read/write
-initial data: `interior_view(u) .= ...`. For [`ThreadedHaloArray`](@ref) pass a
-tile id: `interior_view(u, tile_id)`. See also [`interior_range`](@ref).
+initial data: `interior_view(u) .= ...`. See also [`interior_range`](@ref).
 """
 @inline interior_view(halo::_SingleBlock) = @views halo.data[interior_range(halo)...]
 

@@ -167,8 +167,6 @@ end
     synchronize_halo!(device_captured)
     @test Array(parent(device_captured)) == parent(ref)
     @test adapt(Array, moved).boundary_condition[1][1].f.table isa Vector{Float64}
-    th = adapt(JLArray, ThreadedHaloArray(LocalHaloArray(copy(x), 2, ((table_rule([10.0, 20.0]), Repeating()),)); dims=(2,)))
-    @test th.boundary_condition[1][1].f.table isa JLArray
 
     # BLAS-1 on device storage: the broadcast fallbacks of `_interior_map!`
     xa, ya = rand(8, 7), rand(8, 7)

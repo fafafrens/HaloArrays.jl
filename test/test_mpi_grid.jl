@@ -82,4 +82,17 @@ end
     everyone = MPI.Allreduce(length(mine), +, comm)
     @test everyone == prod(size(u))
     @test all(g -> all(1 .<= g .<= size(u)), mine)
+
+    # The index type of a linear window must hold the global index of the block,
+    # not only its storage: 100 cells per rank fit in an Int8 as storage
+    # (102 entries), the global index of the last cell only on the first rank.
+    long = HaloArray(Float64, (100,), 1, CartesianTopology(comm, (nr,); periodic=(true,)); boundary_condition=:periodic)
+    last_cell = interior_to_global_index(long, (100,))
+    if last_cell[1] <= typemax(Int8)
+        @test global_cell_index(linear_cell_window(long; index_type=Int8), (100,)) == last_cell
+    else
+        @test_throws ArgumentError linear_cell_window(long; index_type=Int8)
+        @test_throws ArgumentError linear_cell_window(long, 0; index_type=Int8)
+    end
+    @test global_cell_index(linear_cell_window(long; index_type=Int), (100,)) == last_cell
 end

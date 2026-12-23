@@ -23,7 +23,7 @@ end
 ```
 
 `synchronize_halo!` is the **only** place ghosts are filled, on every backend:
-the exchange between ranks or tiles plus the boundary conditions at the
+the exchange between ranks plus the boundary conditions at the
 physical walls. Do not write ghost cells by hand. The one exception is a
 coupled boundary condition, which fills the faces you marked
 [`NoBoundaryCondition`](@ref) through [`apply_coupled_bc!`](@ref) after the
@@ -32,7 +32,7 @@ synchronisation.
 Use the split form, [`start_halo_exchange!`](@ref) and
 [`finish_halo_exchange!`](@ref), only to overlap communication with work that
 does not read the ghosts. The pair is the **exchange alone**: it fills the ghosts
-that face a neighbouring rank or tile and does nothing at a physical wall (on a
+that face a neighbouring rank and does nothing at a physical wall (on a
 `LocalHaloArray` both calls are no-ops). The physical-wall ghosts stay stale
 until you call [`boundary_condition!`](@ref) after the finish, which is the
 second half of what `synchronize_halo!` does:
@@ -57,7 +57,7 @@ fill_from_global_indices!(u) do I
 end
 ```
 
-The same `f` gives the same field on one process, on tiles, or on any number
+The same `f` gives the same field on one process or on any number
 of ranks. A loop over `u[I]` does the same on the serial kinds, slowly, and on
 MPI fails for every cell another rank owns. For a collection return one value
 per field.
@@ -88,9 +88,9 @@ halo array are refused outright; slice `interior_view(u)` instead.
 
 The loop above is that loop. [`foreach_block`](@ref) runs the kernel once on
 a `LocalHaloArray` or on each rank's block of an MPI `HaloArray`, and once per
-tile of a `ThreadedHaloArray`, on the array's [`thread_backend`](@ref). The
+chunk of an array built with `chunks=`, on the array's [`thread_backend`](@ref). The
 kernel takes everything from its blocks (cells, faces, colours, the global
-position of a cell), so nothing in it names a backend or a tile:
+position of a cell), so nothing in it names a backend or a chunk:
 
 ```julia
 function laplacian!(du, u, inv_h2)
@@ -104,22 +104,22 @@ function laplacian!(du, u, inv_h2)
 end
 ```
 
-Blocks of a threaded array run concurrently: a kernel writes only to the
+The chunks of a threaded array run concurrently: a kernel writes only to the
 blocks it receives, and accumulates through [`mapreduce_block`](@ref), not
-into a captured variable. On an array built with `chunks=` the blocks are
+into a captured variable. The chunks are
 pieces of one storage, and the kernel must also stay inside its piece: a face
 scatter and an in-place stencil run colour by colour there
 (`face_pairs(s, d, color)`, `interior_cells(s, color)`).
 
-When you do need a backend branch, dispatch on [`halo_backend`](@ref)`(u)`
-rather than testing the type, so collections and wrappers fall through.
+When you do need a branch between a local and an MPI array, write one method
+per type (`LocalHaloArray`, `HaloArray`) rather than testing the type.
 
 ## Prefer the bulk operations
 
 Broadcast, `fill!`, `copyto!`, the BLAS-1 updates (`axpy!`, `axpby!`,
 `rmul!`, `lmul!`) and the reductions (`sum`, `maximum`, `mapreduce`,
 `dot`, `norm`, [`dots!`](@ref)) are written once per backend: interior-only,
-threaded over tiles, one kernel on GPU storage, and global on MPI with a
+threaded over chunks, one kernel on GPU storage, and global on MPI with a
 single reduction. They are the fast path and the portable path:
 
 ```julia
@@ -128,7 +128,7 @@ r = norm(u)                   # the same number on every rank
 ```
 
 A plain array in an in-place broadcast is indexed by **global** interior
-coordinates on the shared-memory backends, so it is domain-sized even on tiles,
+coordinates on a `LocalHaloArray`, so it is domain-sized,
 and must be **owned-size**, shaped like `interior_view(u)`, on MPI. Distribute
 global data with `fill_from_global_indices!` first.
 
@@ -145,8 +145,7 @@ is_root(u) && h5write("snap.h5", "rho", A)
 ```
 
 [`is_root`](@ref) and [`is_active`](@ref) are `true` on the serial backends,
-and `gather_haloarray` returns the array on every serial kind (stitching the
-tiles of a `ThreadedHaloArray`), so the pattern needs no backend branch.
+and `gather_haloarray` returns the array on a `LocalHaloArray`, so the pattern needs no backend branch.
 Diagnostics that read `u[I]` on one rank are fine; they do not communicate.
 
 ## Allocate once
@@ -191,12 +190,9 @@ between them falls back to scalar indexing.
   (`for dim in 1:N, color in 0:1`, `face_pairs(s, dim, color)`): the loop is
   then correct on one block, on chunks and on ranks, and measured no slower
   on a serial array.
-- On a `ThreadedHaloArray` (tiles): keep dimension 1 whole, `dims[1] = 1`,
-  and leave `synchronize_halo!(u)` serial unless a benchmark shows that
-  `threads=true` wins.
-- Choose the [`ThreadBackend`](@ref) by per-call overhead: `ThreadsBackend` by
-  default, `PolyesterBackend` for many small calls, `SerialBackend` to debug a
-  race.
+- Choose the [`ThreadBackend`](@ref) by per-call overhead: `ThreadsBackend`
+  for large loops, `PolyesterBackend` for many small calls, `SerialBackend`
+  (the default) to debug a race.
 
 ## With several fields
 
@@ -215,9 +211,9 @@ that starts the thread backend once per field.
 
 The bulk operations on a collection (`fill!`, broadcast, `axpy!`, `norm`, …)
 do work field by field, so on a threaded collection each of them starts the
-thread backend once per field. With small tiles on `ThreadsBackend` that
+thread backend once per field. With small chunks on `ThreadsBackend` that
 start-up cost shows (about 13 µs each); `PolyesterBackend` has none and is the
-backend for small tiles. A state of many components is better one array with a
+backend for small chunks. A state of many components is better one array with a
 dimension of halo width 0, or with static cells, than a collection.
 
 ## Instead of …
@@ -232,6 +228,6 @@ dimension of halo width 0, or with static cells, than a collection.
 | writing `parent(u)` ghost cells by hand | `synchronize_halo!(u)`, or a boundary rule, or `apply_coupled_bc!` |
 | `if rank == 0; s = sum(u); end` | `s = sum(u)` on every rank, then `is_root(u) && …` |
 | `sum(u; dims=2)` | `sum(gather_haloarray(u); dims=2)` on the root, or a profile accumulated in `mapreduce_block` |
-| `u isa HaloArray ? mpi_path : serial_path` | a method per `halo_backend(u)` |
+| `u isa HaloArray ? mpi_path : serial_path` | a method on `HaloArray`, one on `LocalHaloArray` |
 | `Array(u)` on a distributed array | `gather_haloarray(u)` |
 | `cu(parent(u))` and rewrapping | `storage=CUDA.zeros` at construction, or `adapt(CuArray, u)` |

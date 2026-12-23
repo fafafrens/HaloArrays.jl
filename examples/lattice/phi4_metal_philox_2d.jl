@@ -76,7 +76,7 @@ end
     )
     # Global position of the cell (1-based, in the whole lattice): the random
     # numbers of a site then do not depend on the halo width, nor on how the
-    # lattice is split into tiles or MPI ranks.
+    # lattice is split into chunks or MPI ranks.
     g = global_cell_index(region, J)
 
     # Lattice extent along x. This example runs on one block, where it is the

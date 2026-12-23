@@ -5,9 +5,7 @@ using Base.Threads: nthreads
 
 # Compare the ThreadBackend implementations on a LocalHaloArray whose loops run
 # in `--chunks` pieces (default: one per Julia thread): fill!, mapreduce and
-# broadcast run the chunks on `thread_backend(u)`. The array is one block of
-# storage, so synchronize and boundary condition are the serial ones whatever
-# the backend; they are kept as the reference. Run with several Julia threads
+# broadcast run the chunks on `thread_backend(u)`. Run with several Julia threads
 # to see the difference, e.g.
 #   julia --project=benchmark -t 4 benchmark/thread_backends.jl --chunks=4
 
@@ -33,11 +31,9 @@ function make_halo(interior_size, halo_width, chunks, backend)
     return halo
 end
 
-# The last three cases run their chunks on the backend of the array.
+# Every case runs its chunks on the backend of the array.
 function backend_cases(halo, dest)
     return (
-        ("synchronize", () -> synchronize_halo!(halo)),
-        ("boundary",    () -> boundary_condition!(halo)),
         ("fill",        () -> fill!(halo, 1.0)),
         ("mapreduce",   () -> mapreduce(abs2, +, halo)),
         ("broadcast",   () -> (dest .= halo .* 2)),

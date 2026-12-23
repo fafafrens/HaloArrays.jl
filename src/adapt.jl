@@ -21,20 +21,8 @@
 
 Adapt.adapt_structure(to, bc::FunctionBC) = FunctionBC(Adapt.adapt(to, bc.f))
 
-Adapt.adapt_structure(to, h::LocalHaloArray) =
+Adapt.adapt_structure(to, h::_SingleBlock) =
     _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
-
-Adapt.adapt_structure(to, h::HaloArray) =
-    _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
-
-# ThreadedHaloArray: adapt each tile's storage. The outer `Vector` stays a host
-# vector — it just holds device-array handles, one per tile.
-function Adapt.adapt_structure(to, h::ThreadedHaloArray{T,N,A,Halo,Axes,Topo,BC,TB}) where {T,N,A,Halo,Axes,Topo,BC,TB}
-    newdata = map(t -> Adapt.adapt(to, t), h.data)
-    newbc = Adapt.adapt(to, h.boundary_condition)
-    return ThreadedHaloArray{T,N,eltype(newdata),Halo,Axes,Topo,typeof(newbc),TB}(
-        newdata, h.tile_size, h.topology, newbc, h.backend)
-end
 
 # Collections: without this, Adapt's generic AbstractArray
 # recursion strips the wrapper and returns a bare device array — losing the halo

@@ -17,7 +17,7 @@ include("common.jl")
 # content Σ u V exactly, with no special treatment of the axis (its faces have
 # zero area). One kernel serves every backend: `foreach_block` hands it the
 # geometry of the block together with the blocks of the arrays, and the
-# geometry carries its coordinate system, so the kernel names neither a tile
+# geometry carries its coordinate system, so the kernel names neither a chunk
 # nor the system.
 
 # ---- kernel -----------------------------------------------------------------

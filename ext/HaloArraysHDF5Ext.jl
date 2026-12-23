@@ -15,8 +15,8 @@ using HDF5
 using MPI
 
 import HaloArrays:
-    AbstractHaloArray, AbstractSingleHaloArray, AbstractSerialHaloArray,
-    HaloArray, MultiHaloArray,
+    AbstractHaloArray, AbstractSingleHaloArray,
+    HaloArray, LocalHaloArray, MultiHaloArray,
     interior_size, interior_view,
     communicator, gather_haloarray,
     append_haloarray!, CellGeometry
@@ -27,8 +27,7 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 
 # One dataset per single array: the global interior, chunked by the block a
 # rank (or the serial process) writes.
-@inline _chunk_dims(halo::HaloArray) = interior_size(halo)
-@inline _chunk_dims(halo::AbstractSerialHaloArray) = size(halo)
+@inline _chunk_dims(halo::AbstractSingleHaloArray) = interior_size(halo)
 
 # ---- dataset creation and validation ------------------------------------------
 
@@ -73,8 +72,8 @@ function _write_step!(dset, halo::HaloArray, step::Int)
     dset[step, eachindex(halo).indices...] = interior_view(halo)
     return nothing
 end
-# a serial array the whole interior (assembled from the tiles of a threaded one).
-function _write_step!(dset, halo::AbstractSerialHaloArray, step::Int)
+# a serial array the whole interior.
+function _write_step!(dset, halo::LocalHaloArray, step::Int)
     dset[step, ntuple(_ -> Colon(), ndims(halo))...] = gather_haloarray(halo)
     return nothing
 end

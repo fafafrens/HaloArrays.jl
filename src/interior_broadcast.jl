@@ -11,12 +11,11 @@ using Base.Broadcast: Broadcasted, broadcastable, BroadcastStyle, AbstractArrayS
 # ------------------------------------------------------------------------------
 
 struct HaloArrayStyle{N}         <: AbstractArrayStyle{N} end   # HaloArray, LocalHaloArray
-struct ThreadedHaloArrayStyle{N} <: AbstractArrayStyle{N} end   # ThreadedHaloArray
 struct MultiHaloArrayStyle{N}    <: AbstractArrayStyle{N} end   # MultiHaloArray
 
-const _HaloStyle{N} = Union{HaloArrayStyle{N},ThreadedHaloArrayStyle{N},MultiHaloArrayStyle{N}}
+const _HaloStyle{N} = Union{HaloArrayStyle{N},MultiHaloArrayStyle{N}}
 
-for S in (:HaloArrayStyle, :ThreadedHaloArrayStyle, :MultiHaloArrayStyle)
+for S in (:HaloArrayStyle, :MultiHaloArrayStyle)
     @eval begin
         $S(::Val{N}) where {N} = $S{N}()
         $S{M}(::Val{N}) where {M,N} = $S{N}()   # Base's convention: Style{M}(Val(N)) is Style{N}
@@ -30,19 +29,8 @@ Broadcast.BroadcastStyle(::_HaloStyle{N}, a::AbstractArrayStyle{M}) where {N,M} 
     typeof(a)(Val(max(M, N)))
 
 # HaloArray and LocalHaloArray hold one storage block per process (the
-# `_SingleBlock` union, local_haloarray.jl) and share every broadcast method
-# below; ThreadedHaloArray works tile by tile.
+# `_SingleBlock` union, local_haloarray.jl) and share every broadcast method below.
 Broadcast.BroadcastStyle(::Type{<:_SingleBlock{T,N}}) where {T,N} = HaloArrayStyle{N}()
-Broadcast.BroadcastStyle(::Type{<:ThreadedHaloArray{T,N}}) where {T,N} = ThreadedHaloArrayStyle{N}()
-
-_mixed_halo_backend_broadcast_error() =
-    throw(ArgumentError("broadcast between threaded and non-threaded halo containers is not supported"))
-
-Broadcast.BroadcastStyle(::ThreadedHaloArrayStyle, ::HaloArrayStyle) =
-    _mixed_halo_backend_broadcast_error()
-
-Broadcast.BroadcastStyle(::HaloArrayStyle, ::ThreadedHaloArrayStyle) =
-    _mixed_halo_backend_broadcast_error()
 
 
 # ------------------------------------------------------------------------------
@@ -78,70 +66,22 @@ _interior_leaf(x::AbstractSingleHaloArray) = interior_view(x)
 _interior_leaf(x) = x
 @inline unpack_ha(bc::Broadcasted) = _map_operands(_interior_leaf, bc, HaloArrayStyle)
 
-# A plain array (or a single-block halo array's interior) in a THREADED
-# broadcast is indexed by GLOBAL interior coordinates, so each tile must see
-# its own global window of it — passing the whole operand to every tile
-# mismatches the tile-sized destination. `ref` (the destination) supplies the
-# tile geometry; dims where the operand has size 1 keep Base's broadcast
-# expansion, anything else must span the global interior.
-@inline function _tile_global_view(x::AbstractArray, ref::ThreadedHaloArray{T,N},
-        tile_id::Integer) where {T,N}
-    Base.require_one_based_indexing(x)
-    gsz = _global_size(ref)
-    # the tile's global window, from the shared tile-origin helper
-    gr  = _tile_interior_range(tile_coordinates(ref, tile_id), tile_size(ref))
-    rngs = ntuple(Val(N)) do d
-        szd = size(x, d)
-        szd == 1      ? (1:1) :
-        szd == gsz[d] ? gr[d] :
-        throw(DimensionMismatch(
-            "broadcast operand of size $(size(x)) is incompatible with the " *
-            "global interior $(gsz) of the threaded destination (each " *
-            "dimension must match the global extent or be 1)"))
-    end
-    return view(x, rngs...)
-end
-
-unpack_ha_tile(x::ThreadedHaloArray, tile_id, ref) = interior_view(x, tile_id)
-# A SERIAL single-block halo array's interior spans the same GLOBAL grid:
-# slice this tile's window of it, like any global-shaped operand. (Only serial
-# backends: a distributed HaloArray's interior is rank-LOCAL, so slicing it by
-# global tile windows would read the wrong cells — refuse it explicitly.)
-unpack_ha_tile(x::AbstractSerialHaloArray, tile_id, ref) =
-    _tile_global_view(interior_view(x), ref, tile_id)
-unpack_ha_tile(::AbstractDistributedHaloArray, tile_id, ref) = throw(ArgumentError(
-    "a distributed HaloArray cannot be an operand of a threaded broadcast: its " *
-    "interior is rank-local, not global"))
-unpack_ha_tile(x::AbstractArray, tile_id, ref) = _tile_global_view(x, ref, tile_id)
-unpack_ha_tile(x::AbstractArray{<:Any,0}, tile_id, ref) = x   # 0-d wrapper: scalar-like
-unpack_ha_tile(x, tile_id, ref) = x                            # scalars, Ref, types, …
-
-# The whole tree for one tile: every operand rewritten to this tile's window
-# (the leaves above); halo-style nodes lose their tag, others keep it.
-@inline unpack_ha_tile(bc::Broadcasted, tile_id, ref) =
-    _map_operands(x -> unpack_ha_tile(x, tile_id, ref), bc, Union{HaloArrayStyle,ThreadedHaloArrayStyle})
-
 
 # ------------------------------------------------------------------------------
 # Broadcast execution
 # ------------------------------------------------------------------------------
-# In place: for each tile, the tree rewritten for that tile and assigned to the
-# interior view. `copyto!` arrives with our style, `materialize!` with whatever
-# style the operands combined to (the destination decides how to run it). A
-# collection does this for each of its arrays (interior_broadcast_marray.jl).
-function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
-    bc_flat = Broadcast.flatten(bc)
-    _foreach_tile(dest) do tile_id
-        _assign!(interior_view(dest, tile_id), _tile_tree(bc_flat, tile_id, dest))
-    end
-    return dest
-end
-
+# In place: the tree with every halo array replaced by its interior view,
+# assigned to the interior of the destination. `copyto!` arrives with our
+# style, `materialize!` with whatever style the operands combined to (the
+# destination decides how to run it). A collection does this for each of its
+# arrays (interior_broadcast_marray.jl).
+#
 # One storage assigns chunk by chunk: each chunk the rows it owns along the last
 # grid dimension, of the destination and of every operand that spans that dimension.
 function _broadcast!(dest::_SingleBlock, bc::Broadcasted)
     tree = unpack_ha(Broadcast.flatten(bc))
     interior = interior_view(dest)
+    Broadcast.instantiate(Broadcasted{Nothing}(tree.f, tree.args, axes(interior)))   # the shapes, once, before any chunk is written
     dim = _last_grid_dim(dest)
     loop = dest.loop
     function assign_chunk(b)
@@ -156,8 +96,9 @@ end
 @inline _value(::Val{D}) where {D} = D
 @inline _rows(x, rows, dim) = x
 @inline function _rows(x::AbstractArray{<:Any,N}, rows, ::Val{D}) where {N,D}
-    (N < D || size(x, D) == 1) && return view(x, ntuple(_ -> :, Val(N))...)
-    return view(x, ntuple(d -> d == D ? rows : Colon(), Val(N))...)
+    N < D && return x                                                    # does not span the cut dimension
+    along = size(x, D) == 1 ? (firstindex(x, D):firstindex(x, D)) : rows    # a size-1 dimension is expanded, not cut
+    return view(x, ntuple(d -> d == D ? along : Colon(), Val(N))...)
 end
 
 # `dest .= bc` on the interior of one block. Device storage: Base's broadcast,
@@ -178,14 +119,8 @@ end
     return dest
 end
 
-# The tree for one tile of the array `ref`: a single block sees whole interiors,
-# a threaded array the window of this tile.
-@inline _tile_tree(bc, tile_id, ref::_SingleBlock) = unpack_ha(bc)
-@inline _tile_tree(bc, tile_id, ref::ThreadedHaloArray) = unpack_ha_tile(bc, tile_id, ref)
-
 @inline Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(dest, bc)
-@inline Base.copyto!(dest::ThreadedHaloArray, bc::Broadcasted{<:ThreadedHaloArrayStyle}) = _broadcast!(dest, bc)
-Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadcast!(dest, bc)
+Broadcast.materialize!(dest::_SingleBlock, bc::Broadcasted) = _broadcast!(dest, bc)
 
 # Out of place: allocate, then run in place. The destination has the result
 # element type combined from `f` and the operands, as in Base (`Float32.(u)`,
@@ -194,8 +129,6 @@ Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadc
 # a comprehension would. The same expression serves every container kind.
 @inline Base.copy(bc::Broadcasted{<:HaloArrayStyle}) =
     copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
-@inline Base.copy(bc::Broadcasted{<:ThreadedHaloArrayStyle}) =
-    copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
 
 # ------------------------------------------------------------------------------
 # Allocation
@@ -203,9 +136,5 @@ Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadc
 
 function Base.similar(bc::Broadcasted{<:HaloArrayStyle}, ::Type{T}) where {T}
     return similar(_find_operand(_SingleBlock, bc), T)
-end
-
-function Base.similar(bc::Broadcasted{<:ThreadedHaloArrayStyle}, ::Type{T}) where {T}
-    return similar(_find_operand(ThreadedHaloArray, bc), T)
 end
 

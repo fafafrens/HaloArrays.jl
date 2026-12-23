@@ -169,15 +169,14 @@ end
         @test_throws ArgumentError interior_face_window(range_struct, 1, -1)
         @test_throws ArgumentError interior_face_window(range_struct, 1, 2)
 
-        # identical faces/windows across MPI, threaded, and collection backends
+        # identical faces/windows across MPI and collection backends
         topology = CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(false, false))
         mpi_ranges = FaceRanges(HaloArray(Int, (4, 5), 1, topology; boundary_condition=:repeating))
-        threaded_ranges = FaceRanges(ThreadedHaloArray(Int, (4, 5), 1; dims=(1, 1), boundary_condition=:repeating))
         field_ranges = FaceRanges(MultiHaloArray((;
             rho=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
             mom=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
         )))
-        for other in (mpi_ranges, threaded_ranges, field_ranges)
+        for other in (mpi_ranges, field_ranges)
             @test collect(interior_faces(other, 1)) == collect(interior_faces(range_struct, 1))
             @test unit_vector(other, 1) == CartesianIndex(1, 0)
             @test interior_face_window(other, 1) == interior_face_window(range_struct, 1)
@@ -245,18 +244,6 @@ end
         flux_divergence!(dw, w, 1.0)
         @test parent(dw.a) ≈ reference(parent(w.a))
         @test parent(dw.b) ≈ reference(parent(w.b))
-
-        # Threaded tiles: same interior update as the single block, no allocation
-        # in the kernel on the serial thread backend.
-        wt = MultiHaloArray(ThreadedHaloArray, Float64, (1,), 1; dims=(nx,), fields=(:a, :b),
-                            boundary_condition=:repeating, thread_backend=SerialBackend())
-        fill_from_global_indices!(I -> (interior_view(w.a)[I[1]], interior_view(w.b)[I[1]]), wt)
-        synchronize_halo!(wt)
-        dwt = similar(wt); fill!(dwt, 0.0)
-        flux_divergence!(dwt, wt, 1.0)
-        @test gather_haloarray(dwt.a) ≈ interior_view(dw.a)
-        @test gather_haloarray(dwt.b) ≈ interior_view(dw.b)
-        @test @allocated(flux_divergence!(dwt, wt, 1.0)) == 0
         @test !isdefined(HaloArrays, :accumulate_flux_divergence!)
     end
 
@@ -378,13 +365,12 @@ end
 
         topology = CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(false, false))
         mpi_ha = HaloArray(Int, (4, 5), 1, topology; boundary_condition=:repeating)
-        threaded_ha = ThreadedHaloArray(Int, (4, 5), 1; dims=(1, 1), boundary_condition=:repeating)
         fields = MultiHaloArray((;
             rho=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
             mom=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
         ))
 
-        for other in (mpi_ha, threaded_ha, fields)
+        for other in (mpi_ha, fields)
             other_ranges = CellRanges(other)
             @test collect(interior_cells(other_ranges)) == collect(interior_cells(ranges))
             @test _cell_subrange_indices(interior_cells(other_ranges, 0)) == color0_cells
@@ -393,36 +379,6 @@ end
             @test interior_cell_window(other_ranges, 0) == color0_region
             @test interior_cell_window(other_ranges, 1) == color1_region
         end
-    end
-
-    @testset "checkerboard stays globally continuous across tile seams" begin
-        # 2 tiles × 3 interior cells (odd local extent) — a storage-local parity
-        # anchor would give each tile the same local coloring and double-color
-        # the cells straddling the seam. Building the ranges per tile with its
-        # own global origin must reproduce a single global red/black checkerboard.
-        u = ThreadedHaloArray(Int, (3,), 1; dims=(2,), boundary_condition=:repeating)
-        hw = halo_width(u)
-
-        to_global(tid, cells) =
-            [CartesianIndex(interior_to_global_index(u, tid, Tuple(I) .- hw)) for I in cells]
-
-        global0 = CartesianIndex{1}[]
-        global1 = CartesianIndex{1}[]
-        for tid in 1:tile_count(u)
-            cr = CellRanges(u, tid)
-            append!(global0, to_global(tid, _cell_subrange_indices(interior_cells(cr, 0))))
-            append!(global1, to_global(tid, _cell_subrange_indices(interior_cells(cr, 1))))
-        end
-
-        # the 6 global cells are partitioned exactly once
-        @test Set(vcat(global0, global1)) == Set(collect(CartesianIndices((1:6,))))
-        @test length(global0) + length(global1) == 6
-        # colors follow GLOBAL parity, continuous across the tile-1/tile-2 seam
-        @test Set(Tuple(I)[1] for I in global0) == Set([2, 4, 6])
-        @test Set(Tuple(I)[1] for I in global1) == Set([1, 3, 5])
-        # no two same-color cells are global neighbours → race-free updates
-        @test !_has_nearest_neighbor_conflict(global0)
-        @test !_has_nearest_neighbor_conflict(global1)
     end
 
     @testset "two-array kernels reject mismatched geometry" begin
@@ -452,11 +408,12 @@ end
             @test v != w
         end
 
-        # mismatched tile layouts are rejected too (same interior, tiled differently)
-        t2 = ThreadedHaloArray(Float64, (4,), 1; dims=(2,), boundary_condition=:periodic)
-        t4 = ThreadedHaloArray(Float64, (2,), 1; dims=(4,), boundary_condition=:periodic)
-        @test_throws DimensionMismatch dot(t2, t4)
-        @test_throws DimensionMismatch axpy!(1.0, t2, t4)
+        # different chunks of the same storage layout are no mismatch
+        c2 = LocalHaloArray(Float64, (8,), 1; boundary_condition=:periodic, chunks=2)
+        c4 = LocalHaloArray(Float64, (8,), 1; boundary_condition=:periodic, chunks=4)
+        fill!(c2, 2.0); fill!(c4, 3.0)
+        @test dot(c2, c4) == 48.0
+        @test mapreduce(+, +, c2, c4) == 40.0
 
         # matched geometry is unaffected
         z = similar(x); interior_view(z) .= 2.0
@@ -484,8 +441,7 @@ end
         u = LocalHaloArray(Float64, (3, 4), 1;
             boundary_condition=((:reflecting, :reflecting), (:periodic, :periodic)))
         v = LocalHaloArray(Float64, (4,), 1; boundary_condition=:periodic)
-        t = ThreadedHaloArray(Float64, (2, 2), 1; dims=(2, 1), boundary_condition=:periodic)
-        for x in (u, v, t)
+        for x in (u, v)
             ndims(x) == 2 && @test_throws ArgumentError permutedims(x)
             ndims(x) == 1 && @test_throws ArgumentError permutedims(x)
             @test_throws ArgumentError permutedims(x, reverse(ntuple(identity, ndims(x))))
@@ -526,30 +482,22 @@ end
         topology = CartesianTopology(MPI.COMM_SELF, (1,); periodic=(false,))
         distributed = HaloArray(Float64, (4,), 1, topology; boundary_condition=:repeating)
         local_field = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
-        threaded = ThreadedHaloArray(Float64, (4,), 1; dims=(2,), boundary_condition=:repeating)
         fields = MultiHaloArray((; rho=local_field, mom=similar(local_field)))
 
         @test is_root(distributed)
         @test is_root(local_field)
-        @test is_root(threaded)
         @test is_root(fields)
         @test !is_root(distributed; root=1)
     end
 
-    @testset "halo_backend traits" begin
+    @testset "fields of one collection are arrays of one kind" begin
         topology = CartesianTopology(MPI.COMM_SELF, (1,); periodic=(false,))
         distributed = HaloArray(Float64, (4,), 1, topology; boundary_condition=:repeating)
         local_field = LocalHaloArray(Float64, (4,), 1; boundary_condition=:repeating)
-        threaded = ThreadedHaloArray(Float64, (2,), 1; dims=(2,), boundary_condition=:repeating)
 
-        @test halo_backend(distributed) isa MPIHaloBackend
-        @test halo_backend(local_field) isa LocalHaloBackend
-        @test halo_backend(threaded) isa ThreadedHaloBackend
-        @test halo_backend(MultiHaloArray((; rho=distributed, mom=similar(distributed)))) isa MPIHaloBackend
-        @test halo_backend(MultiHaloArray((; rho=local_field, mom=similar(local_field)))) isa LocalHaloBackend
-        @test halo_backend(MultiHaloArray((; rho=threaded, mom=similar(threaded)))) isa ThreadedHaloBackend
-
-        @test_throws ArgumentError MultiHaloArray((; rho=local_field, mom=threaded))
+        @test MultiHaloArray((; rho=distributed, mom=similar(distributed))).rho isa HaloArray
+        @test MultiHaloArray((; rho=local_field, mom=similar(local_field))).rho isa LocalHaloArray
+        @test_throws ArgumentError MultiHaloArray((; rho=local_field, mom=distributed))
     end
 
     @testset "LinearCellWindow: linear-index launch metadata" begin
@@ -609,37 +557,11 @@ end
         big = LocalHaloArray(Float64, (12, 12), 1; boundary_condition=:repeating)   # 196 > typemax(Int8)
         @test_throws ArgumentError linear_cell_window(big; index_type=Int8)
 
-        # tiles with an odd storage↔global parity offset keep the GLOBAL color
-        t = ThreadedHaloArray(Float64, (3, 4), 1; dims=(2, 1), boundary_condition=:periodic)
-        @test any(tile_id -> CellRanges(t, tile_id).parity_offset == 1, 1:tile_count(t))
-        for tile_id in 1:tile_count(t)
-            tr = CellRanges(t, tile_id)
-            td = tile_parent(t, tile_id)
-            tlin = LinearIndices(size(td))
-            for color in 0:1
-                wt = linear_cell_window(tr, td, color)
-                cbt = interior_cell_window(tr, color)
-                @test all(CartesianIndices(wt.size)) do J
-                    is_cell_linear_index_inbounds(wt, J) || return true
-                    I = cell_index(cbt, J)
-                    g = interior_to_global_index(t, tile_id, Tuple(I) .- halo_width(t))
-                    cell_linear_index(wt, J) == tlin[I] && mod(sum(g), 2) == color
-                end
-            end
-        end
-
-        # the shorthand addresses the tile storage, not `parent` (a vector of
-        # tiles on ThreadedHaloArray): works with one tile, refuses more
-        t1 = ThreadedHaloArray(Float64, (4,), 1; dims=(1,), boundary_condition=:periodic)
-        @test tile_count(t1) == 1
-        @test linear_cell_window(t1) == linear_cell_window(CellRanges(t1, 1), tile_parent(t1, 1))
-        @test linear_cell_window(t1, 1) == linear_cell_window(CellRanges(t1, 1), tile_parent(t1, 1), 1)
-        @test cell_linear_index(linear_cell_window(t1), (1,)) == 2
     end
 
     @testset "global_cell_index: position in the whole domain, from a launch index" begin
         # every window type gives the global index of interior_to_global_index for
-        # the cell it maps to, on one block and on every tile of a decomposition
+        # the cell it maps to
         function check_global(u, tile_id)
             h = halo_width(u)
             cr = CellRanges(u, tile_id)
@@ -685,11 +607,6 @@ end
             u = LocalHaloArray(Float64, dims, halo; boundary_condition=:repeating)
             @test check_global(u, 1) == Set(Tuple.(CartesianIndices(dims)))
         end
-        # tiles: the union over the tiles is the whole domain, each cell once
-        t = ThreadedHaloArray(Float64, (3, 4), 2; dims=(2, 3), boundary_condition=:periodic)
-        tiles = [check_global(t, tile_id) for tile_id in 1:tile_count(t)]
-        @test sum(length, tiles) == prod(size(t))
-        @test union(tiles...) == Set(Tuple.(CartesianIndices(size(t))))
         # collections share the geometry of their fields
         m = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
         wm = linear_cell_window(CellRanges(m), tile_parent(m, 1).a)
@@ -711,20 +628,10 @@ end
                 !is_cell_linear_index_inbounds(refc, J) || global_cell_index(wTc, J) == global_cell_index(refc, J)
             end
         end
-        # the index type must hold the global index of the block, not only its storage:
-        # 40 tiles of 4 cells, the last tile's cells are 157:160 in the domain
-        long = ThreadedHaloArray(Float64, (4,), 1; dims=(40,), boundary_condition=:periodic)
-        @test global_cell_index(linear_cell_window(CellRanges(long, 1), tile_parent(long, 1); index_type=Int8), (4,)) == (4,)
-        @test global_cell_index(linear_cell_window(CellRanges(long, 31), tile_parent(long, 31); index_type=Int8), (4,)) == (124,)
-        @test_throws ArgumentError linear_cell_window(CellRanges(long, 40), tile_parent(long, 40); index_type=Int8)
-        @test_throws ArgumentError linear_cell_window(CellRanges(long, 40), tile_parent(long, 40), 0; index_type=Int8)
-        @test global_cell_index(linear_cell_window(CellRanges(long, 40), tile_parent(long, 40); index_type=UInt8), (4,)) == (160,)
         # a window built from bare index ranges has no offset: storage coordinates
         bare = CellWindow(CartesianIndices((2:5, 2:4)))
         @test global_cell_index(bare, (1, 1)) == (2, 2)
         @test CellWindow(CartesianIndex(2, 2), (4, 3)) == bare
-        @test_throws ArgumentError linear_cell_window(t)
-        @test_throws ArgumentError linear_cell_window(t, 0)
     end
 
     @testset "linear/slice indexing is refused with instructive errors" begin
@@ -734,8 +641,7 @@ end
         # BoundsError / an obscure generic-fallback failure.
         u = LocalHaloArray(Float64, (2, 3), 1; boundary_condition=:periodic)
         interior_view(u) .= 1.0
-        t = ThreadedHaloArray(Float64, (1, 3), 1; dims=(2, 1), boundary_condition=:periodic)
-        for x in (u, t)
+        let x = u
             @test_throws ArgumentError x[3]           # linear indexing
             @test_throws ArgumentError x[:]           # vec slice
             @test_throws ArgumentError x[:, 1]        # column slice
@@ -772,10 +678,6 @@ end
         @test size(u, 5) == 1
         @test axes(u, 2) == Base.OneTo(1)
 
-        t = ThreadedHaloArray(Float64, (3,), 1; dims=(2,), boundary_condition=:periodic)
-        @test size(t, 2) == 1
-        @test axes(t, 2) == Base.OneTo(1)
-
         mha = MultiHaloArray((; a=u, b=similar(u)))   # ndims == 2 (field axis + 1 spatial)
         @test size(mha, 3) == 1
         @test axes(mha, 3) == Base.OneTo(1)
@@ -795,7 +697,7 @@ end
         @test collect(interior_view(x)) == [1.0, 2.0, 3.0, 4.0]
     end
 
-    @testset "non-tiled arrays are a one-tile decomposition" begin
+    @testset "an array is a one-tile decomposition" begin
         # tile_count/tile_parent degenerate so a per-tile kernel
         # (`for t in 1:tile_count(u); tile_parent(u, t)`) is backend-agnostic.
         u = LocalHaloArray(Float64, (5,), 1; boundary_condition=:periodic)
@@ -805,10 +707,9 @@ end
 
     @testset "mutating drivers return their array on every backend" begin
         # Backend-agnostic chaining relies on `f!(u) === u` — one convention.
-        nthreads = max(1, Threads.nthreads())
         us = Any[LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:periodic),
-                 ThreadedHaloArray(Float64, (4, 4), 1;
-                     dims=(nthreads, 1), boundary_condition=:periodic)]
+                 LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:periodic,
+                     chunks=2, thread_backend=ThreadsBackend())]
         for u in us
             @test halo_exchange!(u) === u
             @test start_halo_exchange!(u) === u
@@ -824,10 +725,9 @@ end
         # every implicit+Krylov solve; the generic LinearAlgebra kernels scalar-
         # index global indices (local-only under MPI). These must stay elementwise.
         # 1-D states: OrdinaryDiffEq wraps the (vec'd) weight vector, Diagonal(weight).
-        nthreads = max(1, Threads.nthreads())
         for u in Any[LocalHaloArray(Float64, (8,), 1; boundary_condition=:periodic),
-                     ThreadedHaloArray(Float64, (4,), 1;
-                         dims=(nthreads,), boundary_condition=:periodic)]
+                     LocalHaloArray(Float64, (8,), 1; boundary_condition=:periodic,
+                         chunks=2, thread_backend=ThreadsBackend())]
             d   = fill_from_global_indices!(I -> 1.0 + 0.1I[1], similar(u))
             b   = fill_from_global_indices!(I -> Float64(I[1]^2), similar(u))
             out = similar(u)
@@ -867,18 +767,6 @@ end
                 @test collect(out) ≈ collect(b) ./ J.λ
             end
         end
-    end
-
-    @testset "ThreadedHaloArray iteration yields values, not indices" begin
-        # Regression: iterate delegated to CartesianIndices and returned the
-        # indices themselves, so collect/comprehensions silently gave 1,2,3,…
-        u = ThreadedHaloArray(Float64, (4,), 1; dims=(max(1, Threads.nthreads()),),
-            boundary_condition=:periodic)
-        fill_from_global_indices!(I -> Float64(I[1]^2), u)
-        n = length(u)
-        @test collect(u) == Float64.((1:n) .^ 2)
-        @test [x for x in u] == Float64.((1:n) .^ 2)
-        @test first(u) == 1.0
     end
 
 end

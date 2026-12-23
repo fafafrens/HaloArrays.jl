@@ -26,7 +26,6 @@ so your kernel is just a loop over arrays with no framework to fight.
 - **One API for serial, threaded and distributed arrays** — `LocalHaloArray`
   (one block of storage; `chunks=` runs its loops on threads) and `HaloArray`
   (MPI over a `CartesianTopology`, with the same `chunks=` inside a rank).
-  `ThreadedHaloArray` (shared-memory tiles) is the older way to use threads.
 - **Explicit semantics** — global `size`/`axes`, `interior_size`/`interior_view`,
   `parent`; no hidden communication in `getindex`.
 - **A halo width per dimension**, including width 0 for a dimension that needs
@@ -72,8 +71,8 @@ HaloArray(Float64, (128, 128), 1, CartesianTopology(comm, (0, 0); periodic=(true
           boundary_condition=:periodic)
 ```
 
-See [`examples/heat`](examples/heat/) for one heat solver run unchanged across all
-three backends (and a CPU-vs-GPU KernelAbstractions version).
+See [`examples/heat`](examples/heat/) for one heat solver run unchanged on the
+serial, threaded and MPI arrays (and a CPU-vs-GPU KernelAbstractions version).
 
 ## Documentation
 
@@ -91,10 +90,10 @@ stencil with `synchronize_halo!` every step, Float64:
 | 2048² domain | Mcell/s |
 |---|---|
 | `LocalHaloArray` | 1550 |
-| 4 threads (measured on `ThreadedHaloArray` tiles) | 5340 |
-| 8 threads (measured on `ThreadedHaloArray` tiles) | 9930 |
+| 4 threads (measured on the tiled array of 0.20, since removed) | 5340 |
+| 8 threads (measured on the tiled array of 0.20, since removed) | 9930 |
 
-A `LocalHaloArray` in chunks runs within about 10 % of the tiled array (see the
+A `LocalHaloArray` in chunks ran within about 10 % of the tiled array (see the
 benchmark page).
 
 A blocking 3-D MPI halo exchange of a 64³ block (32 KiB faces) takes about 60 µs

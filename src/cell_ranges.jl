@@ -41,9 +41,8 @@ CellRanges(indices::CartesianIndices, halo, parity_offset, global_offset) =
 end
 
 # A cell's color is its GLOBAL parity `mod(sum(global_index), 2)`, kept consistent
-# across tile/rank seams by `parity_offset` — the one bit by which this tile's
-# storage parity differs from global. Pass the tile id on a `ThreadedHaloArray`;
-# single-block backends have one tile.
+# across rank seams by `parity_offset` — the one bit by which this block's
+# storage parity differs from global.
 CellRanges(halo) = CellRanges(halo, 1)
 
 # The cells of a collection are those of its fields, which share the grid.
@@ -101,8 +100,7 @@ end
 Return a tuple of strided `CartesianIndices` that cover one checkerboard color
 of the interior cells. Colors are `0` and `1`, chosen by the cell's **global**
 parity `mod(sum(global_index), 2)`, so the coloring is consistent across
-tile/rank boundaries. On a [`ThreadedHaloArray`](@ref) build the ranges per
-tile — `CellRanges(u, tile_id)` — so each tile carries its own parity offset.
+chunk and rank boundaries.
 """
 function interior_cells(ranges::CellRanges, color::Integer)
     # shift the requested color by this tile's storage↔global parity offset

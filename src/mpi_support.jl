@@ -244,7 +244,7 @@ end
 # ---- public exchange API ----------------------------------------------
 # All return `halo`, like every other backend's mutating driver.
 
-function halo_exchange!(halo::HaloArray{T,N}; threads::Bool=false) where {T,N}
+function halo_exchange!(halo::HaloArray{T,N}) where {T,N}
     _check_idle(halo)
     _foreach_face(_pack_face!, halo, Val(N))
     _device_synchronize(parent(halo))
@@ -267,12 +267,6 @@ end
 
 function finish_halo_exchange!(halo::HaloArray{T,N}) where {T,N}
     _foreach_face(_finish_face!, halo, Val(N))
-    return halo
-end
-
-function synchronize_halo!(halo::HaloArray; threads::Bool=false)
-    halo_exchange!(halo)
-    boundary_condition!(halo)
     return halo
 end
 

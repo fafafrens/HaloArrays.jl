@@ -2,7 +2,7 @@ module HaloArraysPolyesterExt
 
 # Polyester `@batch` implementation of the ThreadBackend interface. Loaded only
 # when the user has `using Polyester`. See src/thread_backend.jl for the
-# interface and the Base-threads (default) and Serial backends.
+# interface and the Base-threads and Serial (default) backends.
 
 import HaloArrays
 using HaloArrays: PolyesterBackend, _single_thread, _chunking, _reduce_chunk

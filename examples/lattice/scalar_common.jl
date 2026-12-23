@@ -84,14 +84,19 @@ function exact_free_scalar_phi2(n::NTuple{2,<:Integer}, p)
 end
 
 # One generator per block of the field: a LocalHaloArray has one block per
-# chunk (one by default), and so has each rank of an MPI HaloArray.
-heatbath_rng(phi::LocalHaloArray, seed) = PerBlock(b -> MersenneTwister(seed + b - 1), phi)
-heatbath_rng(phi::HaloArray, seed) =
-    PerBlock(b -> MersenneTwister(seed + 1000 * MPI.Comm_rank(communicator(phi)) + b - 1), phi)
+# chunk (one by default), and so has each rank of an MPI HaloArray. The stream
+# is seeded with the whole (seed, field, rank, block) tuple, so no two blocks
+# of any field on any rank share one.
+heatbath_stream(seed, field, rank, block) = MersenneTwister(UInt32[seed, field, rank, block])
+heatbath_rng(phi::LocalHaloArray, seed, field=0) = PerBlock(b -> heatbath_stream(seed, field, 0, b), phi)
+function heatbath_rng(phi::HaloArray, seed, field=0)
+    rank = MPI.Comm_rank(communicator(phi))
+    return PerBlock(b -> heatbath_stream(seed, field, rank, b), phi)
+end
 
 function heatbath_rng(fields::MultiHaloArray, seed)
     names = keys(field_storages(fields))
-    rngs = ntuple(i -> heatbath_rng(fields[names[i]], seed + 1000 * i), Val(length(names)))
+    rngs = ntuple(i -> heatbath_rng(fields[names[i]], seed, i), Val(length(names)))
     return NamedTuple{names}(rngs)
 end
 

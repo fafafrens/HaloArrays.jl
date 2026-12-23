@@ -2,6 +2,7 @@ using Test
 using MPI
 using HaloArrays
 using StaticArrays
+using LinearAlgebra
 using Random
 
 @testset "block loops" begin
@@ -48,6 +49,31 @@ using Random
             end
         end
     end
+    # Chunks share one storage, so a scatter across faces runs by colour there.
+    function fv_block_colors!(du, u)
+        for dim in 1:2, color in 0:1
+            foreach_block(du, u) do d, s
+                e = unit_vector(s, dim)
+                @inbounds for IL in interior_faces(s, dim, color)
+                    IR = IL + e
+                    F = flux(sitevector(s, IL), sitevector(s, IR))
+                    siteview(d, IL) .-= F
+                    siteview(d, IR) .+= F
+                end
+            end
+        end
+    end
+    function fv_pairs_colors!(du, u)
+        for dim in 1:2, color in 0:1
+            foreach_block(du, u) do d, s
+                @inbounds for (IL, IR) in face_pairs(s, dim, color)
+                    F = flux(sitevector(s, IL), sitevector(s, IR))
+                    siteview(d, IL) .-= F
+                    siteview(d, IR) .+= F
+                end
+            end
+        end
+    end
     function fv_peel!(du, u)
         fr = FaceRanges(u)
         tile_foreach(u) do t
@@ -69,8 +95,8 @@ using Random
 
     single = (
         "local" => () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic),
-        "threaded" => () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic),
-        "threaded, serial backend" => () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend()),
+        "chunks" => () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend()),
+        "chunks, serial backend" => () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3),
         "mpi" => () -> HaloArray(Float64, (8, 6), 1, CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(true, true)); boundary_condition=:periodic),
     )
     @testset "one field, $name" for (name, mk) in single
@@ -100,16 +126,19 @@ using Random
     end
 
     multi = (
-        "local" => k -> MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
-        "threaded" => k -> MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+        ("local", k -> MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
+         fv_block!, fv_pairs!),
+        ("chunks", k -> MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic,
+                                       chunks=3, thread_backend=ThreadsBackend()),
+         fv_block_colors!, fv_pairs_colors!),
     )
-    @testset "$k fields, $name" for (name, mk) in multi, k in (1, 4, 11)
+    @testset "$k fields, $name" for (name, mk, faces!, pairs!) in multi, k in (1, 4, 11)
         u, d1, d2 = mk(k), mk(k), mk(k)
         fill_from_global_indices!(I -> ntuple(f -> Float64(f * I[1] + 10I[2]), k), u); synchronize_halo!(u)
         foreach(zero_storage!, (d1, d2))
-        fv_block!(d1, u); fv_peel!(d2, u)
+        faces!(d1, u); fv_peel!(d2, u)
         @test all(gather_haloarray(a) == gather_haloarray(b) for (a, b) in zip(eachfield(d1), eachfield(d2)))
-        d3 = mk(k); zero_storage!(d3); fv_pairs!(d3, u)
+        d3 = mk(k); zero_storage!(d3); pairs!(d3, u)
         @test all(gather_haloarray(a) == gather_haloarray(b) for (a, b) in zip(eachfield(d1), eachfield(d3)))
         @test any(!=(0), gather_haloarray(first(eachfield(d1))))
         # the face loop is conservative: on a periodic domain every field's update sums to zero
@@ -126,8 +155,7 @@ using Random
     end
 
     @testset "what a block exposes" begin
-        m = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 2; dims=(2, 2), fields=(:rho, :mx), boundary_condition=:periodic)
-        seen = Vector{Any}(undef, tile_count(m))
+        m = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 2; fields=(:rho, :mx), boundary_condition=:periodic)
         tile_foreach(m) do t
             cells = CellRanges(m, t)
             b = HaloBlock(tile_parent(m, t), cells)
@@ -197,10 +225,6 @@ using Random
         u = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
         @test_throws DimensionMismatch foreach_block((a, b) -> nothing, u, LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic))
         @test_throws DimensionMismatch foreach_block((a, b) -> nothing, u, LocalHaloArray(Float64, (8, 5), 1; boundary_condition=:periodic))
-        t = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic)
-        @test_throws DimensionMismatch foreach_block((a, b) -> nothing, t, ThreadedHaloArray(Float64, (4, 3), 1; dims=(4, 1), boundary_condition=:periodic))
-        @test_throws ArgumentError foreach_block((a, b) -> nothing, t,
-            ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend()))
         @test_throws DimensionMismatch mapreduce_block((a, b) -> 0, +, u, LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic))
         # a single array and a collection on the same grid go together
         m = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b), boundary_condition=:periodic)
@@ -218,7 +242,7 @@ using Random
         mixed = MultiHaloArray((; a=mk(Float32), b=mk(Float64)))
         many = MultiHaloArray(LocalHaloArray, Float32, (4, 4), 1; fields=ntuple(i -> Symbol(:f, i), 32), boundary_condition=:periodic)
         nested = MultiHaloArray((; c=mixed, w=mk(Int)))
-        tiles = ThreadedHaloArray(ComplexF64, (2, 2), 1; dims=(2, 2), boundary_condition=:periodic)
+        chunked = LocalHaloArray(ComplexF64, (4, 4), 1; boundary_condition=:periodic, chunks=2, thread_backend=ThreadsBackend())
         foreach_block(mk(Float32), mixed, many, nested, mk(SVector{3,Float32})) do bu, bm, bb, bn, bs
             @test eltype(bu) === Float32
             @test eltype(bm) === Float64 && eltype(bm.a) === Float32      # the common type of the fields
@@ -227,7 +251,7 @@ using Random
             @test eltype(bs) === SVector{3,Float32}
             @test eltype(typeof(bu)) === Float32
         end
-        foreach_block(b -> (@test eltype(b) === ComplexF64), tiles)
+        foreach_block(b -> (@test eltype(b) === ComplexF64), chunked)
         # what it is for: an accumulator of the right type, without naming it
         total(u) = mapreduce_block(+, u) do b
             acc = zero(eltype(b))
@@ -244,19 +268,17 @@ using Random
         axes2 = (UniformAxis(1.0, 2.0), UniformAxis(0.0, 1.0))
         arrays = (
             "local" => () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic),
-            "threaded" => () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic),
+            "chunks" => () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend()),
         )
-        tile_of(::ThreadedHaloArray, t) = t
-        tile_of(u, t) = nothing
         @testset "$name, $(nameof(typeof(sys)))" for (name, mk) in arrays, sys in (Cartesian(), Polar())
             u, du = mk(), mk()
             g = cell_geometry(u, axes2; system=sys)
             fill_from_global_indices!(I -> 1.0 * I[1] + 0.1I[2], u); synchronize_halo!(u)
 
-            # every metric helper, against the form that takes the tile number
+            # every metric helper, against the form on the array (`nothing`: its one tile)
             same = Ref(true)
+            tile = nothing
             for t in 1:tile_count(u)
-                tile = tile_of(u, t)
                 gb = HaloArrays._block(g, CellRanges(u, t), t)
                 for I in interior_cells(CellRanges(u, t))
                     same[] &= cell_center(gb, I) == cell_center(g, I, tile) && cell_width(gb, I) == cell_width(g, I, tile) &&
@@ -342,15 +364,14 @@ using Random
         content_alloc(u, g) = (out = Ref(0.0); weighted!(out, u, g); @allocated weighted!(out, u, g))
         g = cell_geometry(u, axes2; system=Polar())
         @test content_alloc(u, g) == 0
-        ts = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend())
-        @test content_alloc(ts, cell_geometry(ts, axes2; system=Polar())) == 0
+        cs = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3, thread_backend=SerialBackend())
+        @test content_alloc(cs, cell_geometry(cs, axes2; system=Polar())) == 0
     end
 
     @testset "one value per block" begin
         makers = (("Local", () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)),
-                  ("Threaded 2×2", () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic)),
-                  ("Threaded serial", () -> ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic,
-                                                              thread_backend=SerialBackend())))
+                  ("3 chunks", () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend())),
+                  ("3 chunks, serial", () -> LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3)))
         function noise_block!(u, rngs)
             foreach_block(u, rngs) do s, rng
                 @inbounds for I in interior_cells(s)
@@ -358,11 +379,10 @@ using Random
                 end
             end
         end
-        function noise_peel!(u, rngs)
-            for t in 1:tile_count(u)
-                s = tile_parent(u, t)
-                @inbounds for I in interior_cells(CellRanges(u, t))
-                    s[I] = randn(rngs[t])
+        function number_block!(u)
+            foreach_block(u, PerBlock(identity, u)) do s, b
+                @inbounds for I in interior_cells(s)
+                    s[I] = b
                 end
             end
         end
@@ -381,19 +401,29 @@ using Random
         @testset "$name" for (name, mk) in makers
             u, v = mk(), mk()
             rngs = PerBlock(b -> MersenneTwister(100 + b), u)
-            @test length(rngs) == tile_count(u) == length(parent(rngs))
+            blocks = length(rngs)
+            @test blocks == length(parent(rngs)) == (name == "Local" ? 1 : 3)
             @test occursin("PerBlock", repr(rngs))
+            # the block of every cell: the blocks follow one another along the last dimension
+            number_block!(v)
+            owner = Int.(gather_haloarray(v))
+            @test all(==(owner[1, :]), eachrow(owner)) && issorted(owner[1, :]) && unique(owner) == 1:blocks
+            # the kernel got the value of ITS block
             noise_block!(u, rngs)
-            noise_peel!(v, [MersenneTwister(100 + t) for t in 1:tile_count(v)])
-            @test gather_haloarray(u) == gather_haloarray(v)       # the kernel got the value of ITS block
+            expected = similar(owner, Float64)
+            for b in 1:blocks
+                rng = MersenneTwister(100 + b)
+                foreach(I -> expected[I] = randn(rng), findall(==(b), owner))
+            end
+            @test gather_haloarray(u) == expected
 
             d = mk()
             with_buffer!(d, u, PerBlock(b -> zeros(1), u))
-            sums = [sum(interior_view(u, t)) for t in 1:tile_count(u)]
-            @test all(t -> all(==(sums[t]), interior_view(d, t)), 1:tile_count(u))
+            sums = [sum(expected[owner .== b]) for b in 1:blocks]
+            @test gather_haloarray(d) ≈ sums[owner]
 
             # in a reduction, and built from values or from a collection or a geometry
-            weights = PerBlock(collect(1.0:tile_count(u)))
+            weights = PerBlock(collect(1.0:blocks))
             total = mapreduce_block(+, u, weights) do s, w
                 acc = 0.0
                 for I in interior_cells(s)
@@ -401,15 +431,15 @@ using Random
                 end
                 acc
             end
-            @test total ≈ sum(t * sums[t] for t in 1:tile_count(u))
+            @test total ≈ sum(b * sums[b] for b in 1:blocks)
             m = MultiHaloArray((; a = u, b = v))
-            @test length(PerBlock(identity, m)) == tile_count(u)
+            @test length(PerBlock(identity, m)) == blocks
             g = cell_geometry(u, UniformAxis(0, 1), UniformAxis(0, 1))
-            @test parent(PerBlock(identity, g)) == 1:tile_count(u)
+            @test parent(PerBlock(identity, g)) == 1:blocks
 
             # a count that does not match the blocks of the loop is refused
-            @test_throws DimensionMismatch foreach_block((s, x) -> nothing, u, PerBlock(zeros(tile_count(u) + 1)))
-            @test_throws DimensionMismatch mapreduce_block((s, x) -> 0.0, +, u, PerBlock(zeros(tile_count(u) + 1)))
+            @test_throws DimensionMismatch foreach_block((s, x) -> nothing, u, PerBlock(zeros(blocks + 1)))
+            @test_throws DimensionMismatch mapreduce_block((s, x) -> 0.0, +, u, PerBlock(zeros(blocks + 1)))
         end
         # a PerBlock cannot lead: the first argument gives the blocks
         @test_throws MethodError foreach_block(identity, PerBlock([1]))
@@ -419,27 +449,28 @@ using Random
         us = makers[3][2](); @test noise_alloc(us, PerBlock(b -> MersenneTwister(b), us)) == 0
     end
 
-    @testset "no allocation on single-block and serial-threaded arrays" begin
+    @testset "no allocation on one block and on chunks run in turn" begin
         lap_alloc(du, u) = (lap_block!(du, u); @allocated lap_block!(du, u))
         fv_alloc(du, u) = (fv_block!(du, u); @allocated fv_block!(du, u))
         pairs_alloc(du, u) = (fv_pairs!(du, u); @allocated fv_pairs!(du, u))
         u, du = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic), LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
         @test lap_alloc(du, u) == 0
-        ts() = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), boundary_condition=:periodic, thread_backend=SerialBackend())
-        @test lap_alloc(ts(), ts()) == 0
+        colors_alloc(du, u) = (fv_block_colors!(du, u); @allocated fv_block_colors!(du, u))
+        cs() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, chunks=3, thread_backend=SerialBackend())
+        @test lap_alloc(cs(), cs()) == 0
         for k in (4, 11)
             mk() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             @test fv_alloc(mk(), mk()) == 0
             @test pairs_alloc(mk(), mk()) == 0
-            mt() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
+            mc() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; chunks=3, thread_backend=SerialBackend(),
                                   fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
-            @test fv_alloc(mt(), mt()) == 0
+            @test colors_alloc(mc(), mc()) == 0
         end
     end
 
     @testset "the interior of a block as one array" begin
         for mk in (() -> LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic),
-                   () -> ThreadedHaloArray(Float64, (4, 3), 2; dims=(2, 2), boundary_condition=:periodic))
+                   () -> LocalHaloArray(Float64, (8, 6), 2; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend()))
             u, v = mk(), mk()
             fill_from_global_indices!(I -> 10.0 * I[1] + I[2], u)
             foreach_block(v, u) do d, s
@@ -460,8 +491,8 @@ using Random
         broadcast_alloc(d, a, b) = (d .= a .+ 2 .* b; @allocated(d .= a .+ 2 .* b))
         bulk_single() = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
         bulk_fields() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
-        bulk_tiled() = MultiHaloArray(ThreadedHaloArray, Float64, (4, 3), 1; dims=(2, 2), thread_backend=SerialBackend(),
-                                 fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+        bulk_chunked() = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 1; chunks=3, thread_backend=SerialBackend(),
+                                        fields=(:a, :b, :c, :d), boundary_condition=:periodic)
         # fields that are collections, also three levels deep: the walk goes to the arrays
         bulk_nested() = MultiHaloArray((; c=bulk_fields(), w=bulk_fields()))
         bulk_deep() = MultiHaloArray((; a=bulk_nested(), z=bulk_fields()))
@@ -473,7 +504,7 @@ using Random
             d .= a .- 2 .* b                     # one broadcast path for every destination, nested too
             @test all(==(-4.0), interior_view(d.z.a)) && all(==(-1.0), interior_view(d.a.w.c))
         end
-        for make in (bulk_single, bulk_fields, bulk_tiled, bulk_nested, bulk_deep)
+        for make in (bulk_single, bulk_fields, bulk_chunked, bulk_nested, bulk_deep)
             @test map_alloc(make(), make(), make()) == 0
             @test axpy_alloc(make(), make()) == 0
             @test fill_alloc(make()) == 0
@@ -487,7 +518,7 @@ using Random
     @testset "broadcast in place: operands that share memory with the destination" begin
         f(I) = Float64(I[1] + 10 * I[2])
         for make in (() -> LocalHaloArray(Float64, (12, 9), 1; boundary_condition=:periodic),
-                     () -> ThreadedHaloArray(Float64, (6, 9), 1; dims=(2, 1), thread_backend=SerialBackend(), boundary_condition=:periodic))
+                     () -> LocalHaloArray(Float64, (12, 9), 1; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend()))
             u = make(); v = make(); r = make()
             fill_from_global_indices!(f, u); fill_from_global_indices!(I -> 2f(I), v)
             before = gather_haloarray(u)

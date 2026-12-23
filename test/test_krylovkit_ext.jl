@@ -7,7 +7,7 @@ using LinearAlgebra
 # HaloArraysKrylovKitExt: a halo array is a KrylovKit vector as-is. KrylovKit
 # touches it only through VectorInterface, which the extension routes to the
 # interior broadcasts, the BLAS-1 updates and the global `dot`/`norm`. So
-# `linsolve`, `eigsolve` and `exponentiate` run on every backend, tiled and
+# `linsolve`, `eigsolve` and `exponentiate` run on every backend, chunked and
 # distributed states included (this file also runs under MPI).
 const _KK_SHIFT = 0.5
 _kk_fields(x) = (x,)
@@ -40,7 +40,7 @@ end
     topo = CartesianTopology(MPI.COMM_WORLD, (0,); periodic = (true,))
     states = (
         ("LocalHaloArray", () -> LocalHaloArray(Float64, (n,), 1; boundary_condition = :periodic)),
-        ("ThreadedHaloArray", () -> ThreadedHaloArray(Float64, (n ÷ 4,), 1; dims = (4,), boundary_condition = :periodic)),
+        ("LocalHaloArray in chunks", () -> LocalHaloArray(Float64, (n,), 1; boundary_condition = :periodic, chunks = 4, thread_backend = ThreadsBackend())),
         ("HaloArray", () -> HaloArray(Float64, (n ÷ nr,), 1, topo; boundary_condition = :periodic)),
         ("MultiHaloArray", () -> MultiHaloArray(LocalHaloArray, Float64, (n,), 1; fields = (:a, :b), boundary_condition = :periodic)),
     )

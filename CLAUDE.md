@@ -1,7 +1,7 @@
 # HaloArrays.jl
 
 Julia package (Julia ≥ 1.10, repo `fafafrens/HaloArrays.jl`): arrays with
-ghost (halo) cells and one API for serial, threaded-tile and MPI stencil/PDE
+ghost (halo) cells and one API for serial, threaded and MPI stencil/PDE
 codes. A stencil written against `interior_view` / `synchronize_halo!` runs
 unchanged on every backend; only the constructor changes. Storage can be a GPU
 array (KernelAbstractions + Adapt). Halo arrays are also vector-space objects, so
@@ -13,10 +13,9 @@ they are the state of OrdinaryDiffEq integrators and of matrix-free Krylov solve
 src/HaloArrays.jl            module, include order, the full export list
 src/abstract_haloarray.jl    abstract types, backends, shared indexing/show
 src/local_haloarray.jl       LocalHaloArray   (one block, one process)
-src/threaded_haloarray.jl    ThreadedHaloArray (shared-memory tiles)
 src/haloarray.jl             HaloArray        (MPI, on a CartesianTopology)
 src/mpi_support.jl           MPI exchange state, per-face pack/post/unpack/finish
-src/cartesian_topology.jl    CartesianTopology / ThreadedCartesianTopology
+src/cartesian_topology.jl    CartesianTopology
 src/thread_backend.jl        ThreadsBackend / SerialBackend / PolyesterBackend
 src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection type
 src/field_access.jl          siteview / sitevector / field_storages
@@ -104,7 +103,7 @@ bite when running them:
 - `benchmarktools_times!` in `benchmark/common.jl` must pass a finite `seconds`:
   BenchmarkTools 1.8 converts `seconds / sample_time` to an `Int`, so `Inf`
   throws `InexactError`.
-- `stencil.jl` tiles as `(1, nthreads)` and skips the threaded case, with a
+- `stencil.jl` uses one chunk per thread and skips the threaded case, with a
   printed line, when the thread count does not divide the size.
 - `run_mpi.jl <ranks> <script> --option=value` launches any benchmark script;
   options need the `=` form.
@@ -120,9 +119,6 @@ u = LocalHaloArray(Float64, (64, 64), 1; boundary_condition=:periodic)
 # threads on one block: loops run in chunks of the cells (last grid dimension); same keywords on HaloArray
 u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic,
                    chunks=Threads.nthreads(), thread_backend=ThreadsBackend())   # default backend: SerialBackend()
-# size is per tile: 2×2 tiles of 64×64 give a 128×128 domain
-u = ThreadedHaloArray(Float64, (64, 64), 1; dims=(2, 2), boundary_condition=:periodic,
-                      thread_backend=ThreadsBackend())
 # size is per rank: the domain is the size times the process grid
 topo = CartesianTopology(comm, (0, 0); periodic=(true, true))
 u = HaloArray(Float64, (128, 128), 1, topo; boundary_condition=:periodic)
@@ -153,7 +149,7 @@ Chunks share their storage and nothing guards it: a face scatter or an in-place
 stencil on a `chunks=` array runs by colour (`face_pairs(s, d, color)`, `interior_cells(s, color)`).
 The halo width is a number or a tuple per dimension (`(2, 1, 0)`); a dimension of
 width 0 has no ghosts, is skipped by the exchange and refuses face loops.
-Field axes (components of a cell, on all three array types; sizes, widths, `dims` and topology are those of the grid):
+Field axes (components of a cell, on both array types; sizes, widths and topology are those of the grid):
 `LocalHaloArray(Float64, (64, 64), 1; leading_axes=(16,))` has size `(16, 64, 64)`;
 size, halo width and boundary conditions list the grid dimensions,
 `field_axes(u) == ((16,), ())` is in the type, storage code reads `_storage_halo_width`.
@@ -172,7 +168,7 @@ A condition is a per-cell rule `bc(u, k) -> value of one ghost cell`: `u` is a
 from the opposite wall, `global_index(u)` the ghost's global index), `k` the
 ghost's distance from the wall. A custom condition is a callable type or a bare
 function (wrapped as `FunctionBC`): `(u, k) -> 2g - u(0)` is a Dirichlet wall.
-The same method runs on CPU, in a GPU kernel, per tile and on MPI physical faces.
+The same method runs on CPU, in a GPU kernel and on MPI physical faces.
 
 Coupled conditions (ghosts of one field depend on the others): mark the faces
 `NoBoundaryCondition`, subtype `AbstractCoupledBoundaryCondition`, implement
@@ -196,18 +192,18 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | `storage_size(u)`, `parent(u)` | padded backing array |
 | `interior_range(u)` | owned cells in storage coordinates |
 | `halo_width(u)` (tuple), `halo_width(u, d)`, `unit_vector(u, d)` | stencil offsets |
-| `tile_count(u)`, `tile_parent(u, t)`, `CellRanges(u, t)` | per-tile storage and ranges |
-| `tile_foreach(f, u)`, `tile_mapreduce` | run over tiles on the array's thread backend |
+| `tile_count(u)` (1), `tile_parent(u, 1)`, `CellRanges(u, 1)` | storage and ranges of the block (one tile) |
+| `tile_foreach(f, u)`, `tile_mapreduce` | run `f(1)` on that tile |
 | `fill_from_global_indices!(f, u)` | initialise from a function of the global index |
 | `interior_to_global_index` | conversion |
 | `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell: `sitevector(u, I)` (single-block fields), `sitevector(tile_parent(u, t), I)`, `sitevector(block, I)` |
-| `halo_backend(u)`, `communicator(u)`, `is_root(u)` | dispatch and MPI hooks |
+| `communicator(u)`, `is_root(u)` | MPI hooks |
 
 `u[i, j]` takes global coordinates, checks ownership and is local-only on MPI:
 setup and printing only. Linear indexing and slicing of a halo array are refused.
 
-The portable loop (one function for all three backends) is a kernel on one
-block; `foreach_block` hands it one `HaloBlock` per array and never a tile:
+The portable loop (one function for serial, chunks on threads and MPI) is a kernel on one
+block; `foreach_block` hands it one `HaloBlock` per array (the block, or one chunk of it):
 
 ```julia
 function laplacian!(du, u, inv_h2)
@@ -242,7 +238,7 @@ Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 
 Broadcast (`u .= u .+ dt .* du`), `fill!`, `copyto!`, `axpy!`, `axpby!`, `rmul!`,
 `lmul!` act on the interior. `sum`, `maximum`, `mapreduce`, `dot`, `norm`, `dots!`
-are global: one `Allreduce` on MPI, a tile reduce when threaded.
+are global: one `Allreduce` on MPI, a reduce over the chunks when threaded.
 
 ```julia
 A = gather_haloarray(u)                      # global interior as an Array (root only on MPI, `nothing` elsewhere)
@@ -274,7 +270,7 @@ Full manual: `docs/src/guide.md`, `indexing.md`, `loops.md`, `habits.md`,
 Code style:
 - Multiple dispatch, not `isa` ladders or type-testing ternaries. Before adding a
   check, look for a type to dispatch on (a workspace, a preconditioner, `::Nothing`,
-  `halo_backend(u)`).
+  the array type).
 - Fail by construction (a tuple broadcast that errors on a length mismatch) rather
   than added runtime checks.
 - Numerical kernels read like the published algorithm: one line per step, the

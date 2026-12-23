@@ -80,24 +80,6 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         @test interior_size(gm.x) == (8, 4) && all(==(2), halo_width(gm.x))
     end
 
-    @testset "ThreadedHaloArray tiles agree with the single block" begin
-        t = ThreadedHaloArray(Float64, (4, 4), 1; dims=(2, 2), boundary_condition=:periodic)
-        l = LocalHaloArray(t)
-        axes2 = (UniformAxis(0, 1), EdgeAxis(cell_edges((0, 0.25, 1), (2, 6))))
-        gt = cell_geometry(t, axes2)
-        gl = cell_geometry(l, axes2)
-        @test gt.x isa ThreadedHaloArray && tile_count(gt.x) == 4
-        ls = field_storages(gl)
-        for tid in 1:tile_count(t)
-            ts = tile_parent(gt, tid)
-            @test all(_noncorner(ts.x, 1)) do I       # tile corners are never exchanged
-                G = interior_to_global_index(t, tid, ntuple(d -> 1, 2)) .+ (Tuple(I) .- 1 .- 1)
-                J = CartesianIndex(G .+ 1)             # storage index in the single block
-                ts.x[I] ≈ ls.x[J] && ts.y[I] ≈ ls.y[J] && ts.hy[I] ≈ ls.hy[J]
-            end
-        end
-    end
-
     @testset "Cartesian metric" begin
         u = LocalHaloArray(Float64, (6, 5, 4), 1)
         g = cell_geometry(u, (UniformAxis(0, 3), UniformAxis(-1, 1), EdgeAxis(cell_edges((0, 1, 5), (1, 3)))))
@@ -196,9 +178,8 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
         @test map_dims(D -> unit_vector(Val(2), D), Val(2)) === unit_vector(Val(2))
         bc = ((Reflecting(), Reflecting()), (Periodic(), Periodic()))
         u  = LocalHaloArray(Float64, (12, 8), 1; boundary_condition=bc)
-        t  = ThreadedHaloArray(Float64, (12, 4), 1; dims=(1, 2), boundary_condition=bc)
         ax = (EdgeAxis(cell_edges((0, 0.3, 1), (4, 8))), UniformAxis(0, 2π))
-        g, gt = cell_geometry(u, ax; system=Polar()), cell_geometry(t, ax; system=Polar())
+        g = cell_geometry(u, ax; system=Polar())
         sys = Polar()
         # the flux sum written with the do-block …
         flux_do(g, I, tile) = sum(map_dims(Val(2)) do D
@@ -212,18 +193,15 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
             face_area(g, Dim(D), I, tile) / face_distance(g, Dim(D), I, tile) +
             face_area(g, Dim(D), Im, tile) / face_distance(g, Dim(D), Im, tile) +
             rec(g, I, tile, Val(D - 1)))
-        for I in (CartesianIndex(2, 2), CartesianIndex(7, 5), CartesianIndex(13, 5))   # inside both the block and a tile
+        for I in (CartesianIndex(2, 2), CartesianIndex(7, 5), CartesianIndex(13, 5))
             @test flux_do(g, I, nothing) == rec(g, I, nothing, Val(2))
-            @test flux_do(gt, I, 2) == rec(gt, I, 2, Val(2))
         end
-        # and stays allocation-free on a single block and on a tile
+        # and stays allocation-free
         @test _allocation_free(flux_do, g, CartesianIndex(7, 5), nothing)
-        @test _allocation_free(flux_do, gt, CartesianIndex(7, 5), 2)
     end
 
-    @testset "helpers are allocation-free (single block and tile)" begin
+    @testset "helpers are allocation-free" begin
         u = LocalHaloArray(Float64, (6, 5, 4), 1)
-        t = ThreadedHaloArray(Float64, (6, 5, 2), 1; dims=(1, 1, 2))
         for (sys, axes3) in ((Cartesian(), (UniformAxis(0, 1), UniformAxis(0, 1), UniformAxis(0, 1))),
                              (Cylindrical(), (UniformAxis(0, 1), UniformAxis(0, 2π), UniformAxis(0, 1))),
                              (Spherical(), (UniformAxis(0, 1), UniformAxis(0, π), UniformAxis(0, 2π))))
@@ -232,11 +210,8 @@ _noncorner(data, hw) = (I for I in CartesianIndices(data)
                 face_distance(g, Dim(2), I, tile) + sum(face_center(g, Dim(1), I, tile)) +
                 sum(cell_center(g, I, tile) + cell_width(g, I, tile) + face_normal(g, Dim(3), I, tile))
             g  = cell_geometry(u, axes3; system=sys)
-            gt = cell_geometry(t, axes3; system=sys)
             I = CartesianIndex(3, 3, 3)
             @test _allocation_free(f, g, I, nothing)
-            @test _allocation_free(f, gt, I, 2)
-            @test f(gt, I, 2) ≈ f(g, CartesianIndex(3, 3, 5), nothing)   # tile 2 starts at global z = 3
         end
     end
 end
@@ -259,8 +234,9 @@ end
     @test cell_volume(g, I) ≈ r * hr * hθ
     # the system-first forms are gone: the geometry carries its system
     @test_throws MethodError cell_volume(Polar(), g, I)
-    # a threaded geometry keeps its system too
-    t  = ThreadedHaloArray(Float64, (6, 2), 1; dims=(1, 2))
-    gt = cell_geometry(t, UniformAxis(0, 1), UniformAxis(0, 1); system=Cylindrical())
-    @test gt isa CellGeometry{Cylindrical} && cell_volume(gt, I, 2) > 0
+    # the geometry of a chunked array keeps its system, its chunks and its thread backend
+    c  = LocalHaloArray(Float64, (6, 4), 1; chunks=2, thread_backend=ThreadsBackend())
+    gc = cell_geometry(c, UniformAxis(0, 1), UniformAxis(0, 1); system=Cylindrical())
+    @test gc isa CellGeometry{Cylindrical} && cell_volume(gc, I) > 0
+    @test length(PerBlock(identity, gc)) == 2 && thread_backend(gc.r) === ThreadsBackend()
 end

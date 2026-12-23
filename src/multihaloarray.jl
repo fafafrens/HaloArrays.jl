@@ -15,15 +15,13 @@ A collection of several **named** halo-array fields sharing the same geometry
 name (`state.rho`), refresh them all with one [`synchronize_halo!`](@ref)`(state)`,
 and broadcast/reduce over all fields at once (`state .*= 2`).
 
-`Backend` is the field type: [`LocalHaloArray`](@ref), [`ThreadedHaloArray`](@ref)
-(with `dims=` for the tile grid), or [`HaloArray`](@ref) (MPI, with a
+`Backend` is the field type: [`LocalHaloArray`](@ref) or [`HaloArray`](@ref) (MPI, with a
 `topology`). `boundary_conditions` is a `NamedTuple` mapping each field name to
 its boundary condition, the field names being its keys; `fields=(:rho, :p)` with
 one `boundary_condition` for all of them is the shorthand. Every other keyword
-(`dims`, `thread_backend`, `storage`, …) goes to the field constructor, so
+(`chunks`, `thread_backend`, `storage`, …) goes to the field constructor, so
 `storage=CUDA.zeros` places every field on the device. Or pass a `NamedTuple`
-of pre-built arrays, which must share geometry, halo width, backend, and (for
-threaded fields) tiling.
+of pre-built arrays, which must share geometry, halo width and backend.
 
 Use this when a solver evolves several fields on one grid (e.g. `rho`, `u`, `v`,
 `p`). A field is also reached by position, `state[k]`, and
@@ -44,7 +42,7 @@ state = MultiHaloArray(LocalHaloArray, Float64, (64, 64), 1; boundary_conditions
 ))
 state.rho .= 1.0
 synchronize_halo!(state)   # refreshes every field
-q = MultiHaloArray(ThreadedHaloArray, Float64, (32, 32), 1; dims=(2, 2),
+q = MultiHaloArray(LocalHaloArray, Float64, (32, 32), 1; chunks=4, thread_backend=ThreadsBackend(),
                    fields=(:rho, :p), boundary_condition=:periodic)
 ```
 """
@@ -69,7 +67,6 @@ function _check_fields_compatible(what::AbstractString, ref, labeled_fields)
     ref_ndims   = _spatial_ndims(ref)
     ref_size    = _spatial_interior_size(ref)
     ref_halo    = halo_width(ref)
-    ref_backend = halo_backend(ref)
     for (label, a) in labeled_fields
         _check_no_field_axes(what, label, a)
         _spatial_ndims(a) == ref_ndims ||
@@ -78,36 +75,18 @@ function _check_fields_compatible(what::AbstractString, ref, labeled_fields)
             throw(DimensionMismatch("$what field `$label` has interior size $(_spatial_interior_size(a)) != $ref_size"))
         halo_width(a) == ref_halo ||
             throw(DimensionMismatch("$what field `$label` has halo width $(halo_width(a)) != $ref_halo"))
-        halo_backend(a) isa typeof(ref_backend) ||
-            throw(ArgumentError("$what field `$label` has backend $(typeof(halo_backend(a))) != $(typeof(ref_backend))"))
-        _check_same_layout(what, label, a, ref)
+        _same_kind(_loop_array(a), _loop_array(ref)) || throw(ArgumentError(
+            "$what field `$label` is a $(nameof(typeof(_loop_array(a)))), the first field a $(nameof(typeof(_loop_array(ref))))"))
     end
     return nothing
 end
 
-# Threaded fields must also share the tiling and the thread backend: equal
-# global sizes with different tile sizes or tile grids would let tile-indexed
-# operations (site access on tile storage, a block loop over the collection)
-# address different global cells in different fields, and one loop runs on
-# one backend. A nested collection is compared through
-# its geometry leaf: its own fields were checked against it when it was built.
-@inline _check_same_layout(what, label, a, ref) =
-    _check_same_tiling(what, label, _geometry_field(a), _geometry_field(ref))
-@inline _check_same_tiling(what, label, a, ref) = nothing
-function _check_same_tiling(what, label, a::_SingleBlock, ref::_SingleBlock)
-    a.loop === ref.loop || throw(ArgumentError("$what field `$label` runs its loops in $(a.loop) != $(ref.loop)"))
-    return nothing
-end
-function _check_same_tiling(what, label, a::ThreadedHaloArray, ref::ThreadedHaloArray)
-    tile_size(a) == tile_size(ref) ||
-        throw(DimensionMismatch("$what field `$label` has tile size $(tile_size(a)) != $(tile_size(ref))"))
-    a.topology.dims == ref.topology.dims ||
-        throw(DimensionMismatch("$what field `$label` has tile grid $(a.topology.dims) != $(ref.topology.dims)"))
-    thread_backend(a) === thread_backend(ref) ||
-        throw(ArgumentError("$what field `$label` has thread backend $(thread_backend(a)) != $(thread_backend(ref))"))
-    return nothing
-end
-
+# The fields are arrays of one kind, all local or all on ranks.
+@inline _same_kind(::LocalHaloArray, ::LocalHaloArray) = true
+@inline _same_kind(::HaloArray, ::HaloArray) = true
+@inline _same_kind(a, ref) = false
+# A block loop over the collection is cut as its first field is (chunks,
+# thread backend); a bulk operation runs field by field, each on its own.
 # ---- ground-truth constructor ---------------------------------------------
 
 # A collection is a tuple of arrays, and Julia stops specialising tuples above
@@ -213,7 +192,7 @@ Base.map(f, c::MultiHaloArray) = map!(f, similar(c), c)
     interior_view(c::MultiHaloArray[, tile_id])
 
 The interior (ghost-free) view of every field, as a `NamedTuple` under the
-field names. Pass `tile_id` for the per-tile interior of a threaded collection.
+field names.
 """
 interior_view(c::MultiHaloArray) = map(interior_view, getfield(c, :arrays))
 interior_view(c::MultiHaloArray, tile_id::Integer) =
@@ -252,7 +231,7 @@ containers, one level per collection, down to the leaf storages.
 # `boundary_conditions` keyed by name) and one field is built per entry with
 # the backend's own constructor `FT(T, geometry, halo[, topology]; …)`. What
 # follows the halo (an MPI topology) and every keyword this method does not
-# consume (`dims`, `thread_backend`, `storage`, …) goes to that constructor
+# consume (`chunks`, `thread_backend`, `storage`, …) goes to that constructor
 # unchanged, so a backend option never needs a collection method of its own.
 function MultiHaloArray(FT::Type{<:AbstractSingleHaloArray}, ::Type{T},
         geometry::NTuple{N,<:Integer}, halo::_HaloSpec, topology...;

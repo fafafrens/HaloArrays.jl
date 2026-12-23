@@ -159,92 +159,69 @@ end
 # cases differ in dimension), and Julia 1.10 counts the dynamic call.
 _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))
 
-# The same on tiles. The reference is the LocalHaloArray of the whole domain
-# with the same widths: every tile must hold the same interior and the same
-# face ghosts (the ghosts beyond two faces at once are not compared: tiles and
-# a single block fill those corners in a different order, with any widths).
-@testset "halo width per dimension (ThreadedHaloArray)" begin
+# The same in chunks. The reference is the same array in one chunk: the two
+# have the same storage, so a refresh must leave them equal ghosts and all.
+@testset "halo width per dimension (chunks of a LocalHaloArray)" begin
     f(I) = Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I)))
     bcs = ((Reflecting(), Repeating()), (:periodic, :periodic), (Extrapolation(2), Antireflecting()))
-    cases = (((6, 4), (2, 1), (2, 2)), ((6, 4), (1, 0), (2, 2)), ((6, 4), (0, 2), (3, 1)), ((6, 4), (0, 0), (2, 2)),
-             ((4, 4, 6), (2, 0, 1), (2, 2, 1)), ((4, 4, 6), (0, 0, 2), (1, 2, 2)), ((4, 4, 6), (1, 2, 3), (2, 1, 2)))
+    cases = (((6, 4), (2, 1), 2), ((6, 4), (1, 0), 4), ((6, 4), (0, 2), 3), ((6, 4), (0, 0), 2),
+             ((4, 4, 6), (2, 0, 1), 3), ((4, 4, 6), (0, 0, 2), 6), ((4, 4, 6), (1, 2, 3), 2))
 
-    # The widths enter the tile exchange and the boundary fill, the thread backend
-    # only chooses how the tiles are visited (`tile_foreach` / `tile_mapreduce`):
-    # every case runs on the serial backend, the most general one also on tasks.
-    @testset "$(nameof(typeof(tb))) $sz widths $w tiles $td" for (tb, (sz, w, td)) in
+    # The widths enter the refresh and the ranges of a chunk, the thread backend
+    # only chooses how the chunks are visited: every case runs on the serial
+    # backend, the most general one also on tasks.
+    @testset "$(nameof(typeof(tb))) $sz widths $w, $chunks chunks" for (tb, (sz, w, chunks)) in
             (map(c -> SerialBackend() => c, cases)..., ThreadsBackend() => cases[end])
-        N = length(sz); bc = bcs[1:N]; ts = sz .÷ td
-        u = ThreadedHaloArray(Float64, ts, w; dims=td, boundary_condition=bc, thread_backend=tb)
+        N = length(sz); bc = bcs[1:N]
+        u = LocalHaloArray(Float64, sz, w; boundary_condition=bc, chunks, thread_backend=tb)
         r = LocalHaloArray(Float64, sz, w; boundary_condition=bc)
         fill_from_global_indices!(f, u); fill_from_global_indices!(f, r)
         synchronize_halo!(u); synchronize_halo!(r)
-        @test halo_width(u) === w && all(d -> halo_width(u, d) == w[d], 1:N)
-        @test storage_size(u) == ts .+ 2 .* w && size(u) == sz
-        @test size(tile_parent(u, 1)) == ts .+ 2 .* w
-
-        same = fill(true, tile_count(u))
-        tile_foreach(u) do t
-            p = tile_parent(u, t)
-            first_owned = Tuple(first(interior_cells(CellRanges(u, t))))
-            shift = interior_to_global_index(u, t, first_owned .- w) .+ w .- first_owned
-            for I in CartesianIndices(p)
-                count(d -> !(w[d] < I[d] <= w[d] + ts[d]), 1:N) <= 1 || continue
-                same[t] &= p[I] == parent(r)[(Tuple(I) .+ shift)...]
-            end
-        end
-        @test all(same)
+        @test halo_width(u) === w && storage_size(u) == sz .+ 2 .* w && size(u) == sz
+        @test length(PerBlock(identity, u)) == chunks
+        @test parent(u) == parent(r)
         tb isa SerialBackend && @test _width_sync_allocations(u) == 0
 
         @test sum(u) ≈ sum(r) && norm(u) ≈ norm(r)
         v = similar(u); v .= 2 .* u .+ 1
         @test halo_width(v) === w && sum(v) ≈ 2sum(r) + prod(sz) && dot(u, v) ≈ dot(interior_view(r), 2 .* interior_view(r) .+ 1)
         @test halo_width(copy(u)) === w && halo_width(zero(u)) === w
-        @test gather_haloarray(u) == interior_view(r)
-        @test occursin(string(w), repr(MIME("text/plain"), u))
-
-        # to one block and back
-        l = LocalHaloArray(u)
-        @test halo_width(l) === w && interior_view(l) == interior_view(r)
-        u2 = ThreadedHaloArray(r; dims=td)
-        @test halo_width(u2) === w && gather_haloarray(u2) == interior_view(r)
 
         # the block loop and the two colours cover every cell once
-        foreach_block(u) do b
-            for color in 0:1, sub in interior_cells(b, color), I in sub
-                b[I] += 1
+        for color in 0:1
+            foreach_block(u) do b
+                for sub in interior_cells(b, color), I in sub
+                    b[I] += 1
+                end
             end
         end
-        @test sum(u) ≈ sum(r) + prod(sz)
-    end
-
-    @testset "a tile is at least as large as the width of each dimension" begin
-        @test ThreadedHaloArray(Float64, (1, 4), (0, 2); dims=(2, 1)) isa ThreadedHaloArray
-        @test_throws ArgumentError ThreadedHaloArray(Float64, (1, 4), (2, 0); dims=(2, 1))
+        @test interior_view(u) == interior_view(r) .+ 1
     end
 
     @testset "face loops: along the dimensions that have ghosts" begin
-        u = ThreadedHaloArray(Float64, (3, 5), (2, 0); dims=(2, 1), boundary_condition=:periodic)
+        u = LocalHaloArray(Float64, (6, 5), (2, 0); boundary_condition=:periodic, chunks=5)
         fill_from_global_indices!(I -> Float64(I[1]^2 + I[2]), u); synchronize_halo!(u)
         du = zero(u)
-        foreach_block(du, u) do d, s
-            @test size(interior_faces(s, 1)) == (4, 5)
-            @test_throws ArgumentError interior_faces(s, 2)
-            e = unit_vector(s, 1)
-            for IL in interior_faces(s, 1)
-                F = s[IL + e] - s[IL]
-                d[IL] += F; d[IL + e] -= F
+        for color in 0:1
+            foreach_block(du, u) do d, s
+                @test size(interior_faces(s, 1)) == (7, 1)
+                @test_throws ArgumentError interior_faces(s, 2)
+                e = unit_vector(s, 1)
+                for IL in interior_faces(s, 1, color)
+                    F = s[IL + e] - s[IL]
+                    d[IL] += F; d[IL + e] -= F
+                end
             end
         end
-        r = LocalHaloArray(u); synchronize_halo!(r); p = parent(r)
+        p = parent(u)
         @test abs(sum(du)) < 1e-12
-        @test gather_haloarray(du) == [p[i + 3, j] - 2p[i + 2, j] + p[i + 1, j] for i in 1:6, j in 1:5]
+        @test interior_view(du) == [p[i + 3, j] - 2p[i + 2, j] + p[i + 1, j] for i in 1:6, j in 1:5]
     end
 
-    @testset "kernel windows of a tile" begin
-        @testset "tile $ts widths $w" for (ts, w, td) in (((3, 2), (2, 1), (2, 2)), ((3, 2), (1, 0), (2, 2)),
-                                                           ((2, 4, 3), (0, 2, 1), (2, 1, 2)), ((2, 4, 3), (0, 0, 0), (2, 1, 2)))
-            u = ThreadedHaloArray(Float64, ts, w; dims=td, boundary_condition=:periodic)
+    @testset "kernel windows of a chunk" begin
+        @testset "$sz widths $w, $chunks chunks" for (sz, w, chunks) in (((6, 4), (2, 1), 2), ((6, 4), (1, 0), 4),
+                                                                         ((4, 4, 6), (0, 2, 1), 3), ((4, 4, 6), (0, 0, 0), 6))
+            u = LocalHaloArray(Float64, sz, w; boundary_condition=:periodic, chunks, thread_backend=ThreadsBackend())
             fill_from_global_indices!(I -> Float64(sum(I)), u); total = sum(u)
             # all cells once, then the two colours through each kind of window
             foreach_block(u) do b
@@ -252,7 +229,9 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
                 for J in CartesianIndices(all_cells.size)
                     b[cell_index(all_cells, J)] += 1
                 end
-                for color in 0:1
+            end
+            for color in 0:1
+                foreach_block(u) do b
                     cw = interior_cell_window(b, color)
                     for J in CartesianIndices(cw.size)
                         I = cell_index(cw, J)
@@ -267,23 +246,21 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
             @test sum(u) ≈ total + 3length(u)
             # a window knows the global index of its cells
             fill_from_global_indices!(I -> Float64(sum(I)), u)
-            global_ok = fill(true, tile_count(u))
-            tile_foreach(u) do t
-                cw = interior_cell_window(CellRanges(u, t)); p = tile_parent(u, t)
-                global_ok[t] = all(J -> p[cell_index(cw, J)] == sum(Tuple(global_cell_index(cw, J))), CartesianIndices(cw.size))
+            @test mapreduce_block(&, u) do b
+                cw = interior_cell_window(b)
+                all(J -> b[cell_index(cw, J)] == sum(Tuple(global_cell_index(cw, J))), CartesianIndices(cw.size))
             end
-            @test all(global_ok)
             # face windows exist along the dimensions that have ghosts
             synchronize_halo!(u)
             for d in eachindex(w)
                 du = zero(u)
                 if w[d] == 0
-                    foreach_block(b -> (@test_throws ArgumentError interior_face_window(b, d)), u)
+                    @test mapreduce_block(b -> try interior_face_window(b, d); false catch e; e isa ArgumentError end, &, u)
                     continue
                 end
-                foreach_block(du, u) do db, b
-                    e = unit_vector(b, d)
-                    for color in 0:1
+                for color in 0:1
+                    foreach_block(du, u) do db, b
+                        e = unit_vector(b, d)
                         fw = interior_face_window(b, d, color)
                         for J in CartesianIndices(fw.size)
                             IL = cell_index(fw, J)
@@ -293,24 +270,22 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
                         end
                     end
                 end
-                r = LocalHaloArray(u); synchronize_halo!(r); p = parent(r)
+                p = parent(u)
                 ed = CartesianIndex(ntuple(k -> Int(k == d), length(w)))
-                lap = [p[I + ed] - 2p[I] + p[I - ed] for I in CartesianIndices(interior_range(r))]
-                @test gather_haloarray(du) ≈ lap
+                lap = [p[I + ed] - 2p[I] + p[I - ed] for I in CartesianIndices(interior_range(u))]
+                @test interior_view(du) ≈ lap
             end
         end
     end
 
-    @testset "collections and static cells" begin
-        m = MultiHaloArray(ThreadedHaloArray, Float64, (3, 5), (2, 0); dims=(2, 1), fields=(:a, :b), boundary_condition=:periodic)
+    @testset "collections" begin
+        m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), (2, 0); fields=(:a, :b), boundary_condition=:periodic,
+                           chunks=5, thread_backend=ThreadsBackend())
         @test halo_width(m) === (2, 0) && halo_width(m.a) === (2, 0)
         fill_from_global_indices!(I -> (1.0 * I[1], 10.0 * I[2]), m); synchronize_halo!(m)
-        @test tile_parent(m.a, 1)[1, 2] == 5.0 && tile_parent(m.b, 2)[7, 3] == 30.0
+        @test parent(m.a)[1, 2] == 5.0 && parent(m.b)[8, 3] == 30.0
         m2 = similar(m); m2 .= m .+ 1
-        @test sum(m2) ≈ sum(m) + 60
-        s = ThreadedHaloArray(SVector{2,Float64}, (2, 3), (1, 0); dims=(2, 1), boundary_condition=:periodic)
-        fill_from_global_indices!(I -> SVector(1.0 * I[1], 1.0 * I[2]), s); synchronize_halo!(s)
-        @test tile_parent(s, 1)[1, 2] == SVector(4.0, 2.0) && size(tile_parent(s, 1)) == (4, 3)
+        @test sum(m2) ≈ sum(m) + 60 && halo_width(m2) === (2, 0)
     end
 end
 

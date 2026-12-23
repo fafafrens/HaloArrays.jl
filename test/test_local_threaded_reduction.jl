@@ -1,8 +1,8 @@
 using Test
 using HaloArrays
-using LinearAlgebra: dot, norm
+using LinearAlgebra: dot, norm, axpy!, axpby!, rmul!, lmul!
 
-@testset "Local and threaded reductions" begin
+@testset "Local reductions, on one block and in chunks" begin
     local_u = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating)
     local_v = similar(local_u)
     interior_view(local_u) .= [1, 2, 3, 4]
@@ -59,41 +59,40 @@ using LinearAlgebra: dot, norm
                     fill!(c, 1.0); sum(c); @allocated sum(c))
     @test sum_alloc(2) == sum_alloc(16)
 
-    threaded_u = ThreadedHaloArray(Int, (3,), 1; dims=(2,), boundary_condition=:repeating)
-    threaded_v = similar(threaded_u)
-    interior_view(threaded_u, 1) .= [1, 2, 3]
-    interior_view(threaded_u, 2) .= [4, 5, 6]
-    interior_view(threaded_v, 1) .= [10, 20, 30]
-    interior_view(threaded_v, 2) .= [40, 50, 60]
+    # the same reductions over the chunks of one storage, on threads
+    chunked_u = LocalHaloArray(Int, (6,), 1; boundary_condition=:repeating, chunks=2, thread_backend=ThreadsBackend())
+    chunked_v = similar(chunked_u)
+    interior_view(chunked_u) .= [1, 2, 3, 4, 5, 6]
+    interior_view(chunked_v) .= [10, 20, 30, 40, 50, 60]
 
-    @test mapreduce(identity, +, threaded_u) == 21
-    @test @inferred(mapreduce(identity, +, threaded_u)) == 21
-    @test reduce(+, threaded_u) == 21
-    @test sum(threaded_u) == 21
-    @test sum(abs2, threaded_u) == 91
-    @test maximum(threaded_u) == 6
-    @test minimum(threaded_u) == 1
-    @test mapfoldl(abs2, +, threaded_u) == 91
-    @test mapfoldr(abs2, +, threaded_u) == 91
-    @test mapreduce((x, y) -> x * y, +, threaded_u, threaded_v) == 910
-    @test @inferred(mapreduce((x, y) -> x * y, +, threaded_u, threaded_v)) == 910
-    @test mapreduce(x -> x[1] * x[2], +, zip(threaded_u, threaded_v)) == 910
-    @test all(x -> x > 0, threaded_u)
-    @test any(x -> x == 6, threaded_u)
+    @test mapreduce(identity, +, chunked_u) == 21
+    @test @inferred(mapreduce(identity, +, chunked_u)) == 21
+    @test reduce(+, chunked_u) == 21
+    @test sum(chunked_u) == 21
+    @test sum(abs2, chunked_u) == 91
+    @test maximum(chunked_u) == 6
+    @test minimum(chunked_u) == 1
+    @test mapfoldl(abs2, +, chunked_u) == 91
+    @test mapfoldr(abs2, +, chunked_u) == 91
+    @test mapreduce((x, y) -> x * y, +, chunked_u, chunked_v) == 910
+    @test @inferred(mapreduce((x, y) -> x * y, +, chunked_u, chunked_v)) == 910
+    @test mapreduce(x -> x[1] * x[2], +, zip(chunked_u, chunked_v)) == 910
+    @test all(x -> x > 0, chunked_u)
+    @test any(x -> x == 6, chunked_u)
 
-    threaded_fields = MultiHaloArray((; u=threaded_u, v=threaded_v))
-    @test mapreduce(identity, +, threaded_fields) == 231
-    @test @inferred(mapreduce(identity, +, threaded_fields)) == 231
-    @test sum(threaded_fields) == 231
-    @test maximum(threaded_fields) == 60
-    @test minimum(threaded_fields) == 1
-    @test mapfoldl(identity, +, threaded_fields) == 231
-    @test mapfoldr(identity, +, threaded_fields) == 231
-    @test all(x -> x > 0, threaded_fields)
-    @test any(x -> x == 60, threaded_fields)
+    chunked_fields = MultiHaloArray((; u=chunked_u, v=chunked_v))
+    @test mapreduce(identity, +, chunked_fields) == 231
+    @test @inferred(mapreduce(identity, +, chunked_fields)) == 231
+    @test sum(chunked_fields) == 231
+    @test maximum(chunked_fields) == 60
+    @test minimum(chunked_fields) == 1
+    @test mapfoldl(identity, +, chunked_fields) == 231
+    @test mapfoldr(identity, +, chunked_fields) == 231
+    @test all(x -> x > 0, chunked_fields)
+    @test any(x -> x == 60, chunked_fields)
 
     @testset "reductions along dimensions are refused: $(nameof(typeof(x)))" for x in
-            (local_u, threaded_u, local_fields, threaded_fields)
+            (local_u, chunked_u, local_fields, chunked_fields)
         # Removed in 0.19: every `dims=` form reaches one refusal, not a Base
         # fallback that scalar-indexes a block or returns a local result.
         err = try sum(x; dims=1) catch e; e end
@@ -114,12 +113,12 @@ using LinearAlgebra: dot, norm
         @test_throws ArgumentError mapreduce(+, +, x, x; dims=1)
     end
     # what replaces it: reduce the gathered array
-    @test sum(gather_haloarray(threaded_u)) == sum(threaded_u) == 21
+    @test sum(gather_haloarray(chunked_u)) == sum(chunked_u) == 21
     # ... or accumulate the profile per block (what scales on MPI: the reduction
     # is global, see test_reduce.jl)
     @testset "profile through mapreduce_block: $(nameof(typeof(w)))" for w in (
             LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic),
-            ThreadedHaloArray(Float64, (3, 2), 1; dims=(2, 2), boundary_condition=:periodic))
+            LocalHaloArray(Float64, (6, 4), 1; boundary_condition=:periodic, chunks=2, thread_backend=ThreadsBackend()))
         fill_from_global_indices!(I -> 10.0 * I[1] + I[2], w)
         profile = mapreduce_block(+, w) do b
             p = zeros(size(w, 1))
@@ -157,12 +156,14 @@ using LinearAlgebra: dot, norm
         @test blas1_alloc((a, b) -> axpby!(2.0, a, 0.5, b), 8) == blas1_alloc((a, b) -> axpby!(2.0, a, 0.5, b), 8000)
         @test blas1_alloc((a, _) -> rmul!(a, 2.0), 8)     == blas1_alloc((a, _) -> rmul!(a, 2.0), 8000)
 
-        # threaded backend: same ops, per tile
-        tx = ThreadedHaloArray(Float64, (3,), 1; dims=(2,), boundary_condition=:repeating)
-        ty = similar(tx)
-        for t in 1:tile_count(tx); interior_view(tx, t) .= 1.0; interior_view(ty, t) .= 2.0; end
-        axpy!(3.0, tx, ty)
-        @test all(==(5.0), interior_view(ty, 1)) && all(==(5.0), interior_view(ty, 2))
+        # the same operations in chunks, on threads
+        cx = LocalHaloArray(Float64, (6,), 1; boundary_condition=:repeating, chunks=2, thread_backend=ThreadsBackend())
+        cy = similar(cx)
+        fill!(cx, 1.0); fill!(cy, 2.0)
+        axpy!(3.0, cx, cy)
+        @test all(==(5.0), interior_view(cy))
+        lmul!(2.0, cy); rmul!(cy, 0.5); axpby!(1.0, cx, 2.0, cy)
+        @test all(==(11.0), interior_view(cy))
     end
 
     @testset "contiguous-aware interior sum/dot/norm (SIMD over padded parent)" begin
@@ -189,11 +190,9 @@ using LinearAlgebra: dot, norm
 
     @testset "dots!: j inner products, one reduction" begin
         # Must equal j separate dot calls on every backend, and leave h[j+1:end] alone.
-        nthreads = max(1, Threads.nthreads())
         for (T, dims) in ((Float64, (12, 7)), (ComplexF64, (9, 8)))
             for u in Any[LocalHaloArray(T, dims, 1; boundary_condition=:periodic),
-                         ThreadedHaloArray(T, (dims[1], dims[2] ÷ 1), 1; dims=(1, 1), boundary_condition=:periodic),
-                         ThreadedHaloArray(T, (dims[1], dims[2]), 1; dims=(nthreads, 1), boundary_condition=:periodic)]
+                         LocalHaloArray(T, dims, 1; boundary_condition=:periodic, chunks=3, thread_backend=ThreadsBackend())]
                 j = 5
                 V = [similar(u) for _ in 1:j+1]
                 for v in V; fill_from_global_indices!(I -> rand(T), v); end
@@ -227,9 +226,9 @@ using LinearAlgebra: dot, norm
     @testset "sum widens narrow ints like Base (no overflow)" begin
         # The fast accumulator reduces in the add_sum-promoted type, so a sum of
         # Int8/Bool cells widens to Int (matching sum(::Array)) instead of
-        # overflowing in the element type — on every backend/tiling.
+        # overflowing in the element type — on one block and in chunks.
         for mk in (() -> LocalHaloArray(Int8, (4,), 0; boundary_condition=:repeating),
-                   () -> ThreadedHaloArray(Int8, (2,), 0; dims=(2,), boundary_condition=:repeating))
+                   () -> LocalHaloArray(Int8, (4,), 0; boundary_condition=:repeating, chunks=2, thread_backend=ThreadsBackend()))
             u = mk()
             for i in 1:4; u[i] = Int8(100); end
             s = sum(u)
@@ -247,11 +246,11 @@ using LinearAlgebra: dot, norm
         @test sum(big16) == 40000                            # > typemax(Int16)=32767
     end
 
-    @testset "init= is applied once, not per tile/rank" begin
+    @testset "init= is applied once, not per chunk/rank" begin
         # A commutative reduction seeds `init` once over the whole array, not
-        # once per tile (which returned 41 instead of 31 for two tiles).
+        # once per chunk (which would return 41 instead of 31 for two chunks).
         for mk in (() -> LocalHaloArray(Int, (6,), 0; boundary_condition=:repeating),
-                   () -> ThreadedHaloArray(Int, (3,), 0; dims=(2,), boundary_condition=:repeating))
+                   () -> LocalHaloArray(Int, (6,), 0; boundary_condition=:repeating, chunks=2, thread_backend=ThreadsBackend()))
             u = mk()
             for i in 1:6; u[i] = i; end
             @test mapreduce(identity, +, u; init=10) == 10 + 21   # not 20 + 21
@@ -259,7 +258,7 @@ using LinearAlgebra: dot, norm
             @test mapreduce(x -> x, *, u; init=2) == 2 * factorial(6)
             @test mapreduce(identity, +, u) == 21                 # no-init unchanged
         end
-        # Order-sensitive folds forward init into the (single-tile) fold: exact Base.
+        # Order-sensitive folds forward init into one fold over the block: exact Base.
         lu = LocalHaloArray(Int, (6,), 0; boundary_condition=:repeating)
         for i in 1:6; lu[i] = i; end
         @test mapfoldl(identity, -, lu; init=100) == foldl(-, 1:6; init=100)
@@ -295,8 +294,8 @@ using LinearAlgebra: dot, norm
 
     @testset "== compares interiors, ignores ghosts" begin
         for mk in (n -> LocalHaloArray(Float64, (n, 4), 1; boundary_condition=:periodic),
-                   n -> ThreadedHaloArray(Float64, (n ÷ 2, 4), 1;
-                       dims=(2, 1), boundary_condition=:periodic))
+                   n -> LocalHaloArray(Float64, (n, 4), 1; boundary_condition=:periodic,
+                       chunks=2, thread_backend=ThreadsBackend()))
             u = mk(6); v = mk(6)
             fill_from_global_indices!(I -> Float64(I[1] * I[2]), u)
             fill_from_global_indices!(I -> Float64(I[1] * I[2]), v)
@@ -312,8 +311,8 @@ using LinearAlgebra: dot, norm
     @testset "p-norm special cases match Base (p = 1, 3, ±Inf, 0)" begin
         vals = [3.0, -4.0, 0.0, 1.0, -2.0, 5.0]
         for u in Any[LocalHaloArray(Float64, (6,), 1; boundary_condition=:periodic),
-                     ThreadedHaloArray(Float64, (3,), 1;
-                         dims=(2,), boundary_condition=:periodic)]
+                     LocalHaloArray(Float64, (6,), 1; boundary_condition=:periodic,
+                         chunks=2, thread_backend=ThreadsBackend())]
             fill_from_global_indices!(I -> vals[I[1]], u)
             for p in (1, 3, Inf, -Inf, 0)   # -Inf = min |x|, 0 = count of nonzeros
                 @test norm(u, p) ≈ norm(vals, p)
@@ -322,19 +321,18 @@ using LinearAlgebra: dot, norm
     end
 end
 
-# `==` compares the cells, however the two arrays hold them: one storage, tiles
-# cut alike, tiles cut differently, one storage against tiles.
-@testset "== across kinds and tilings" begin
+# `==` compares the cells, however the two arrays hold and loop over them:
+# neither the halo widths nor the chunks enter.
+@testset "== across halo widths and chunks" begin
     f(I) = Float64(I[1] + 10I[2])
     l = LocalHaloArray(Float64, (8, 12), 1); wide = LocalHaloArray(Float64, (8, 12), (2, 3))
-    t1 = ThreadedHaloArray(Float64, (4, 12), 1; dims=(2, 1)); t2 = ThreadedHaloArray(Float64, (8, 4), 2; dims=(1, 3))
-    t3 = ThreadedHaloArray(Float64, (4, 12), 1; dims=(2, 1))
-    arrays = (l, wide, t1, t2, t3); foreach(u -> fill_from_global_indices!(f, u), arrays)
+    c3 = LocalHaloArray(Float64, (8, 12), 1; chunks=3, thread_backend=ThreadsBackend()); c4 = LocalHaloArray(Float64, (8, 12), 2; chunks=4)
+    arrays = (l, wide, c3, c4); foreach(u -> fill_from_global_indices!(f, u), arrays)
     @test all(x == y for x in arrays, y in arrays)
-    t2[3, 7] = -1.0                                                # one cell differs
-    @test all((x == t2) == (x === t2) && (t2 == x) == (x === t2) for x in arrays)
-    @test l != LocalHaloArray(Float64, (8, 11), 1) && t1 != ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 1))
-    a = LocalHaloArray(Float64, (4, 6), 1; leading_axes=2); b = ThreadedHaloArray(Float64, (2, 6), 1; dims=(2, 1), leading_axes=2)
+    c4[3, 7] = -1.0                                                # one cell differs
+    @test all((x == c4) == (x === c4) && (c4 == x) == (x === c4) for x in arrays)
+    @test l != LocalHaloArray(Float64, (8, 11), 1) && c3 != LocalHaloArray(Float64, (8, 11), 1; chunks=3)
+    a = LocalHaloArray(Float64, (4, 6), 1; leading_axes=2); b = LocalHaloArray(Float64, (4, 6), 1; leading_axes=2, chunks=2)
     foreach(u -> fill_from_global_indices!(I -> Float64(sum(I)), u), (a, b))
     @test a == b && b == a
     equal_allocations(x, y) = (x == y; @allocated(x == y))

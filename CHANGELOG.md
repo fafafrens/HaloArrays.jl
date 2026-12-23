@@ -24,9 +24,49 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The chunks share their storage and the library does not guard it: a face
   scatter and an in-place stencil must run colour by colour
   (`face_pairs(s, d, color)`, `interior_cells(s, color)`). Refused at
-  construction: more chunks than rows of cells along the last grid dimension;
-  arrays of one block loop, or fields of one collection, with different
-  chunks or thread backends.
+  construction: more chunks than rows of cells along the last grid dimension.
+  Arrays with different chunks or thread backends may share a block loop or a
+  collection: the first argument (the first field) says how the loop is cut.
+
+### Fixed
+- Broadcast with a plain array of the wrong length along the last grid
+  dimension (`u .= u .+ ones(24, 26)` on a 24×27 block): a longer array was
+  used silently, a shorter one threw a `BoundsError` after the first chunks had
+  been written. The shapes are checked once, before any chunk is assigned, and
+  the error is a `DimensionMismatch`. A plain-array operand no longer
+  allocates (416 B per call).
+
+### Removed
+- **Breaking:** `ThreadedHaloArray`, the array of shared-memory tiles, is
+  removed. Threads are used through chunks on one block of storage:
+
+  ```julia
+  # before: 2×2 tiles of 256×256
+  u = ThreadedHaloArray(Float64, (256, 256), 1; dims=(2, 2), boundary_condition=:periodic)
+  # now: one 512×512 block, its loops in 4 chunks on threads
+  u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic,
+                     chunks=4, thread_backend=ThreadsBackend())
+  ```
+
+  The size is that of the whole block, no longer of one tile. A kernel written
+  with `foreach_block` / `mapreduce_block` runs unchanged, with one difference:
+  tiles had their own storage, chunks share it, so a face scatter and an
+  in-place stencil must run colour by colour (`face_pairs(s, d, color)`,
+  `interior_cells(s, color)`). Gone with the type: `ThreadedCartesianTopology`,
+  `ThreadedHaloBackend`, `tile_size`, `tile_coordinates`, `neighbor_tile_id`,
+  the conversions between `LocalHaloArray` and `ThreadedHaloArray`, and the
+  `threads=` keyword of `synchronize_halo!`, `halo_exchange!` and
+  `boundary_condition!` (the halo refresh of one block has nothing to spread
+  over threads). `tile_count`, `tile_parent`, `tile_foreach`, `tile_mapreduce`
+  and `CellRanges(u, t)` remain and see one tile. The benchmark
+  `threaded_sync_variants.jl` is removed with the exchange it timed.
+- **Breaking:** names that only told three kinds of array apart are removed.
+  The backend trait `halo_backend(u)` with `AbstractHaloBackend`,
+  `LocalHaloBackend` and `MPIHaloBackend`: dispatch on the array type
+  (`LocalHaloArray`, `HaloArray`). The abstract types
+  `AbstractSerialHaloArray`, `AbstractDistributedHaloArray` (one subtype each;
+  both arrays are `AbstractSingleHaloArray`s) and `AbstractCartesianTopology`
+  (`CartesianTopology` is the topology).
 
 ### Changed
 - Examples, tutorials, benchmarks and the first pages of the manual use
@@ -37,8 +77,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   measured no slower serially (ideal hydro 128², 6 steps: 18.3 ms against
   21.7) and equal to the tiled array on threads (10.0 against 9.7 to 11.1 ms).
   `tutorials/threaded.jl` is rewritten around chunks. Benchmark options:
-  `--chunks=n` replaces `--tile-dims` (kept only by `ideal_hydro.jl`, which
-  times both, and by `threaded_sync_variants.jl`). The threaded reference
+  `--chunks=n` replaces `--tile-dims`. The threaded reference
   numbers in `benchmark/README.md` are still those of the tiled array; a
   same-day comparison there puts chunks within about 10 % of them.
 - Internal, no behaviour change: places that asked small per-kind helper

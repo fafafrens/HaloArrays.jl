@@ -10,7 +10,7 @@ functions take which. The working rules that follow from it are collected in
 ## The spaces
 
 Take a 1-D domain of 32 cells with halo width 2, split into four blocks (MPI
-ranks, or the tiles of a `ThreadedHaloArray`). The block that owns global cells
+ranks). The block that owns global cells
 9 to 16 sees its data as:
 
 ```
@@ -24,13 +24,13 @@ global           │ 9  10  11  12  13  14  15  16 │
 |:------|:---------|:--------|
 | **global** | the first cell of the whole domain | `size`, `axes`, `eachindex`, `u[I]`, [`fill_from_global_indices!`](@ref), [`global_index`](@ref) in a boundary rule, checkerboard colours, the array [`gather_haloarray`](@ref) returns |
 | **interior** (owned) | the first cell this block owns, ghosts excluded | [`interior_view`](@ref), [`interior_size`](@ref), [`interior_axes`](@ref), the input of [`interior_to_global_index`](@ref) |
-| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, [`tile_parent`](@ref), [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref) |
+| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, `tile_parent`, [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref) |
 | **launch** | the first work item of a kernel | `@index(Global, NTuple)`, the input of [`cell_index`](@ref) and [`cell_linear_index`](@ref) |
-| **tile** | the first tile of a [`ThreadedHaloArray`](@ref) | [`tile_parent`](@ref), [`tile_coordinates`](@ref), [`neighbor_tile_id`](@ref), the `tile` argument of every per-tile accessor |
+| **tile** | the one tile of a block | `tile_parent`, the `tile` argument of every per-tile accessor |
 
 On a [`LocalHaloArray`](@ref) the global and interior spaces coincide: the one
-block is the whole domain. On an MPI [`HaloArray`](@ref), and on each tile of a
-`ThreadedHaloArray`, they differ by the block's offset, and that offset is the
+block is the whole domain. On an MPI [`HaloArray`](@ref)
+they differ by the block's offset, and that offset is the
 only thing a block knows about the rest of the domain. The storage space is
 always the interior space shifted by the halo width.
 
@@ -75,7 +75,7 @@ The other global entry points are:
   `CartesianIndex` of the ghost cell being filled, for position-dependent
   conditions.
 - The checkerboard colour of a cell is its **global** parity
-  `mod(sum(I), 2)`, so red-black sweeps stay consistent across rank and tile
+  `mod(sum(I), 2)`, so red-black sweeps stay consistent across rank and chunk
   seams.
 - [`gather_haloarray`](@ref)`(u)` returns the global interior as one `Array`
   (on MPI: on the root rank only).
@@ -94,13 +94,12 @@ interior_size(u)              # its size, (nx_owned, ny_owned, …)
 interior_axes(u)              # its axes, 1-based
 ```
 
-On a `ThreadedHaloArray` the interior is **per tile**: `interior_view(u, t)`.
 A loop does not need it: the block that [`foreach_block`](@ref) passes gives
-the cells of its tile. On a
+its cells. On a
 collection, `interior_view` returns a container of views, one per field.
 
 [`interior_to_global_index`](@ref)`(u, I)` maps an interior index tuple to the
-global one, `interior_to_global_index(u, t, I)` does the same for tile `t`. The
+global one. The
 offset is constant per block, so compute it once outside a loop:
 
 ```julia
@@ -111,13 +110,12 @@ first = interior_to_global_index(u, ntuple(_ -> 1, ndims(u)))   # global index o
 
 The storage space is the padded block itself. A kernel reaches it as the
 [`HaloBlock`](@ref) that [`foreach_block`](@ref) passes, `s[I]`; the array
-underneath is `parent(u)` for a single-block array and
-[`tile_parent`](@ref)`(u, t)` for tile `t` of a `ThreadedHaloArray`. Interior
+underneath is `parent(u)`. Interior
 cell `k` sits at storage index `k .+ halo_width(u)`; ghost cells occupy the first
 and last `halo_width(u, d)` positions along axis `d`. [`halo_width`](@ref)`(u)`
 is a tuple with one width per dimension.
 
-An array of any backend can have a different width in each dimension, and
+An array of either backend can have a different width in each dimension, and
 width 0:
 
 ```julia
@@ -133,9 +131,8 @@ loops run over it, `size` and the global index count it, and reductions can
 remove it. A face loop along it is refused, because the two boundary faces of
 a face loop write into ghost cells: `interior_faces(ranges, 3)` throws for the
 array above, while the loops along dimensions 1 and 2 run as usual.
-Tiles and MPI ranks exchange nothing along a dimension of width 0: on a
-[`HaloArray`](@ref) no message is posted for its faces. A tile must still be at
-least as large as the width of each dimension.
+MPI ranks exchange nothing along a dimension of width 0: on a
+[`HaloArray`](@ref) no message is posted for its faces.
 
 This is where stencils live, because here a neighbour is just an offset and the
 ghosts make every neighbour read in-bounds:
@@ -204,20 +201,13 @@ For nearest-neighbour stencils, [`linear_cell_window`](@ref) gives a
 
 ## Tile
 
-A `ThreadedHaloArray` is a Cartesian grid of tiles, numbered `1:tile_count(u)`
-in column-major order of the grid. [`tile_coordinates`](@ref)`(u, t)` is the
-tile's position in that grid, [`tile_size`](@ref)`(u)` the owned cells per tile,
-and [`neighbor_tile_id`](@ref)`(u, t, dim, side)` the adjacent tile or `0` at a
-non-periodic domain edge. A tile's first owned cell has global index
-`(tile_coordinates(u, t) .- 1) .* tile_size(u) .+ 1`.
-
-The single-block kinds are a one-tile decomposition: `tile_count` is 1 and
-`tile_parent(u, 1)` is `parent(u)`. [`foreach_block`](@ref) is the loop over
-that decomposition, the same on every backend, and its kernel never sees the
-tile number:
+A `LocalHaloArray` and each rank of an MPI `HaloArray` is one tile:
+`tile_count``(u)` is 1 and `tile_parent(u, 1)` is `parent(u)`.
+[`foreach_block`](@ref) is the loop, the same on every backend, and its kernel
+never sees the tile number:
 
 ```julia
-foreach_block(u) do s                      # one block per tile
+foreach_block(u) do s                      # the block, or one chunk of its cells
     for I in interior_cells(s)
         # s[I], s[I + e1], …; global_index(s, I) for the position in the domain
     end
@@ -231,8 +221,8 @@ Every per-tile accessor takes the tile as its last argument: `interior_view(u,
 t)`, `edge_view(u, side, dim, t)`, `tile_parent(u, t)`. Site access is the
 exception: it takes the storage of the tile, `siteview(tile_parent(state, t),
 I)`. A coupled boundary
-condition receives `tile` from the driver, `nothing` for a whole block and the
-tile id on a threaded field, and forwards it as it is.
+condition receives `tile` from the driver, always `nothing`, and forwards it
+as it is.
 
 ## Face coordinates in a boundary rule
 
@@ -272,12 +262,11 @@ the global spatial index and returning one value per field.
 |:----------|:----|
 | interior → storage | add `halo_width(u)`, coordinate by coordinate; [`interior_range`](@ref)`(u)` is the whole interior in storage coordinates |
 | storage → interior | subtract `halo_width(u)` |
-| interior → global | [`interior_to_global_index`](@ref)`(u, I)`, or `(u, t, I)` for tile `t` |
+| interior → global | [`interior_to_global_index`](@ref)`(u, I)` |
 | global → interior | `I .- first .+ 1` with `first = interior_to_global_index(u, (1, …, 1))`; `eachindex(u)` lists the global indices this block owns |
 | global → storage | `u[I]` does it for one owned cell; in a loop compute `offset = first .- 1 .- halo_width(u)` once and index `parent(u)` at `I .- offset` |
 | launch → storage | [`cell_index`](@ref)`(region, J)`, [`cell_linear_index`](@ref)`(window, J)`, [`cell_coordinates`](@ref)`(window, J)` |
 | launch → global | [`global_cell_index`](@ref)`(region, J)`, inside a kernel |
-| tile → global | `(tile_coordinates(u, t) .- 1) .* tile_size(u)` is the tile's global offset |
 | ghost cell → global | [`global_index`](@ref)`(u)` inside a rule |
 
 ## What scalar indexing accepts
@@ -299,7 +288,7 @@ alternative named in the error.
 | form | why | instead |
 |:-----|:----|:--------|
 | `u[3]`, linear indexing of an N-d array | would route generic code through a slow scalar path, and is ill-defined across ranks | `interior_view(u)[3]`, or loop `CartesianIndices(interior_view(u))` (interior) or `eachindex(u)` (global, valid in `u[I]`) |
-| `u[:]`, `u[:, 1]`, `u[1:2, :]`, slices | would materialise cross-rank or cross-tile data cell by cell | slice the view, `interior_view(u)[:, 1]`, or [`gather_haloarray`](@ref)`(u)` for the true global array |
+| `u[:]`, `u[:, 1]`, `u[1:2, :]`, slices | would materialise cross-rank data cell by cell | slice the view, `interior_view(u)[:, 1]`, or [`gather_haloarray`](@ref)`(u)` for the true global array |
 
 Everything performance-relevant, broadcast, reductions, `dot` and `norm`, the
 BLAS-1 updates, is specialised and never touches scalar indexing, so these
@@ -308,9 +297,8 @@ restrictions only surface in hand-written loops over the array itself.
 ## Plain arrays in a broadcast
 
 The same global-versus-local rule governs a plain-array operand in an in-place
-broadcast, `u .= u .+ g`. On the shared-memory backends a plain operand is
-indexed by **global** interior coordinates: a `ThreadedHaloArray` hands each
-tile a view of its own global window, with the usual size-1 expansion per
+broadcast, `u .= u .+ g`. On a `LocalHaloArray` a plain operand is
+indexed by **global** interior coordinates, with the usual size-1 expansion per
 dimension. On a distributed `HaloArray` a plain operand must be **owned-size**,
 shaped like `interior_view(u)`: a global-shaped operand would require every
 rank to hold the whole array or an implicit scatter. Distribute global data

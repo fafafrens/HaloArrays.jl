@@ -16,9 +16,6 @@ self1d = CartesianTopology(MPI.COMM_SELF, (1,); periodic=(true,))
     v = LocalHaloArray((Int32(3), Int32(2)), Int8(1); storage=sevens)      # Float64 default, Int normalization
     @test eltype(v) === Float64 && halo_width(v) == (1, 1) && size(v) == (3, 2) && all(==(7.0), parent(v))
 
-    t = ThreadedHaloArray(Float32, (2,), 1; dims=(2,), boundary_condition=:periodic, storage=sevens)
-    @test all(tile -> tile == fill(7.0f0, 4), t.data) && tile_count(t) == 2
-
     h = HaloArray(Float32, (3,), 1, self1d; boundary_condition=:periodic, storage=sevens)
     @test parent(h) == fill(7.0f0, 5) && eltype(h) === Float32
     hd = HaloArray((3,), 1, self1d; boundary_condition=:periodic)           # Float64 forwarder, positional topology
@@ -37,8 +34,6 @@ end
     @test (@inferred halo_width(u)) === (2, 2)
     @test halo_width(LocalHaloArray((Int32(3), Int32(2)), (Int8(1), Int8(1)))) === (1, 1)
 
-    t = ThreadedHaloArray(Float64, (4, 6), (1, 1); dims=(2, 1), boundary_condition=:periodic)
-    @test halo_width(t) === (1, 1) && halo_width(t, 2) === 1
     h = HaloArray(Float64, (3,), (1,), self1d; boundary_condition=:periodic)
     @test halo_width(h) === (1,) && halo_width(h, 1) === 1
     @test halo_width(HaloArray(fill(1.0, 5), (1,), self1d, :periodic)) === (1,)
@@ -49,9 +44,7 @@ end
 
     # a tuple of the wrong length has no method; a negative width is refused
     @test_throws MethodError LocalHaloArray(Float64, (4, 6), (1, 1, 1))
-    @test_throws MethodError ThreadedHaloArray(Float64, (4, 6), (1,); dims=(1, 1))
     @test_throws ArgumentError LocalHaloArray(Float64, (4, 6), (1, -1))
-    @test_throws ArgumentError ThreadedHaloArray(Float64, (4, 6), (1, -1); dims=(1, 1))
     @test_throws ArgumentError HaloArray(Float64, (4, 6), (1, -1),
         CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(false, false)))
 
@@ -65,9 +58,9 @@ end
     @test propertynames(s) == (:a, :b) && parent(s.a) == fill(7.0f0, 5) && eltype(s) === Float32
     sd = MultiHaloArray(LocalHaloArray, (3,), 1; boundary_conditions=(a=:periodic, b=:repeating))
     @test eltype(sd) === Float64 && sd.b.boundary_condition[1][1] isa Repeating
-    th = MultiHaloArray(ThreadedHaloArray, (2,), 1; dims=(2,), fields=(:a,), boundary_condition=:periodic,
-                        thread_backend=SerialBackend(), storage=sevens)
-    @test thread_backend(th.a) isa SerialBackend && all(==(7.0), th.a.data[2])
+    th = MultiHaloArray(LocalHaloArray, (4,), 1; fields=(:a,), boundary_condition=:periodic,
+                        chunks=2, thread_backend=ThreadsBackend(), storage=sevens)
+    @test thread_backend(th.a) isa ThreadsBackend && length(PerBlock(identity, th)) == 2 && all(==(7.0), parent(th.a))
     m = MultiHaloArray(HaloArray, Float64, (3,), 1, self1d; fields=(:a, :b), boundary_condition=:periodic)
     @test m.a isa HaloArray && m.a.topology === self1d
     @test_throws ArgumentError MultiHaloArray(LocalHaloArray, Float64, (3,), 1)   # neither fields nor boundary_conditions

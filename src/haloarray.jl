@@ -27,8 +27,8 @@ struct Dirichlet{T} <: AbstractBoundaryCondition; value::T; end
 ```
 
 The same method runs on every backend: a loop over the face on the CPU, a
-kernel on GPU storage (through the KernelAbstractions extension), per tile on a
-[`ThreadedHaloArray`](@ref), on the physical faces of an MPI [`HaloArray`](@ref).
+kernel on GPU storage (through the KernelAbstractions extension), on the
+physical faces of an MPI [`HaloArray`](@ref).
 Rules read interior cells only, so the fill is order-free. Two conditions are
 not rules: [`NoBoundaryCondition`](@ref) (leave the ghosts alone) and the
 coupled conditions ([`apply_coupled_bc!`](@ref), several fields at once).
@@ -84,7 +84,7 @@ Polynomial extrapolation into the ghost cells: along the boundary normal, each
 ghost cell takes the value of the polynomial of degree `order` through the
 `order + 1` interior cells nearest the wall (open or outflow boundaries,
 far-field edges). `Extrapolation(0)` is [`Repeating`](@ref); `Extrapolation(1)`
-continues the edge slope. The interior (on a threaded array, the tile) must hold
+continues the edge slope. The interior must hold
 at least `order + 1` cells along that dimension, or `synchronize_halo!` throws.
 The weights are integers, so integer arrays are extrapolated exactly. The order
 is a type parameter, `Extrapolation{order}`, so the stencil it lowers to is
@@ -114,7 +114,7 @@ A boundary condition from a per-cell function `f(u, k)` — the rule contract of
 global index) and `k` the ghost cell's distance from the wall; `f` returns the
 ghost value. A bare function in a boundary-condition tuple is wrapped
 automatically. It runs on every backend like a built-in — a loop on the CPU, a
-kernel on GPU storage, per tile, on the physical faces of an MPI `HaloArray`.
+kernel on GPU storage, on the physical faces of an MPI `HaloArray`.
 In a kernel `f` runs with its captures as kernel arguments: scalars, or arrays
 on the device — an array captured by `f` (a lookup table, an inflow profile)
 moves with the halo array under `adapt(CuArray, u)` and is converted to its
@@ -155,21 +155,12 @@ struct Dim{D}; end
 # unrolled at compile time by recursing on the dimension count. State is passed
 # positionally (no closure) and `f` is a named function (a singleton), so this
 # stays type-stable and allocation-free on every Julia version — the single
-# face-iteration primitive shared by the boundary, halo-exchange, and threaded
-# paths (replacing the per-site `ntuple(Val(N)) do D … end` / hand-rolled
-# recursions). Two arities: whole-array `f(x, Side, Dim)` and per-tile
-# `f(x, tile, Side, Dim)` — the same (Side, Dim) order as every public helper.
+# face-iteration primitive shared by the boundary and halo-exchange paths.
+# `f(x, Side, Dim)`: the same (Side, Dim) order as every public helper.
 @inline _foreach_face(f::F, x, ::Val{0}) where {F} = nothing
 @inline function _foreach_face(f::F, x, ::Val{D}) where {F,D}
     _foreach_face(f, x, Val(D - 1))
     f(x, Side(1), Dim(D)); f(x, Side(2), Dim(D))
-    return nothing
-end
-
-@inline _foreach_face(f::F, x, tile, ::Val{0}) where {F} = nothing
-@inline function _foreach_face(f::F, x, tile, ::Val{D}) where {F,D}
-    _foreach_face(f, x, tile, Val(D - 1))
-    f(x, tile, Side(1), Dim(D)); f(x, tile, Side(2), Dim(D))
     return nothing
 end
 
@@ -216,10 +207,10 @@ and applies the boundary condition at the physical domain edges.
   [`LocalHaloArray`](@ref): the loops over the block of each rank run in
   `chunks` pieces of its cells. The exchange between ranks is unchanged.
 
-See also [`LocalHaloArray`](@ref), [`ThreadedHaloArray`](@ref),
+See also [`LocalHaloArray`](@ref),
 [`halo_exchange!`](@ref); `gather_haloarray` to collect a global array on the root.
 """
-mutable struct HaloArray{T,N,A,Halo,Axes,B,BCondition,Topo,CS,L} <: AbstractDistributedHaloArray{T,N}
+mutable struct HaloArray{T,N,A,Halo,Axes,B,BCondition,Topo,CS,L} <: AbstractSingleHaloArray{T,N}
     data::A
     topology::Topo
     comm_state::CS
@@ -228,8 +219,6 @@ mutable struct HaloArray{T,N,A,Halo,Axes,B,BCondition,Topo,CS,L} <: AbstractDist
     boundary_condition::BCondition
     loop::L                          # chunks of the block of this rank, as on LocalHaloArray
 end
-
-@inline halo_backend(::Type{<:HaloArray}) = MPIHaloBackend()
 
 # ---- basic accessors --------------------------------------------------
 
@@ -254,9 +243,9 @@ halo_width(u, 1)    # 2
 
 #     size(u) -> dims   (the per-backend primitive behind Base.size)
 #
-# Size of the **whole** grid across all ranks / tiles (`interior_size .* topology.dims`).
+# Size of the **whole** grid across all ranks (`interior_size .* topology.dims`).
 # For [`LocalHaloArray`](@ref) it equals [`interior_size`](@ref); for [`HaloArray`](@ref)
-# (MPI) and [`ThreadedHaloArray`](@ref) it is larger than this rank's/tile's share.
+# (MPI) it is larger than this rank's share.
 function _global_size(halo::HaloArray{T,N}) where {T,N}
     local_interior = interior_size(halo)
     dims = halo.topology.dims
@@ -277,13 +266,11 @@ function Base.eachindex(halo::HaloArray{T,N}) where {T,N}
     return CartesianIndices(ntuple(d -> lo[d]:(lo[d] + sz[d] - 1), Val(N)))
 end
 
-# Global index of a block's first interior cell `(1,…,1)`: the rank / tile
+# Global index of a block's first interior cell `(1,…,1)`: the rank
 # offset, UNCHECKED — an empty block (a zero-extent rank of an uneven
 # decomposition) still has an origin, and the boundary fill reads it before its
 # "nothing to fill" early-out. `interior_to_global_index` is this plus the
-# bounds check. The tile argument is ignored by the single-block kinds and
-# required by a ThreadedHaloArray (threaded_haloarray.jl): without it the
-# first tile's origin would silently stand in for the whole array's.
+# bounds check. The tile argument is ignored.
 @inline function _block_origin(halo::HaloArray{T,N}, _) where {T,N}
     coords     = halo.topology.cart_coords
     owned_dims = interior_size(halo)
@@ -292,7 +279,7 @@ end
 
 # Global CartesianIndex of the first ghost cell (`ghost_view(·,s,d[,tile])[1]`)
 # on the (side, dim) face — the ghost analog of `interior_to_global_index`,
-# for every single-block kind and for a ThreadedHaloArray tile: the block's
+# for every single-block kind: the block's
 # first interior cell, moved outside the interior along `dim` (`1-hw` on the
 # low side, `n+1` on the high side). `ghost[J]` then maps to `origin - oneunit + J`.
 @inline function ghost_origin(halo::AbstractSingleHaloArray{T,N}, ::Side{S}, ::Dim{D},
@@ -386,9 +373,8 @@ A view of the band of interior cells, as wide as the halo of `dim`, adjacent to 
 interior edge a boundary condition reads. Paired with [`ghost_view`](@ref)
 (same shape) when writing a boundary condition.
 
-For a [`ThreadedHaloArray`](@ref) pass the tile id as the last argument;
-`tile = nothing` means the whole array, so one coupled-BC method can pass its
-`tile` straight through on every backend.
+`tile = nothing` means the whole array: a coupled-BC method passes its
+`tile` argument straight through.
 """
 function edge_view end
 
@@ -427,7 +413,7 @@ function make_send_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where 
 end
 
 # ---- per-block interior size of a `similar` with global `dims` ----------------
-# `grid` is the block grid (ranks or tiles per dimension).
+# `grid` is the block grid (ranks per dimension).
 function _global_to_block_dims(halo::AbstractSingleHaloArray{T,N}, grid::NTuple{N,Int},
         dims::NTuple{M,<:Integer}) where {T,N,M}
     M == N || throw(DimensionMismatch("$(nameof(typeof(halo))) similar dims must have $N dimensions"))

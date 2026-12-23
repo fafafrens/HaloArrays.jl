@@ -18,7 +18,7 @@ using HaloArrays
 #     dependency; poisson/cg_fused.jl has no such dependency and IS run)
 #
 # Gated by HALOARRAYS_RUN_EXAMPLE_TESTS (see runtests.jl); the dedicated CI job
-# runs it with JULIA_NUM_THREADS=2 so the threaded examples exercise >1 tile.
+# runs it with JULIA_NUM_THREADS=2 so the threaded examples run more than one chunk.
 # ============================================================
 
 const EXAMPLES_DIR = joinpath(@__DIR__, "..", "examples")
