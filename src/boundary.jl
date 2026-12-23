@@ -529,24 +529,17 @@ to_bc(::Val{:noboundary})     = NoBoundaryCondition()
 to_bc(::Val{s}) where {s}     = throw(ArgumentError("Unknown boundary condition symbol: :$s"))
 to_bc(x)                      = throw(ArgumentError("Invalid boundary_condition: $x"))
 
-function normalize_one_dim(bc_dim)
-    if bc_dim isa Tuple && length(bc_dim) == 2
-        return (to_bc(bc_dim[1]), to_bc(bc_dim[2]))
-    else
-        return (to_bc(bc_dim), to_bc(bc_dim))
-    end
-end
+# One dimension: a `(low, high)` pair, or one condition for both faces.
+normalize_one_dim(bc::Tuple{Any,Any}) = (to_bc(bc[1]), to_bc(bc[2]))
+normalize_one_dim(bc) = (to_bc(bc), to_bc(bc))
 
-function normalize_boundary_condition(bc, N::Int)
-    if bc isa Tuple
-        length(bc) == N ||
-            throw(ArgumentError("Boundary condition tuple length $(length(bc)) != $N"))
-        return ntuple(i -> normalize_one_dim(bc[i]), N)
-    else
-        bc_concrete = to_bc(bc)
-        return ntuple(_ -> (bc_concrete, bc_concrete), N)
-    end
+# All dimensions: a tuple with one entry per dimension, or one condition for every face.
+function normalize_boundary_condition(bc::Tuple, N::Int)
+    length(bc) == N ||
+        throw(ArgumentError("Boundary condition tuple length $(length(bc)) != $N"))
+    return ntuple(i -> normalize_one_dim(bc[i]), N)
 end
+normalize_boundary_condition(bc, N::Int) = ntuple(_ -> normalize_one_dim(bc), N)
 
 function infer_periodicity(boundary_condition::NTuple{N,NTuple{2,AbstractBoundaryCondition}}) where {N}
     ntuple(i -> boundary_condition[i][1] isa Periodic && boundary_condition[i][2] isa Periodic, Val(N))

@@ -321,3 +321,22 @@ using LinearAlgebra: dot, norm
         end
     end
 end
+
+# `==` compares the cells, however the two arrays hold them: one storage, tiles
+# cut alike, tiles cut differently, one storage against tiles.
+@testset "== across kinds and tilings" begin
+    f(I) = Float64(I[1] + 10I[2])
+    l = LocalHaloArray(Float64, (8, 12), 1); wide = LocalHaloArray(Float64, (8, 12), (2, 3))
+    t1 = ThreadedHaloArray(Float64, (4, 12), 1; dims=(2, 1)); t2 = ThreadedHaloArray(Float64, (8, 4), 2; dims=(1, 3))
+    t3 = ThreadedHaloArray(Float64, (4, 12), 1; dims=(2, 1))
+    arrays = (l, wide, t1, t2, t3); foreach(u -> fill_from_global_indices!(f, u), arrays)
+    @test all(x == y for x in arrays, y in arrays)
+    t2[3, 7] = -1.0                                                # one cell differs
+    @test all((x == t2) == (x === t2) && (t2 == x) == (x === t2) for x in arrays)
+    @test l != LocalHaloArray(Float64, (8, 11), 1) && t1 != ThreadedHaloArray(Float64, (4, 6), 1; dims=(2, 1))
+    a = LocalHaloArray(Float64, (4, 6), 1; leading_axes=2); b = ThreadedHaloArray(Float64, (2, 6), 1; dims=(2, 1), leading_axes=2)
+    foreach(u -> fill_from_global_indices!(I -> Float64(sum(I)), u), (a, b))
+    @test a == b && b == a
+    equal_allocations(x, y) = (x == y; @allocated(x == y))
+    @test equal_allocations(l, wide) == 0
+end
