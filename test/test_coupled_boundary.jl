@@ -5,13 +5,13 @@ using HaloArrays
 # field's interior edge. This cannot be expressed as an independent per-field BC,
 # which is exactly the case the coupled hook exists for.
 #
-# ONE method for every kind of field; `tile` is passed straight through to
-# edge_view/ghost_view (`nothing` on Local/MPI fields).
+# ONE method for every kind of field: a side and a dimension, handed on to
+# edge_view/ghost_view.
 struct SwapBC <: AbstractCoupledBoundaryCondition end
-function HaloArrays.apply_coupled_bc!(::SwapBC, state, s::Side{S}, d::Dim{D}, tile) where {S,D}
+function HaloArrays.apply_coupled_bc!(::SwapBC, state, s::Side{S}, d::Dim{D}) where {S,D}
     a, b = eachfield(state)
-    ghost_view(a, s, d, tile) .= edge_view(b, s, d, tile)
-    ghost_view(b, s, d, tile) .= edge_view(a, s, d, tile)
+    ghost_view(a, s, d) .= edge_view(b, s, d)
+    ghost_view(b, s, d) .= edge_view(a, s, d)
     return nothing
 end
 
@@ -69,6 +69,8 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
     @testset "helpers + unimplemented error" begin
         u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:noboundary)
         @test is_physical_boundary(u, Side(1), Dim(1))   # local edges are always physical
+        @test_throws MethodError ghost_view(u, Side(1), Dim(1), nothing)   # a side and a dimension: no tile argument
+        @test_throws MethodError edge_view(u, Side(1), Dim(1), nothing)
 
         state = MultiHaloArray(LocalHaloArray, Float64, (4,), 1; fields=(:a, :b),
             boundary_condition=((:noboundary, :noboundary),))

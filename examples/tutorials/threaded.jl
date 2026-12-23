@@ -56,7 +56,6 @@ u = LocalHaloArray(Float64, (nx,), 1; boundary_condition=:periodic,
 
 println("size           : ", size(u))
 println("storage_size   : ", storage_size(u))      # one array: nx + 2 ghosts
-println("tile_count     : ", tile_count(u))        # 1: there are no tiles
 println("thread_backend : ", thread_backend(u))
 println("chunks         : ", length(PerBlock(identity, u)))
 

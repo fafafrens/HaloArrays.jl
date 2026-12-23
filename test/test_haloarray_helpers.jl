@@ -198,15 +198,11 @@ end
     @testset "conservative face loop with sitevector / siteview" begin
         nx = 5
         flux(L, R) = 0.5 * (L + R)
-        # The loop of the manual, on every backend: one tile storage lookup,
+        # The loop of the manual, on every backend: one kernel on a block,
         # sitevector to read both sides of a face, siteview to scatter.
         function flux_divergence!(du, u, scale)
-            fr = FaceRanges(u)
-            tile_foreach(u) do t
-                s, d = tile_parent(u, t), tile_parent(du, t)
-                e = unit_vector(fr, 1)
-                @inbounds for IL in interior_faces(fr, 1)
-                    IR = IL + e
+            foreach_block(du, u) do d, s
+                @inbounds for (IL, IR) in face_pairs(s, 1)
                     F  = scale * flux(sitevector(s, IL), sitevector(s, IR))
                     siteview(d, IL) .-= F
                     siteview(d, IR) .+= F
@@ -260,7 +256,7 @@ end
         @test length(color0_ranges) == 2
         @test length(color1_ranges) == 2
         # Subranges are generated in storage coordinates (color shifted by the
-        # tile's parity offset); this local array has offset 0, so color 0 is the
+        # block's parity offset); this local array has offset 0, so color 0 is the
         # storage-even set and its subranges come out in storage-mask order.
         @test collect(color0_ranges[1]) == collect(CartesianIndices((2:2:4, 2:2:6)))
         @test collect(color0_ranges[2]) == collect(CartesianIndices((3:2:5, 3:2:5)))
@@ -562,12 +558,12 @@ end
     @testset "global_cell_index: position in the whole domain, from a launch index" begin
         # every window type gives the global index of interior_to_global_index for
         # the cell it maps to
-        function check_global(u, tile_id)
+        function check_global(u)
             h = halo_width(u)
-            cr = CellRanges(u, tile_id)
-            data = tile_parent(u, tile_id)
+            cr = CellRanges(u)
+            data = parent(u)
             N = ndims(data)
-            expected(I) = interior_to_global_index(u, tile_id, Tuple(I) .- h)
+            expected(I) = interior_to_global_index(u, Tuple(I) .- h)
             cw = interior_cell_window(cr)
             lw = linear_cell_window(cr, data)
             seen = Set{NTuple{N,Int}}()
@@ -605,11 +601,11 @@ end
 
         for (dims, halo) in (((4,), 1), ((4, 5), 1), ((3, 4, 5), 2))
             u = LocalHaloArray(Float64, dims, halo; boundary_condition=:repeating)
-            @test check_global(u, 1) == Set(Tuple.(CartesianIndices(dims)))
+            @test check_global(u) == Set(Tuple.(CartesianIndices(dims)))
         end
         # collections share the geometry of their fields
         m = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
-        wm = linear_cell_window(CellRanges(m), tile_parent(m, 1).a)
+        wm = linear_cell_window(CellRanges(m), parent(m.a))
         @test global_cell_index(wm, (2, 3)) == (2, 3)
         # unsigned index types: the offset of the first block is negative (minus the
         # halo width) and is stored modulo the index type; the global index is exact
@@ -697,12 +693,15 @@ end
         @test collect(interior_view(x)) == [1.0, 2.0, 3.0, 4.0]
     end
 
-    @testset "an array is a one-tile decomposition" begin
-        # tile_count/tile_parent degenerate so a per-tile kernel
-        # (`for t in 1:tile_count(u); tile_parent(u, t)`) is backend-agnostic.
+    @testset "an array is one block of storage" begin
+        # The storage a block loop hands to its kernel: the padded array of a
+        # single array, the padded arrays of the fields of a collection.
         u = LocalHaloArray(Float64, (5,), 1; boundary_condition=:periodic)
-        @test tile_count(u) == 1
-        @test tile_parent(u, 1) === parent(u)
+        @test (@inferred HaloArrays._block_storage(u)) === parent(u)
+        @test mapreduce_block(s -> parent(s) === parent(u), &, u)
+        m = MultiHaloArray((; a = u, b = similar(u)))
+        @test (@inferred HaloArrays._block_storage(m)) === (; a = parent(m.a), b = parent(m.b))
+        @test mapreduce_block(s -> parent(s) === HaloArrays._block_storage(m), &, m)
     end
 
     @testset "mutating drivers return their array on every backend" begin

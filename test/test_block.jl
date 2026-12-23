@@ -16,13 +16,12 @@ using Random
             end
         end
     end
+    # the same by hand, on the storage and the ranges of the whole array
     function lap_peel!(du, u)
-        tile_foreach(u) do t
-            s, d = tile_parent(u, t), tile_parent(du, t)
-            e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
-            @inbounds for I in interior_cells(CellRanges(u, t))
-                d[I] = s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]
-            end
+        s, d = parent(u), parent(du)
+        e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
+        @inbounds for I in interior_cells(CellRanges(u))
+            d[I] = s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]
         end
     end
     function fv_pairs!(du, u)
@@ -76,20 +75,18 @@ using Random
     end
     function fv_peel!(du, u)
         fr = FaceRanges(u)
-        tile_foreach(u) do t
-            s, d = tile_parent(u, t), tile_parent(du, t)
-            for dim in 1:2
-                e = unit_vector(fr, dim)
-                @inbounds for IL in interior_faces(fr, dim)
-                    IR = IL + e
-                    F = flux(sitevector(s, IL), sitevector(s, IR))
-                    siteview(d, IL) .-= F
-                    siteview(d, IR) .+= F
-                end
+        s, d = HaloArrays._block_storage(u), HaloArrays._block_storage(du)
+        for dim in 1:2
+            e = unit_vector(fr, dim)
+            @inbounds for IL in interior_faces(fr, dim)
+                IR = IL + e
+                F = flux(sitevector(s, IL), sitevector(s, IR))
+                siteview(d, IL) .-= F
+                siteview(d, IR) .+= F
             end
         end
     end
-    zero_storage!(x) = foreach(t -> foreach(a -> fill!(a, 0), _arrays(tile_parent(x, t))), 1:tile_count(x))
+    zero_storage!(x) = foreach(a -> fill!(a, 0), _arrays(HaloArrays._block_storage(x)))
     _arrays(a::AbstractArray{<:Number}) = (a,)
     _arrays(t::Union{Tuple,NamedTuple}) = mapreduce(_arrays, (a, b) -> (a..., b...), t)
 
@@ -106,7 +103,7 @@ using Random
         @test gather_haloarray(d1) == gather_haloarray(d2)
         @test any(!=(0), gather_haloarray(d1))
 
-        # global position and a reduction, no tile number
+        # global position and a reduction, from the block
         foreach_block(d1) do b
             for I in interior_cells(b)
                 g = global_index(b, I)
@@ -156,53 +153,55 @@ using Random
 
     @testset "what a block exposes" begin
         m = MultiHaloArray(LocalHaloArray, Float64, (8, 6), 2; fields=(:rho, :mx), boundary_condition=:periodic)
-        tile_foreach(m) do t
-            cells = CellRanges(m, t)
-            b = HaloBlock(tile_parent(m, t), cells)
-            @test parent(b) === tile_parent(m, t)
-            @test CellRanges(b) === cells
-            @test interior_cells(b) == interior_cells(cells)
-            @test interior_cells(b, 0) == interior_cells(cells, 0) && interior_cells(b, 1) == interior_cells(cells, 1)
-            fr = FaceRanges(m)
-            for dim in 1:2
-                @test interior_faces(b, dim) == interior_faces(fr, dim)
-                @test interior_faces(b, Dim(dim)) == interior_faces(fr, dim)
-                @test interior_faces(b, dim, 1) == interior_faces(fr, dim, 1)
-                @test unit_vector(b, dim) == unit_vector(fr, dim) == unit_vector(b, Dim(dim))
-                # the faces as pairs of cells: same faces, same order, the upper cell one step on
-                e = unit_vector(b, dim)
-                @test collect(face_pairs(b, dim)) == [(IL, IL + e) for IL in interior_faces(b, dim)]
-                @test collect(face_pairs(b, Dim(dim), 1)) == [(IL, IL + e) for IL in interior_faces(b, dim, 1)]
-                @test collect(face_pairs(fr, dim)) == collect(face_pairs(b, dim))
-                @test eltype(face_pairs(b, dim)) == typeof(first(face_pairs(b, dim)))
-                @test length(face_pairs(b, dim)) == length(interior_faces(b, dim)) && size(face_pairs(b, dim)) == size(interior_faces(b, dim))
-                for w in (interior_face_window(b, dim), interior_face_window(b, dim, 0))
-                    J = CartesianIndex(ntuple(_ -> 1, length(Tuple(e))))
-                    @test face_pair(w, J) == (cell_index(w, J), cell_index(w, J) + e)
-                    @test face_pair(w, Tuple(J)) == map(Tuple, face_pair(w, J))
-                end
-                @test interior_face_window(b, dim) == interior_face_window(fr, dim)
-                @test interior_face_window(b, dim, 0) == interior_face_window(fr, dim, 0)
-            end
-            @test unit_vector(b) == unit_vector(fr)
-            @test FaceRanges(b).faces == fr.faces
-            @test interior_cell_window(b) == interior_cell_window(cells)
-            @test interior_cell_window(b, 1) == interior_cell_window(cells, 1)
-            @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, 0, 2)
-            @test linear_cell_window(b) == linear_cell_window(cells, tile_parent(m.rho, t))
-            @test linear_cell_window(b, 1) == linear_cell_window(cells, tile_parent(m.rho, t), 1)
-            @test propertynames(b) == (:rho, :mx)
-            @test parent(b.rho) === tile_parent(m.rho, t) && parent(b.mx) === tile_parent(m.mx, t)
-            @test map(parent, Tuple(eachfield(b))) == Tuple(tile_parent(m, t))
-            I = first(interior_cells(b))
-            @test Tuple(global_index(b, I)) == interior_to_global_index(m.rho, t, (1, 1))
-            b.rho[I] = 3.0; b.mx[I] = 4.0
-            @test sitevector(b, I) === SVector(3.0, 4.0)
-            siteview(b, I) .+= SVector(1.0, 1.0)
-            @test b.rho[I] == 4.0 && b.mx[I] == 5.0
-            @test sitevector(b, LinearIndices(parent(b.rho))[I]) === SVector(4.0, 5.0)
-            @test occursin("HaloBlock", repr(b))
+        storage = HaloArrays._block_storage(m)           # the padded arrays of the fields, by name
+        cells = CellRanges(m)
+        b = HaloBlock(storage, cells)
+        @test parent(b) === storage
+        foreach_block(m) do s                                     # the block of the loop: the same storage, the same cells
+            @test parent(s) === storage && CellRanges(s) === cells
         end
+        @test CellRanges(b) === cells
+        @test interior_cells(b) == interior_cells(cells)
+        @test interior_cells(b, 0) == interior_cells(cells, 0) && interior_cells(b, 1) == interior_cells(cells, 1)
+        fr = FaceRanges(m)
+        for dim in 1:2
+            @test interior_faces(b, dim) == interior_faces(fr, dim)
+            @test interior_faces(b, Dim(dim)) == interior_faces(fr, dim)
+            @test interior_faces(b, dim, 1) == interior_faces(fr, dim, 1)
+            @test unit_vector(b, dim) == unit_vector(fr, dim) == unit_vector(b, Dim(dim))
+            # the faces as pairs of cells: same faces, same order, the upper cell one step on
+            e = unit_vector(b, dim)
+            @test collect(face_pairs(b, dim)) == [(IL, IL + e) for IL in interior_faces(b, dim)]
+            @test collect(face_pairs(b, Dim(dim), 1)) == [(IL, IL + e) for IL in interior_faces(b, dim, 1)]
+            @test collect(face_pairs(fr, dim)) == collect(face_pairs(b, dim))
+            @test eltype(face_pairs(b, dim)) == typeof(first(face_pairs(b, dim)))
+            @test length(face_pairs(b, dim)) == length(interior_faces(b, dim)) && size(face_pairs(b, dim)) == size(interior_faces(b, dim))
+            for w in (interior_face_window(b, dim), interior_face_window(b, dim, 0))
+                J = CartesianIndex(ntuple(_ -> 1, length(Tuple(e))))
+                @test face_pair(w, J) == (cell_index(w, J), cell_index(w, J) + e)
+                @test face_pair(w, Tuple(J)) == map(Tuple, face_pair(w, J))
+            end
+            @test interior_face_window(b, dim) == interior_face_window(fr, dim)
+            @test interior_face_window(b, dim, 0) == interior_face_window(fr, dim, 0)
+        end
+        @test unit_vector(b) == unit_vector(fr)
+        @test FaceRanges(b).faces == fr.faces
+        @test interior_cell_window(b) == interior_cell_window(cells)
+        @test interior_cell_window(b, 1) == interior_cell_window(cells, 1)
+        @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, 0, 2)
+        @test linear_cell_window(b) == linear_cell_window(cells, parent(m.rho))
+        @test linear_cell_window(b, 1) == linear_cell_window(cells, parent(m.rho), 1)
+        @test propertynames(b) == (:rho, :mx)
+        @test parent(b.rho) === parent(m.rho) && parent(b.mx) === parent(m.mx)
+        @test map(parent, Tuple(eachfield(b))) == Tuple(storage)
+        I = first(interior_cells(b))
+        @test Tuple(global_index(b, I)) == interior_to_global_index(m.rho, (1, 1))
+        b.rho[I] = 3.0; b.mx[I] = 4.0
+        @test sitevector(b, I) === SVector(3.0, 4.0)
+        siteview(b, I) .+= SVector(1.0, 1.0)
+        @test b.rho[I] == 4.0 && b.mx[I] == 5.0
+        @test sitevector(b, LinearIndices(parent(b.rho))[I]) === SVector(4.0, 5.0)
+        @test occursin("HaloBlock", repr(b))
         # nested collections nest their blocks
         a() = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
         nested = MultiHaloArray((; p=a(), q=MultiHaloArray((; x=a(), y=a()))))
@@ -275,17 +274,15 @@ using Random
             g = cell_geometry(u, axes2; system=sys)
             fill_from_global_indices!(I -> 1.0 * I[1] + 0.1I[2], u); synchronize_halo!(u)
 
-            # every metric helper, against the form on the array (`nothing`: its one tile)
+            # every metric helper on the geometry of a block, against the form on the array
             same = Ref(true)
-            tile = nothing
-            for t in 1:tile_count(u)
-                gb = HaloArrays._block(g, CellRanges(u, t), t)
-                for I in interior_cells(CellRanges(u, t))
-                    same[] &= cell_center(gb, I) == cell_center(g, I, tile) && cell_width(gb, I) == cell_width(g, I, tile) &&
-                              cell_volume(gb, I) == cell_volume(g, I, tile)
+            foreach_block(g) do gb
+                for I in interior_cells(gb)
+                    same[] &= cell_center(gb, I) == cell_center(g, I) && cell_width(gb, I) == cell_width(g, I) &&
+                              cell_volume(gb, I) == cell_volume(g, I)
                     for D in (Dim(1), Dim(2))
-                        same[] &= face_area(gb, D, I) == face_area(g, D, I, tile) && face_center(gb, D, I) == face_center(g, D, I, tile) &&
-                                  face_distance(gb, D, I) == face_distance(g, D, I, tile) && face_normal(gb, D, I) == face_normal(g, D, I, tile)
+                        same[] &= face_area(gb, D, I) == face_area(g, D, I) && face_center(gb, D, I) == face_center(g, D, I) &&
+                                  face_distance(gb, D, I) == face_distance(g, D, I) && face_normal(gb, D, I) == face_normal(g, D, I)
                     end
                 end
             end
@@ -311,7 +308,7 @@ using Random
             first_name = first(propertynames(g))
             @test mapreduce_block(gb -> sum(I -> getproperty(gb, first_name)[I], interior_cells(parent(gb))), +, g) ≈
                   sum(getproperty(g, first_name))
-            @test occursin("of one block", sprint(show, HaloArrays._block(g, CellRanges(u, 1), 1)))
+            @test occursin("of one block", sprint(show, HaloArrays._block(g, CellRanges(u), 1)))
         end
 
         # the geometry of a block gives the loop regions of its block, and the

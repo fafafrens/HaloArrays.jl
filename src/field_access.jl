@@ -1,17 +1,8 @@
-# Local storage access: no halo exchange or intermediate field-container map.
-# `tile` selects the storage of the boundary fills and of `edge_view` /
-# `ghost_view`: nothing or `1`, the whole block.
-@inline _cell_storage(field::_SingleBlock, ::Nothing) = parent(field)
-Base.@propagate_inbounds function _cell_storage(field::AbstractSingleHaloArray, tile::Integer)
-    @boundscheck 1 <= tile <= tile_count(field) || throw(BoundsError(field, tile))
-    return tile_parent(field, tile)
-end
-
 # A halo array is, for site access, its storage: the entry converts once and
 # everything below is written on storage (see "The arrays of a site").
 """
     siteview(state, I::CartesianIndex)
-    siteview(tile_parent(state, tile), I)
+    siteview(storage, I)
     siteview(block::HaloBlock, I)
 
 Return a lazy, writable vector of all fields at local padded-storage index `I`,
@@ -29,17 +20,16 @@ There are three forms, and they give the same vector:
 
 - on the state, `siteview(state, I)`: a single-block array (`LocalHaloArray`,
   MPI `HaloArray`) or a collection of them;
-- on the storage of one tile, `siteview(tile_parent(state, t), I)`: what
-  [`tile_parent`](@ref) returns (a padded array, or a tuple or `NamedTuple` of
-  them; for a nested state take the sub-collection's entry,
-  `tile_parent(state, t).c`). The tile is looked up once, outside the loop;
-  this is the form for a tile loop on every backend;
-- on a block, `siteview(s, I)` inside [`foreach_block`](@ref).
+- on a block, `siteview(s, I)` inside [`foreach_block`](@ref): the form for
+  a kernel;
+- on storage, `siteview(parent(s), I)`: the padded array of a block, or the
+  tuple or `NamedTuple` of the arrays of its fields. This is what a launched
+  (GPU) kernel receives.
 
 `I` uses the storage coordinates of `interior_cells(CellRanges(state))`, including
 allocated halo cells. No communication occurs. Synchronize halos before reading
 ghost cells and refresh them after modifying interior values when subsequent
-stencils need them. On tile storage and on a block `I` may also be a linear
+stencils need them. On storage and on a block `I` may also be a linear
 storage index (see [`sitevector`](@ref)).
 
 Writes immediately modify the underlying fields. Use `copy(q)` for an independent
@@ -67,7 +57,7 @@ remains bounds-checked; `@inbounds` may elide those checks. Alias detection
 remains enabled.
 
 ```julia
-q = siteview(state, I)         # or siteview(tile_parent(state, t), I)
+q = siteview(state, I)         # or siteview(s, I) on a block
 copyto!(buffer, q)             # gather (any buffer of length(q))
 copyto!(q, buffer)             # scatter
 q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
@@ -116,7 +106,7 @@ Base.dataids(q::SiteView) =
 
 """
     sitevector(state, I::CartesianIndex) -> SVector{N}
-    sitevector(tile_parent(state, tile), I) -> SVector{N}
+    sitevector(storage, I) -> SVector{N}
     sitevector(block::HaloBlock, I) -> SVector{N}
 
 The `N` fields of `state` at local padded-storage index `I` as a **static
@@ -135,8 +125,7 @@ read each sub-collection, `sitevector(u.c, I)` and `sitevector(u.w, I)`;
 
 Compiles to one load per field, no allocation, the same code as writing
 `SVector{N}(siteview(state, I))` by hand. The index convention and the three
-forms are those of [`siteview`](@ref): the state form takes single-block
-arrays and collections of them. `@inbounds` at the call site elides the
+forms are those of [`siteview`](@ref). `@inbounds` at the call site elides the
 storage bounds checks.
 
 ```julia
@@ -145,20 +134,17 @@ F = flux(q)                    # static-array arithmetic, no allocation
 siteview(du, I) .-= F          # write back through the view
 ```
 
-The second form reads from the storage of one tile, resolved once with
-[`tile_parent`](@ref): the form for a tile loop that reads and writes, on every
-backend.
+A kernel reads and writes on its blocks:
 
 ```julia
-tile_foreach(u) do t
-    s, d = tile_parent(u, t), tile_parent(du, t)       # the tile, looked up once
-    @inbounds for I in interior_cells(CellRanges(u, t))
+foreach_block(du, u) do d, s
+    @inbounds for I in interior_cells(s)
         siteview(d, I) .= rhs(sitevector(s, I))
     end
 end
 ```
 
-On tile storage `I` may also be a linear storage index, as
+On storage and on a block `I` may also be a linear storage index, as
 [`cell_linear_index`](@ref) returns it, for both `sitevector` and `siteview`:
 one offset per cell serves every field, and a neighbour is at `i ± stride`
 ([`cell_strides`](@ref)). This is the form for a GPU kernel over a
@@ -177,7 +163,7 @@ Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex)
 # Site access is written on storage, in two forms:
 #
 #   - a tuple of arrays, one component per array: a single array, the fields of
-#     a collection, what `tile_parent(state, t)` and a block give;
+#     a collection, what a block holds;
 #   - one array with field axes, one component per entry along them (`_AxisSite`,
 #     at the end of this file).
 #

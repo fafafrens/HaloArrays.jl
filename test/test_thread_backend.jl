@@ -33,7 +33,7 @@ using StaticArrays: SVector
         @test thread_backend(u) === b
         @test thread_backend(similar(u)) === b   # propagated through similar
 
-        # reductions route through tile_mapreduce(thread_backend(u), …) over the chunks
+        # reductions route through mapreduce_chunk(thread_backend(u), …) over the chunks
         @test sum(u)         ≈ refsum
         @test maximum(u)     ≈ refmax
         @test minimum(u)     ≈ refmin
@@ -42,7 +42,7 @@ using StaticArrays: SVector
         @test all(>(-100), u) == refall
         @test dot(u, u)      ≈ refdot
 
-        # broadcast routes through tile_foreach(thread_backend(u), …) over the chunks
+        # broadcast routes through foreach_chunk(thread_backend(u), …) over the chunks
         v = similar(u)
         v .= u .* 2
         @test sum(v) ≈ 2 * refsum
@@ -50,9 +50,9 @@ using StaticArrays: SVector
 
         # backend forms (the interface a backend implements)
         acc = zeros(Int, 4)
-        tile_foreach(b, tile -> (acc[tile] = tile), 1:4)
+        HaloArrays.foreach_chunk(b, chunk -> (acc[chunk] = chunk), 1:4)
         @test acc == collect(1:4)
-        @test tile_mapreduce(b, tile -> 2 * tile, +, 1:4) == 2 * sum(1:4)
+        @test HaloArrays.mapreduce_chunk(b, chunk -> 2 * chunk, +, 1:4) == 2 * sum(1:4)
 
         # array-level forms: the block loops run each chunk once on the array's backend
         numbers = PerBlock(identity, u)
@@ -73,15 +73,15 @@ using StaticArrays: SVector
     # backend is compile-time information: different backends → different types
     @test typeof(build(SerialBackend())) !== typeof(build(ThreadsBackend()))
 
-    # the tile forms on an array: one tile, run inline
+    # an array without `chunks=` is one block: the block loops run the kernel once, inline
     ul = LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:periodic)
     hits = Int[]
-    tile_foreach(ul) do tile
-        push!(hits, tile)
+    foreach_block(ul, PerBlock(identity, ul)) do s, block
+        push!(hits, block)
     end
     @test hits == [1]
-    sl = tile_mapreduce(+, ul) do tile
-        10 * tile
+    sl = mapreduce_block(+, ul, PerBlock(identity, ul)) do s, block
+        10 * block
     end
     @test sl == 10
 end
@@ -90,31 +90,31 @@ end
     P = PolyesterBackend()
     # ordered combine for a non-commutative op, uneven chunking, any length
     for n in 1:7
-        @test tile_mapreduce(P, i -> [i], vcat, 1:n) == collect(1:n)
-        @test tile_mapreduce(P, i -> string(i), *, 1:n) == join(1:n)
+        @test HaloArrays.mapreduce_chunk(P, i -> [i], vcat, 1:n) == collect(1:n)
+        @test HaloArrays.mapreduce_chunk(P, i -> string(i), *, 1:n) == join(1:n)
     end
     # the chunk result type follows `op`, not just `f` (Bool + Bool is Int)
-    @test tile_mapreduce(P, isodd, +, 1:6) === 3
+    @test HaloArrays.mapreduce_chunk(P, isodd, +, 1:6) === 3
     # a non-indexable iterator takes the fallback path and still agrees
-    @test tile_mapreduce(P, identity, +, (i for i in 1:5)) == 15
+    @test HaloArrays.mapreduce_chunk(P, identity, +, (i for i in 1:5)) == 15
     # the reduction-clause path (+ * min max & | on plain-bits results) agrees
     # with Base, keeps the sign of zero, and handles static vectors
     for n in 1:7
-        @test tile_mapreduce(P, i -> Float64(i), +, 1:n) == sum(Float64, 1:n)
-        @test tile_mapreduce(P, i -> i, *, 1:n) == prod(1:n)
-        @test tile_mapreduce(P, i -> Float64(i), max, 1:n) == n
-        @test tile_mapreduce(P, i -> -i, min, 1:n) == -n
-        @test tile_mapreduce(P, isodd, &, 1:n) == all(isodd, 1:n)
-        @test tile_mapreduce(P, isodd, |, 1:n) == any(isodd, 1:n)
-        @test tile_mapreduce(P, i -> SVector(i, 2.0i), +, 1:n) == sum(i -> SVector(i, 2.0i), 1:n)
+        @test HaloArrays.mapreduce_chunk(P, i -> Float64(i), +, 1:n) == sum(Float64, 1:n)
+        @test HaloArrays.mapreduce_chunk(P, i -> i, *, 1:n) == prod(1:n)
+        @test HaloArrays.mapreduce_chunk(P, i -> Float64(i), max, 1:n) == n
+        @test HaloArrays.mapreduce_chunk(P, i -> -i, min, 1:n) == -n
+        @test HaloArrays.mapreduce_chunk(P, isodd, &, 1:n) == all(isodd, 1:n)
+        @test HaloArrays.mapreduce_chunk(P, isodd, |, 1:n) == any(isodd, 1:n)
+        @test HaloArrays.mapreduce_chunk(P, i -> SVector(i, 2.0i), +, 1:n) == sum(i -> SVector(i, 2.0i), 1:n)
     end
     # each thread's partial starts at Polyester's zero, so an all-(-0.0) sum is
     # +0.0 on the threaded path (Base: -0.0); the value is zero either way
-    @test tile_mapreduce(P, i -> -0.0, +, 1:3) == 0.0
-    @test isnan(tile_mapreduce(P, i -> i == 2 ? NaN : 1.0, max, 1:3))
+    @test HaloArrays.mapreduce_chunk(P, i -> -0.0, +, 1:3) == 0.0
+    @test isnan(HaloArrays.mapreduce_chunk(P, i -> i == 2 ? NaN : 1.0, max, 1:3))
     if Threads.nthreads() > 1                                   # allocation-free, call count independent
         g(i) = Float64(i)
-        calls(n) = (s = 0.0; for _ in 1:n; s += tile_mapreduce(P, g, +, 1:Threads.nthreads()); end; s)
+        calls(n) = (s = 0.0; for _ in 1:n; s += HaloArrays.mapreduce_chunk(P, g, +, 1:Threads.nthreads()); end; s)
         calls(1)
         @test @allocated(calls(1)) == @allocated(calls(100))
     end
@@ -123,7 +123,7 @@ end
     if Threads.nthreads() > 1
         n = Threads.nthreads()
         ids = zeros(Int, n)
-        tile_mapreduce(P, i -> (ids[i] = Threads.threadid(); 1), +, 1:n)
+        HaloArrays.mapreduce_chunk(P, i -> (ids[i] = Threads.threadid(); 1), +, 1:n)
         @test length(unique(ids)) > 1
     end
 end
@@ -131,17 +131,17 @@ end
 @testset "Base-threads reductions and loops: parallel, ordered, typed" begin
     B = ThreadsBackend()
     for n in 1:7
-        @test tile_mapreduce(B, i -> [i], vcat, 1:n) == collect(1:n)     # chunk order kept
-        @test tile_mapreduce(B, i -> string(i), *, 1:n) == join(1:n)
-        @test tile_mapreduce(B, i -> Float64(i), +, 1:n) == sum(Float64, 1:n)
-        @test tile_mapreduce(B, i -> SVector(i, 2.0i), +, 1:n) == sum(i -> SVector(i, 2.0i), 1:n)
+        @test HaloArrays.mapreduce_chunk(B, i -> [i], vcat, 1:n) == collect(1:n)     # chunk order kept
+        @test HaloArrays.mapreduce_chunk(B, i -> string(i), *, 1:n) == join(1:n)
+        @test HaloArrays.mapreduce_chunk(B, i -> Float64(i), +, 1:n) == sum(Float64, 1:n)
+        @test HaloArrays.mapreduce_chunk(B, i -> SVector(i, 2.0i), +, 1:n) == sum(i -> SVector(i, 2.0i), 1:n)
         seen = zeros(Int, n)
-        tile_foreach(B, i -> (seen[i] += 1), 1:n)
-        @test all(==(1), seen)                                          # every tile once
+        HaloArrays.foreach_chunk(B, i -> (seen[i] += 1), 1:n)
+        @test all(==(1), seen)                                          # every chunk once
     end
-    @test tile_mapreduce(B, isodd, +, 1:6) === 3                         # type follows `op`
-    @test tile_mapreduce(B, identity, +, (i for i in 1:5)) == 15         # non-indexable tiles
-    @test (@inferred tile_mapreduce(B, i -> Float64(i), +, 1:4)) == 10.0 # type-stable
+    @test HaloArrays.mapreduce_chunk(B, isodd, +, 1:6) === 3                         # type follows `op`
+    @test HaloArrays.mapreduce_chunk(B, identity, +, (i for i in 1:5)) == 15         # non-indexable chunks
+    @test (@inferred HaloArrays.mapreduce_chunk(B, i -> Float64(i), +, 1:4)) == 10.0 # type-stable
     if Threads.nthreads() > 1
         # Every chunk waits (bounded) until all chunks have started: with
         # trivial work the calling thread may otherwise run a queued task itself
@@ -158,21 +158,21 @@ end
             return started[] == length(ids)
         end
         ids, started = zeros(Int, n), Threads.Atomic{Int}(0)
-        tile_foreach(B, i -> (rendezvous!(started, ids, i); nothing), 1:n)
+        HaloArrays.foreach_chunk(B, i -> (rendezvous!(started, ids, i); nothing), 1:n)
         @test started[] == n && length(unique(ids)) == n                 # really parallel
         rids, rstarted = zeros(Int, n), Threads.Atomic{Int}(0)
-        @test tile_mapreduce(B, i -> rendezvous!(rstarted, rids, i), &, 1:n)
+        @test HaloArrays.mapreduce_chunk(B, i -> rendezvous!(rstarted, rids, i), &, 1:n)
         @test length(unique(rids)) == n
     end
 end
 
-# A backend that counts how often the chunks are started: one `tile_foreach` is
+# A backend that counts how often the chunks are started: one `foreach_chunk` is
 # one sweep (on a task-based backend, one round of spawns).
 struct CountingBackend <: ThreadBackend end
 const SWEEPS = Ref(0)
-HaloArrays.tile_foreach(::CountingBackend, f, itr) =
+HaloArrays.foreach_chunk(::CountingBackend, f, itr) =
     (SWEEPS[] += 1; foreach(f, itr); nothing)
-HaloArrays.tile_mapreduce(::CountingBackend, f, op, itr) =
+HaloArrays.mapreduce_chunk(::CountingBackend, f, op, itr) =
     mapreduce(f, op, itr)
 sweeps(f) = (SWEEPS[] = 0; f(); SWEEPS[])
 

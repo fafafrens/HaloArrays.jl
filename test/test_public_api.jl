@@ -39,6 +39,17 @@ end
                    :tile_size, :tile_coordinates, :neighbor_tile_id)
     @test !any(name -> isdefined(HaloArrays, name), tiled_names)
     @test isdisjoint(names(HaloArrays), tiled_names)
+    # and the one-tile layer that outlived it: an array is one block, kernels run in block loops
+    tile_layer = (:tile_count, :tile_parent, :tile_foreach, :tile_mapreduce)
+    @test !any(name -> isdefined(HaloArrays, name), tile_layer)
+    @test isdisjoint(names(HaloArrays), tile_layer)
+    # the drivers a thread backend implements are internal
+    @test isdefined(HaloArrays, :foreach_chunk) && isdefined(HaloArrays, :mapreduce_chunk)
+    @test isdisjoint(names(HaloArrays), (:foreach_chunk, :mapreduce_chunk))
+    # no tile argument is left on the per-array queries
+    @test_throws MethodError CellRanges(ha, 1)
+    @test_throws MethodError interior_view(ha, 1)
+    @test_throws MethodError interior_to_global_index(ha, 1, (1,))
     @test ha isa HaloArray
     @test ha isa AbstractSingleHaloArray
     @test ha isa AbstractHaloArray

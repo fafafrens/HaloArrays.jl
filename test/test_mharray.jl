@@ -327,7 +327,6 @@ end
         v   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=(:a, :b, :c, :d), kw...)
         w   = MultiHaloArray(LocalHaloArray, Float64, (6, 4), 1; fields=ntuple(k -> Symbol(:w, k), 6), kw...)
         rho = LocalHaloArray(Float64, (6, 4), 1; kw...)
-        tile = 1
         r = MultiHaloArray((; rho, v, w))       # 1 + 4 + 6 leaves
         @test r isa MultiHaloArray
         @test ndims(r) == 3 && size(r) == (11, 6, 4) && length(r) == 11 * 24
@@ -347,14 +346,14 @@ end
 
         I = CartesianIndex(2, 2)                 # storage index of cell (1, 1)
         # site access takes one level: the sub-collection first
-        @test_throws ArgumentError siteview(tile_parent(r, tile), I)
-        q = siteview(tile_parent(v, tile), I)
+        @test_throws ArgumentError siteview(HaloArrays._block_storage(r), I)
+        q = siteview(HaloArrays._block_storage(v), I)
         @test size(q) == (4,)
         @test collect(q) == [r[k, 1, 1] for k in 2:5]
         q[4] = 42.0
         @test v.d[1, 1] == 42.0
         sitesum(s, I) = sum(siteview(s, I))
-        @test _allocation_free(sitesum, tile_parent(v, tile), I)
+        @test _allocation_free(sitesum, HaloArrays._block_storage(v), I)
 
         fill!(r, 2.0)
         @test sum(r) == 2 * length(r)
@@ -436,7 +435,7 @@ _ops33_copy!(v, u) = (copyto!(v, u); nothing)
 _ops33_sync!(u) = (synchronize_halo!(u); nothing)
 # these return nothing: `@allocated` of a call returning a Float64 counts its box on Julia 1.10
 _ops33_scalars(u, v) = (dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf); nothing)
-_ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
+_ops33_storage(u) = (s = HaloArrays._block_storage(u); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
 
 @testset "Collections up to the limit of 32 fields" begin
     # Julia stops specialising tuple operations above 32 elements, so a
@@ -453,8 +452,9 @@ _ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))
         fill_from_global_indices!(I -> ntuple(f -> Float64(f + I[1] + 10I[2]), k), u)
         ref = [Float64(f + i + 10j) for i in 1:6, j in 1:5, f in 1:k]
         field(c, f) = gather_haloarray(getfield(c, :arrays)[f])
-        @test (@inferred tile_parent(u, 1)) isa NamedTuple
-        @test tile_parent(u, 1) isa NamedTuple && length(tile_parent(u, 1)) == k
+        # the storage of the collection (what a block carries): inferred, one padded array per field
+        storage = @inferred HaloArrays._block_storage(u)
+        @test storage isa NamedTuple && length(storage) == k && storage[k] === parent(u[k])
 
         _ops33_fill!(v); _ops33_copy!(w, u); _ops33_axpy!(v, u); _bc_update!(w, u, v, 2.0); _ops33_sync!(u)
         _ops33_fill!(v)
@@ -473,14 +473,14 @@ _ops33_tile(u) = (s = tile_parent(u, 1); sum(sitevector(s, CartesianIndex(2, 2))
         c = copy(u)
         @test all(field(c, f) == ref[:, :, f] for f in 1:k) && propertynames(c) == propertynames(u)
 
-        _ops33_scalars(u, v); _ops33_tile(u)
+        _ops33_scalars(u, v); _ops33_storage(u)
         @test @allocated(_ops33_fill!(v)) == 0
         @test @allocated(_ops33_copy!(w, u)) == 0
         @test @allocated(_ops33_axpy!(v, u)) == 0
         @test @allocated(_bc_update!(w, u, v, 2.0)) == 0
         @test @allocated(_ops33_sync!(u)) == 0
         @test @allocated(_ops33_scalars(u, v)) == 0
-        @test @allocated(_ops33_tile(u)) == 0
+        @test @allocated(_ops33_storage(u)) == 0
     end
     @test_throws DimensionMismatch dot(states[1](31), states[1](32))
 

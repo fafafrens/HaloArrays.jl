@@ -34,7 +34,7 @@ an index taken from one block addresses the same cell in the others.
 
 A [`CellGeometry`](@ref) passed with the arrays arrives as the geometry of the
 block: `cell_volume(g, I)`, `face_area(g, d, I)`, `cell_center(g, I)`,
-`g.x[I]`, with the same storage index and no tile number. It also gives the
+`g.x[I]`, with the same storage index. It also gives the
 loop regions of its block (`interior_cells(g)`, `interior_faces(g, d)`,
 `unit_vector(g, d)`, `global_index(g, I)`).
 """
@@ -116,7 +116,7 @@ The global position of the cell at storage index `I` of block `b`.
 Base.@propagate_inbounds Base.getindex(b::HaloBlock{<:DenseArray}, I...) = _storage(b)[I...]
 Base.@propagate_inbounds Base.setindex!(b::HaloBlock{<:DenseArray}, v, I...) = (_storage(b)[I...] = v)
 
-# All fields at one cell: the tile-storage accessors (field_access.jl).
+# All fields at one cell: the storage accessors (field_access.jl).
 Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_site_state(_storage(b), field_axes(b)), I)
 @inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_site_state(_storage(b), field_axes(b)), I)
 
@@ -192,7 +192,7 @@ end
 Base.parent(p::PerBlock) = p.values
 Base.length(p::PerBlock) = length(p.values)
 Base.show(io::IO, p::PerBlock) = print(io, "PerBlock of ", length(p), " ", eltype(p.values))
-@inline _block(p::PerBlock, cells::CellRanges, tile, b) = @inbounds p.values[b]
+@inline _block(p::PerBlock, cells::CellRanges, b) = @inbounds p.values[b]
 
 # What a block loop accepts: arrays, collections and the geometry of their
 # grid, which give blocks, and per-block values after the first of them.
@@ -200,9 +200,8 @@ const _BlockArgument = Union{HaloArrayField,CellGeometry}
 const _LoopArgument = Union{_BlockArgument,PerBlock}
 @inline _block_fields(a::HaloArrayField) = a
 @inline _block_fields(g::CellGeometry) = parent(g)
-# Block `b` of an argument, on the storage of tile `tile` and the cells `cells`.
-@inline _block(a::HaloArrayField, cells::CellRanges, tile, b) = HaloBlock(tile_parent(a, tile), cells, field_axes(a))
-@inline _block(a, cells::CellRanges, t) = _block(a, cells, t, t)
+# Block `b` of an argument: its storage and the cells `cells`.
+@inline _block(a::HaloArrayField, cells::CellRanges, b) = HaloBlock(_block_storage(a), cells, field_axes(a))
 
 # The array that says how a loop is cut: the first argument, or its first field.
 @inline _loop_array(u) = _geometry_field(_block_fields(u))
@@ -214,18 +213,18 @@ _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) 
     "block loop: argument $k holds $(length(p)) values, the first argument has $(_block_count(ref)) blocks"))
 # The geometry of one block: the same type and the same metric helpers, on the
 # storage of the block, so a kernel writes `cell_volume(g, I)` on every backend.
-@inline _block(g::CellGeometry, cells::CellRanges, tile, b) =
-    CellGeometry(coordinate_system(g), _block(parent(g), cells, tile, b))
-@inline _blocks(arrays::Tuple, cells::CellRanges, tile, b) = map(a -> _block(a, cells, tile, b), arrays)
+@inline _block(g::CellGeometry, cells::CellRanges, b) =
+    CellGeometry(coordinate_system(g), _block(parent(g), cells, b))
+@inline _blocks(arrays::Tuple, cells::CellRanges, b) = map(a -> _block(a, cells, b), arrays)
 
 # One storage (a local array, the block of one MPI rank): block b is chunk b of its cells.
 @inline function _foreach_block(f::F, ref::_SingleBlock, arrays) where {F}
     whole, loop = CellRanges(ref), ref.loop
-    tile_foreach(loop.backend, b -> (f(_blocks(arrays, _cell_chunk(whole, b, loop.count), 1, b)...); nothing), 1:loop.count)
+    foreach_chunk(loop.backend, b -> (f(_blocks(arrays, _cell_chunk(whole, b, loop.count), b)...); nothing), 1:loop.count)
 end
 @inline function _mapreduce_block(f::F, op::OP, ref::_SingleBlock, arrays) where {F,OP}
     whole, loop = CellRanges(ref), ref.loop
-    return tile_mapreduce(loop.backend, b -> f(_blocks(arrays, _cell_chunk(whole, b, loop.count), 1, b)...), op, 1:loop.count)
+    return mapreduce_chunk(loop.backend, b -> f(_blocks(arrays, _cell_chunk(whole, b, loop.count), b)...), op, 1:loop.count)
 end
 
 Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
@@ -247,7 +246,7 @@ end
 # ---- block loops inside the package -------------------------------------------
 # The bulk operations (BLAS-1, `fill!`, `copyto!`, `map!`, the local part of the
 # reductions) are block loops too: one kernel per block, on the storage and the
-# ranges the block carries, so nothing below the drivers names a tile.
+# ranges the block carries, and nothing else.
 
 """
     foreach_block(f, arrays...)
@@ -258,7 +257,7 @@ MPI array is one block, or one block per chunk of its cells (`chunks=`). Chunks
 run concurrently and share their storage: a kernel that writes to cells
 other than the ones it loops over runs colour by colour.
 
-The kernel is the same on every backend and never handles a tile number:
+The kernel is the same on every backend:
 
 ```julia
 foreach_block(du, u) do d, s                       # blocks of du and of u

@@ -35,7 +35,7 @@ end
 
 # The face's ghost layer along its own dimension (`_recv_window` of the
 # exchange), empty on an empty block (`sd == 2H`): a zero-extent rank of an
-# uneven decomposition, or a tile of one, has no face to fill — the ghost
+# uneven decomposition has no face to fill — the ghost
 # layer exists in storage but has no interior to read from.
 @inline _ghost_window(::Side{1}, sd::Int, H::Int) = 1:(H * (sd > 2H))
 @inline _ghost_window(::Side{2}, sd::Int, H::Int) = (sd - H + 1):(sd - H + H * (sd > 2H))
@@ -117,7 +117,7 @@ meaningful on single-block storage only.
 """
     global_index(u::FaceCells) -> CartesianIndex
 
-The global index of the ghost cell being filled (the MPI-rank / tile offset
+The global index of the ghost cell being filled (the MPI-rank offset
 included), for position-dependent rules.
 """
 @inline global_index(u::FaceCells) = u.I + u.g.shift
@@ -232,12 +232,10 @@ end
 @inline _cells_needed(::Extrapolation{P}, ::Val{H}) where {P,H} = P + 1
 
 # ---- the fill: every rule, every single-block backend ----------
-# `tile` selects the storage (`_cell_storage`, field_access.jl): nothing for
-# the whole block.
 @inline function boundary_condition!(h::AbstractSingleHaloArray, s::Side, d::Dim,
-        bc::AbstractBoundaryCondition, tile=nothing)
-    a = _cell_storage(h, tile)
-    g = _face_geometry(h, s, d, bc, tile)
+        bc::AbstractBoundaryCondition)
+    a = parent(h)
+    g = _face_geometry(h, s, d, bc)
     isempty(g.ghosts) && return nothing          # halo width 0, or an empty block: nothing to fill
     _traverse!(_face_backend(a), a, prepare_boundary(bc, g), g)
     return nothing
@@ -247,8 +245,8 @@ end
 # The halo widths are a type parameter of `h`: passed as a Val, the geometry and
 # the stencil specialise on them without relying on constant propagation.
 @inline function _face_geometry(h::AbstractSingleHaloArray, s::Side, d::Dim,
-        bc::AbstractBoundaryCondition, tile=nothing)
-    g = FaceGeometry(_cell_storage(h, tile), s, d, Val(_storage_halo_width(h)), ghost_origin(h, s, d, tile))
+        bc::AbstractBoundaryCondition)
+    g = FaceGeometry(parent(h), s, d, Val(_storage_halo_width(h)), ghost_origin(h, s, d))
     isempty(g.ghosts) && return g
     need = _cells_needed(bc, Val(halo_width(g)))
     g.n >= need || throw(ArgumentError(
@@ -319,7 +317,7 @@ end
 # Mode-specific methods
 #
 # Everything not listed here is a rule and takes the generic fill above:
-# `boundary_condition!(halo, side, dim, bc[, tile])`, `tile` being `nothing`.
+# `boundary_condition!(halo, side, dim, bc)`.
 # ============================================================
 
 # ---- Periodic -------------------------------------------------
@@ -327,7 +325,7 @@ end
 # wraps the edges → no-op. LocalHaloArray wraps the interior data through the
 # periodic stencil (or, on GPU storage with every face periodic, the fused
 # kernel of the extension).
-boundary_condition!(::HaloArray, ::Side, ::Dim, ::Periodic, tile=nothing) = nothing
+boundary_condition!(::HaloArray, ::Side, ::Dim, ::Periodic) = nothing
 
 # ============================================================
 # GPU seams
@@ -366,7 +364,7 @@ GPU storage.
 
 # ---- NoBoundaryCondition ----------------------------------------
 # Ghost cells are left unchanged; the user fills them via a custom function.
-boundary_condition!(::AbstractSingleHaloArray, ::Side, ::Dim, ::NoBoundaryCondition, tile=nothing) = nothing
+boundary_condition!(::AbstractSingleHaloArray, ::Side, ::Dim, ::NoBoundaryCondition) = nothing
 
 # ============================================================
 # Collection delegators
@@ -428,18 +426,17 @@ condition only where one belongs.
 Apply a coupled boundary condition to a multi-field `state` (a
 [`MultiHaloArray`](@ref)).
 
-You implement **one five-argument method** for your `bc` type — the same method
-runs on every backend. It receives the face and a `tile` handle (always `nothing`), which it passes straight through to the
-view helpers: read each field's interior edge with [`edge_view`](@ref) and
+You implement **the four-argument method** for your `bc` type — the same method
+runs on every backend. It receives the face: read each field's interior edge with [`edge_view`](@ref) and
 write each field's ghost slab with [`ghost_view`](@ref) (use
 [`eachfield`](@ref) to iterate fields):
 
 ```julia
 struct MyBC <: AbstractCoupledBoundaryCondition; ... end
-function HaloArrays.apply_coupled_bc!(bc::MyBC, state, s::Side{S}, d::Dim{D}, tile) where {S,D}
+function HaloArrays.apply_coupled_bc!(bc::MyBC, state, s::Side{S}, d::Dim{D}) where {S,D}
     for field in eachfield(state)
-        edge  = edge_view(field, s, d, tile)    # interior cells adjacent to the boundary
-        ghost = ghost_view(field, s, d, tile)   # ghost cells to fill
+        edge  = edge_view(field, s, d)    # interior cells adjacent to the boundary
+        ghost = ghost_view(field, s, d)   # ghost cells to fill
         # ... transform across fields, write ghost ...
     end
 end
@@ -456,16 +453,14 @@ ordinary boundaries, call the per-face form on the specific `(side, dim)`.
 function apply_coupled_bc! end
 
 # One physical face goes straight to the user's `apply_coupled_bc!(bc, state,
-# side, dim, tile)` with `tile = nothing`. A condition without that method is a
-# plain MethodError. (No generic throwing fallback: it would be ambiguous with
-# user methods that leave `tile` untyped.)
+# side, dim)`. A condition without that method is a plain MethodError.
 # `S` is the spatial dimension carried in the collection's type, so the Val
 # loops unroll and Side(s)/Dim(d) are compile-time → no allocation.
 function apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition,
         state::AbstractHaloCollection{T,N,S}) where {T,N,S}
     ntuple(Val(S)) do d
         ntuple(Val(2)) do s
-            is_physical_boundary(state, Side(s), Dim(d)) && apply_coupled_bc!(bc, state, Side(s), Dim(d), nothing)
+            is_physical_boundary(state, Side(s), Dim(d)) && apply_coupled_bc!(bc, state, Side(s), Dim(d))
         end
     end
     return nothing

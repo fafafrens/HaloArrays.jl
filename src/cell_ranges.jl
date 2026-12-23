@@ -16,8 +16,8 @@ them after selecting an individual field.
 struct CellRanges{A,Halo,G}
     owned_cells::A
     halo::Halo
-    parity_offset::Int   # storage↔global sum-parity offset for this tile/rank
-    global_offset::G     # global index minus storage coordinate, per dimension, for this tile/rank
+    parity_offset::Int   # storage↔global sum-parity offset for this rank
+    global_offset::G     # global index minus storage coordinate, per dimension, for this rank
     first_face::G        # lower cell of the first face of this block, per dimension
 end
 # A whole block owns the face below its first cell (it scatters into a ghost).
@@ -43,15 +43,13 @@ end
 # A cell's color is its GLOBAL parity `mod(sum(global_index), 2)`, kept consistent
 # across rank seams by `parity_offset` — the one bit by which this block's
 # storage parity differs from global.
-CellRanges(halo) = CellRanges(halo, 1)
-
 # The cells of a collection are those of its fields, which share the grid.
-CellRanges(c::AbstractHaloCollection, tile_id::Integer) = CellRanges(_geometry_field(c), tile_id)
+CellRanges(c::AbstractHaloCollection) = CellRanges(_geometry_field(c))
 # A single array: its owned cells on the grid (field axes left out) and where
 # they sit in the global domain.
-function CellRanges(u::AbstractSingleHaloArray, tile_id::Integer)
+function CellRanges(u::AbstractSingleHaloArray)
     indices = CartesianIndices(_spatial_interior_range(u))
-    origin = _grid_part(_block_origin(u, tile_id), field_axes(u))
+    origin = _grid_part(_block_origin(u), field_axes(u))
     global_offset = map(-, origin, Tuple(first(indices)))
     parity_offset = mod(sum(global_offset), 2)
     return CellRanges(indices, halo_width(u), parity_offset, global_offset)
@@ -103,7 +101,7 @@ parity `mod(sum(global_index), 2)`, so the coloring is consistent across
 chunk and rank boundaries.
 """
 function interior_cells(ranges::CellRanges, color::Integer)
-    # shift the requested color by this tile's storage↔global parity offset
+    # shift the requested color by this block's storage↔global parity offset
     storage_color = mod(_check_loop_color(color) - ranges.parity_offset, 2)
     return _colored_cell_ranges(interior_cells(ranges), storage_color)
 end

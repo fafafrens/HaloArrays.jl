@@ -38,7 +38,7 @@ end
 # Halo arrays with an SVector element type — the "array of structs" layout for a
 # fixed-size N-component field (one padded array, ghosts only on the spatial
 # dimensions, the cell state contiguous). This exercises that the core
-# operations — synchronize_halo!, broadcast, inter-tile halo exchange, and
+# operations — synchronize_halo!, broadcast, halo exchange, and
 # reductions — work elementwise on SVector cells, not just on scalars.
 # ============================================================
 

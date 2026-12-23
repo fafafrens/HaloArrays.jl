@@ -462,27 +462,22 @@ and the check returns `true`.
 
 ## Ranges and storage by hand
 
-A block is two things you can also take yourself: the storage,
-`tile_parent``(u, t)` (a `LocalHaloArray` and each MPI rank is one
-tile, `t = 1`, and this is `parent(u)`), and its
-ranges, [`CellRanges`](@ref)`(u, t)` and [`FaceRanges`](@ref)`(u)`.
+A block is two things you can also take yourself: the storage, `parent(u)`,
+and its ranges, [`CellRanges`](@ref)`(u)` and [`FaceRanges`](@ref)`(u)`.
 `parent(s)`, `CellRanges(s)` and `FaceRanges(s)` return them from a block.
 Every helper of this page takes the ranges where it takes a block
 (`interior_cells(cr)`, `interior_faces(fr, d)`, `face_pairs(fr, d)`,
-`interior_cell_window(cr)`), and the site accessors take the storage of a tile
-(`sitevector(tile_parent(state, t), I)`), so the Laplacian of the top of the
+`interior_cell_window(cr)`), and the site accessors take the storage
+(`sitevector(parent(s), I)`), so the Laplacian of the top of the
 page is, written by hand:
 
 ```julia
-tile_foreach(u) do t                               # 1:tile_count(u), that is, once
-    s, d = tile_parent(u, t), tile_parent(du, t)
-    e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
-    @inbounds for I in interior_cells(CellRanges(u, t))
-        d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
-    end
+s, d = parent(u), parent(du)
+e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
+@inbounds for I in interior_cells(CellRanges(u))
+    d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
 end
 ```
 
 This is the layer under `foreach_block`. It has no advantage in speed, it
-does not run in chunks, and new code has no reason to start here. If you do
-write it, take the storage once, outside the cell loop.
+does not run in chunks, and new code has no reason to start here.

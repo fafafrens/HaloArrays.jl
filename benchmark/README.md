@@ -251,7 +251,7 @@ julia --project=benchmark -e 'using HDF5; HDF5.API.set_libraries!("/opt/homebrew
 
 Compares the `ThreadBackend` implementations — `ThreadsBackend`,
 `SerialBackend` (the default of an array) and `PolyesterBackend` — on the operations that dispatch through
-the trait (`tile_foreach` / `tile_mapreduce`), on a `LocalHaloArray` in
+the backend (`foreach_chunk` / `mapreduce_chunk`), on a `LocalHaloArray` in
 chunks: `fill!`, `mapreduce` and broadcast. Each case
 reports timing and per-call allocations. **Start Julia with `-t N`** or the
 backends cannot be distinguished.

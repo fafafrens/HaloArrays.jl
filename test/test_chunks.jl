@@ -82,7 +82,7 @@ end
         c = scalar(chunks=5, thread_backend=ThreadsBackend())
         @test thread_backend(c) === ThreadsBackend()
         @test parent(PerBlock(b -> b, c)) == 1:5
-        @test tile_count(c) == 1 && size(c) == size(u) && c == u
+        @test parent(c) isa Matrix{Float64} && size(c) == size(u) && c == u            # chunks cut the loops, not the storage
         # arrays made from one keep its chunks
         for v in (similar(c), copy(c), similar(c, Float32), zero(c))
             @test length(PerBlock(b -> b, v)) == 5 && thread_backend(v) === ThreadsBackend()

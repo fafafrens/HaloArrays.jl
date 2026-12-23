@@ -65,7 +65,7 @@ MPI.Finalize()
 
 - **[Guide](guide.md)** — concepts: ownership semantics, halo exchange, boundary
   conditions, the backends, multi-field containers, and the loop/kernel helpers.
-- **[Index spaces](indexing.md)** — global, interior, storage, launch and tile
+- **[Index spaces](indexing.md)** — global, interior, storage and launch
   coordinates: which functions take which, and how to convert.
 - **[Cell and face loops](loops.md)** — `foreach_block`: one kernel per block
   for cells, faces, checkerboard colours, reductions and GPU launches.

@@ -13,3 +13,10 @@ Pages = ["haloarray.jl", "abstract_haloarray.jl", "local_haloarray.jl",
 Order = [:function]
 Private = false
 ```
+
+The two methods a new thread backend defines (not exported):
+
+```@docs
+HaloArrays.foreach_chunk
+HaloArrays.mapreduce_chunk
+```

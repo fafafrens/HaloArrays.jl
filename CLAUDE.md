@@ -172,7 +172,7 @@ The same method runs on CPU, in a GPU kernel and on MPI physical faces.
 
 Coupled conditions (ghosts of one field depend on the others): mark the faces
 `NoBoundaryCondition`, subtype `AbstractCoupledBoundaryCondition`, implement
-`HaloArrays.apply_coupled_bc!(bc, state, ::Side{S}, ::Dim{D}, tile)` using
+`HaloArrays.apply_coupled_bc!(bc, state, ::Side{S}, ::Dim{D})` using
 `eachfield`, `edge_view`, `ghost_view`, and call `apply_coupled_bc!(bc, state)`
 after `synchronize_halo!(state)`.
 
@@ -192,11 +192,10 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | `storage_size(u)`, `parent(u)` | padded backing array |
 | `interior_range(u)` | owned cells in storage coordinates |
 | `halo_width(u)` (tuple), `halo_width(u, d)`, `unit_vector(u, d)` | stencil offsets |
-| `tile_count(u)` (1), `tile_parent(u, 1)`, `CellRanges(u, 1)` | storage and ranges of the block (one tile) |
-| `tile_foreach(f, u)`, `tile_mapreduce` | run `f(1)` on that tile |
+| `parent(u)`, `CellRanges(u)`, `FaceRanges(u)` | storage and ranges of the block, by hand |
 | `fill_from_global_indices!(f, u)` | initialise from a function of the global index |
 | `interior_to_global_index` | conversion |
-| `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell: `sitevector(u, I)` (single-block fields), `sitevector(tile_parent(u, t), I)`, `sitevector(block, I)` |
+| `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell: `sitevector(block, I)` in a kernel, `sitevector(u, I)` on the state |
 | `communicator(u)`, `is_root(u)` | MPI hooks |
 
 `u[i, j]` takes global coordinates, checks ownership and is local-only on MPI:
@@ -229,8 +228,7 @@ Finite volume: `for (IL, IR) in face_pairs(s, dim)`, reading and scattering
 all fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F`. GPU and coloured
 sweeps: `CellWindow`, `CellCheckerboard`, `FaceWindow`, `FaceCheckerboard`,
 `LinearCellWindow` / `linear_cell_window` (see `docs/src/loops.md`).
-The layer underneath (`tile_foreach`, `tile_parent(u, t)`, `CellRanges(u, t)`,
-`FaceRanges`) still exists; new code does not start there.
+By hand, without chunks: `parent(u)`, `CellRanges(u)`, `FaceRanges(u)`; new code does not start there.
 Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 `UniformAxis`/`EdgeAxis`, `cell_center`, `cell_volume`, `face_area`.
 
