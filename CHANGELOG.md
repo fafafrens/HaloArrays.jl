@@ -6,7 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-23
+
 ### Documentation
+- Guide, *Choosing a layout for several components*: rewritten around field
+  axes. A leading axis is the default for components read together, a trailing
+  axis for bulk-dominated or one-component-at-a-time GPU loops, a
+  `MultiHaloArray` for fields that are different things, static cells for one
+  object with its own algebra. With measured costs, including the slower
+  whole-array broadcast on a short leading axis.
 - The manual teaches the block loop first. *Cell and face loops* is written on
   `foreach_block` throughout (cells, colours, `face_pairs`, several fields,
   `mapreduce_block`, geometry, GPU launches from a block), and the ranges and
