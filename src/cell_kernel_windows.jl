@@ -249,7 +249,7 @@ end
 @inline _wrapped_offset(::Type{T}, offset::NTuple{N,Int}) where {T,N} = map(o -> o % T, offset)
 
 """
-    linear_cell_window(ranges, data; index_type=Int32)
+    linear_cell_window(ranges, data; index_type=Int32, field_axes=((), ()))
     linear_cell_window(ranges, data, color; compressed_dim=1, index_type=Int32)
     linear_cell_window(ranges, data, color, Dim(d); index_type=Int32)
     linear_cell_window(u[, color]; kwargs...)
@@ -266,6 +266,13 @@ tile); with more tiles build one window per tile. `index_type` must hold
 `length(data)` and the global index of the block's last cell (an
 `ArgumentError` otherwise); it may be unsigned.
 
+On an array with field axes ([`field_axes`](@ref)) the window is that of the
+grid: the linear index is the one of the first entry of the cell and the
+strides step from cell to cell, so `sitevector(s, i + sμ)` and
+`siteview(d, i)` take it as they take a `CartesianIndex`. `linear_cell_window(u)`
+and `linear_cell_window(block)` know the axes; with ranges and storage pass
+`field_axes=field_axes(u)`.
+
 ```julia
 w = linear_cell_window(u, color)              # host, once per color
 @kernel function update!(x, w, m2)
@@ -281,37 +288,21 @@ end
 update!(backend)(parent(u), w, m2; ndrange=w.size)
 ```
 """
-function linear_cell_window(ranges::CellRanges{<:CartesianIndices{N}}, data::AbstractArray{<:Any,N};
-                            index_type::Type{T}=Int32) where {N,T<:Integer}
-    _check_linear_index_type(T, data)
-    region = interior_cell_window(ranges)
-    _check_global_index_type(T, region)
-    return LinearCellWindow{N,0,T}(T(LinearIndices(size(data))[region.first]),
-                                   _column_major_strides(T, size(data)),
-                                   region.size,
-                                   map(T, Tuple(region.first)),
-                                   zero(T), zero(T),
-                                   _wrapped_offset(T, region.global_offset))
+function linear_cell_window(ranges::CellRanges, data::AbstractArray;
+                            index_type::Type{T}=Int32, field_axes=_no_field_axes) where {T<:Integer}
+    return _linear_cell_window(interior_cell_window(ranges), data, field_axes, T)
 end
 
-function linear_cell_window(ranges::CellRanges{<:CartesianIndices{N}}, data::AbstractArray{<:Any,N}, color::Integer;
-                            compressed_dim::Integer=1, index_type::Type{T}=Int32) where {N,T<:Integer}
-    _check_linear_index_type(T, data)
+function linear_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer;
+                            compressed_dim::Integer=1, index_type::Type{T}=Int32,
+                            field_axes=_no_field_axes) where {T<:Integer}
     # validates color and compressed_dim, carries the tile's parity offset
-    return _linear_cell_window(interior_cell_window(ranges, color, compressed_dim), data, T)
+    return _linear_cell_window(interior_cell_window(ranges, color, compressed_dim), data, field_axes, T)
 end
 
 @inline linear_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer, ::Dim{D};
                            kwargs...) where {D} =
     linear_cell_window(ranges, data, color; compressed_dim=D, kwargs...)
-
-# A linear index addresses one cell of the storage: with field axes a cell is
-# several entries, and the window does not carry their stride.
-linear_cell_window(ranges::CellRanges, data::AbstractArray; kwargs...) = _no_linear_window(ranges, data)
-linear_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer; kwargs...) = _no_linear_window(ranges, data)
-_no_linear_window(ranges, data) = throw(ArgumentError(
-    "linear_cell_window: the ranges have $(ndims(interior_cells(ranges))) grid dimensions, the storage $(ndims(data)) " *
-    "(an array with field axes); use interior_cell_window(ranges) and index the storage with the cell and the component"))
 
 # The shorthand addresses the one tile's padded storage: `parent` of a
 # ThreadedHaloArray is the vector of tiles, `tile_parent(u, 1)` is the storage on
@@ -324,17 +315,47 @@ function _single_tile_storage(u::AbstractSingleHaloArray)
     return tile_parent(u, 1)
 end
 
-@inline linear_cell_window(u::AbstractSingleHaloArray; kwargs...) =
-    linear_cell_window(CellRanges(u), _single_tile_storage(u); kwargs...)
-@inline linear_cell_window(u::AbstractSingleHaloArray, color::Integer; kwargs...) =
-    linear_cell_window(CellRanges(u), _single_tile_storage(u), color; kwargs...)
+@inline linear_cell_window(u::AbstractSingleHaloArray, color::Integer...; kwargs...) =
+    linear_cell_window(CellRanges(u), _single_tile_storage(u), color...; field_axes=field_axes(u), kwargs...)
 
-function _linear_cell_window(region::CellCheckerboard{N,C}, data::AbstractArray{<:Any,N},
-                             ::Type{T}) where {N,C,T}
+# With field axes a cell is several entries of the storage. The window addresses
+# the FIRST entry of each cell, and its strides are those of the grid dimensions:
+# the leading axes are ahead of them in the storage and multiply in.
+_field_axis_count((leading, trailing)) = length(leading) + length(trailing)
+
+function _check_storage_ndims(region, data, axes)
+    grid = length(region.size)
+    ndims(data) == grid + _field_axis_count(axes) || throw(ArgumentError(
+        "linear_cell_window: the ranges have $grid grid dimensions and the storage $(ndims(data)); " *
+        "for an array with field axes build the window from the array or the block, " *
+        "linear_cell_window(u) or linear_cell_window(block), or pass field_axes=field_axes(u)"))
+    return nothing
+end
+
+@inline _first_entry(data, first_cell::CartesianIndex, (leading, trailing)) =
+    LinearIndices(size(data))[map(one, leading)..., first_cell, map(one, trailing)...]
+@inline _grid_strides(::Type{T}, data, (leading, trailing), ::Val{G}) where {T,G} =
+    ntuple(d -> _column_major_strides(T, size(data))[length(leading) + d], Val(G))
+
+function _linear_cell_window(region::CellWindow{N}, data::AbstractArray, axes, ::Type{T}) where {N,T}
+    _check_storage_ndims(region, data, axes)
+    _check_linear_index_type(T, data)
+    _check_global_index_type(T, region)
+    return LinearCellWindow{N,0,T}(T(_first_entry(data, region.first, axes)),
+                                   _grid_strides(T, data, axes, Val(N)),
+                                   region.size,
+                                   map(T, Tuple(region.first)),
+                                   zero(T), zero(T),
+                                   _wrapped_offset(T, region.global_offset))
+end
+
+function _linear_cell_window(region::CellCheckerboard{N,C}, data::AbstractArray, axes, ::Type{T}) where {N,C,T}
+    _check_storage_ndims(region, data, axes)
+    _check_linear_index_type(T, data)
     _check_global_index_type(T, region)
     storage_color = (region.color - region.parity) & 1
-    return LinearCellWindow{N,C,T}(T(LinearIndices(size(data))[region.first]),
-                                   _column_major_strides(T, size(data)),
+    return LinearCellWindow{N,C,T}(T(_first_entry(data, region.first, axes)),
+                                   _grid_strides(T, data, axes, Val(N)),
                                    region.size,
                                    map(T, Tuple(region.first)),
                                    T(region.full_size[C]),

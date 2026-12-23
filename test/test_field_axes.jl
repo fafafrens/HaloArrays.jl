@@ -117,7 +117,7 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             @test all(d -> collect(face_pairs(fr, d)) == collect(face_pairs(fp, d)), 1:2)
             @test interior_cell_window(r).size == (8, 6) && interior_cell_window(r, 1).color == 1
             @test_throws ArgumentError unit_vector(u, 3)                # 3 is not a grid dimension
-            @test_throws ArgumentError linear_cell_window(u)            # one linear index per cell: not with field axes
+            @test_throws ArgumentError linear_cell_window(r, parent(u)) # the storage has field axes: say so, or pass the array
         end
 
         # on a block: the same, with the global position of a cell, and one
@@ -235,6 +235,101 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         # no allocation
         kernel_alloc(du, u) = (rhs!(du, u); @allocated rhs!(du, u))
         @test kernel_alloc(dl, lead) == 0 && kernel_alloc(dt, trail) == 0
+    end
+
+    # A linear window addresses the first entry of each cell; its strides are
+    # those of the grid, and a site takes the linear index of the cell.
+    @testset "linear cell windows" begin
+        stencil(s, i, st) = sitevector(s, i + st[1]) .+ sitevector(s, i - st[1]) .+ 2 .* sitevector(s, i + st[2]) .- sitevector(s, i - st[2])
+        function cartesian!(d, s)
+            foreach_block(d, s) do db, sb
+                e = (unit_vector(sb, 1), unit_vector(sb, 2))
+                @inbounds for I in interior_cells(sb)
+                    siteview(db, I) .= sitevector(sb, I + e[1]) .+ sitevector(sb, I - e[1]) .+ 2 .* sitevector(sb, I + e[2]) .- sitevector(sb, I - e[2])
+                end
+            end
+            return d
+        end
+        function linear!(d, s, windows)
+            foreach_block(d, s) do db, sb
+                for w in windows(sb), J in CartesianIndices(w.size)
+                    is_cell_linear_index_inbounds(w, J) || continue
+                    i = cell_linear_index(w, J)
+                    @inbounds siteview(db, i) .= stencil(sb, i, cell_strides(w))
+                end
+            end
+            return d
+        end
+        full(s) = (linear_cell_window(s),)
+        colours(s) = (linear_cell_window(s, 0), linear_cell_window(s, 1, Dim(2); index_type=Int))
+        layouts = ((; leading_axes=3), (; trailing_axes=3), (; leading_axes=(2, 3)),
+                   (; leading_axes=2, trailing_axes=3), (; leading_axes=2, trailing_axes=(2, 2)))
+        @testset "$kw" for kw in layouts
+            u = LocalHaloArray(Float64, (12, 10), (2, 1); boundary_condition=:periodic, kw...)
+            fill_from_global_indices!(I -> sin(sum(I .* (1, 3, 7, 11, 13)[1:length(I)])), u)
+            synchronize_halo!(u)
+            reference = gather_haloarray(cartesian!(similar(u), u))
+            @test gather_haloarray(linear!(similar(u), u, full)) == reference
+            @test gather_haloarray(linear!(similar(u), u, colours)) == reference
+            w = linear_cell_window(u)
+            @test w isa LinearCellWindow{2,0,Int32} && w.size == (12, 10) && w == linear_cell_window(CellRanges(u), parent(u); field_axes=field_axes(u))
+            first_cell = first(interior_cells(CellRanges(u)))
+            site = HaloArrays._site_storage(u)
+            @test (@inferred sitevector(site, cell_linear_index(w, (1, 1)))) === sitevector(u, first_cell)
+            @test global_cell_index(w, (3, 2)) == (3, 2)
+            q = siteview(site, cell_linear_index(w, (2, 3)))
+            @test q == sitevector(u, first_cell + CartesianIndex(1, 2)) && size(q) == size(sitevector(u, first_cell))
+            d = similar(u); linear!(d, u, full)
+            @test (@allocated linear!(d, u, full)) == 0
+        end
+        tiles = ThreadedHaloArray(Float64, (6, 5), 1; dims=(2, 2), trailing_axes=3, boundary_condition=:periodic)
+        block = LocalHaloArray(Float64, (12, 10), 1; trailing_axes=3, boundary_condition=:periodic)
+        for u in (tiles, block); fill_from_global_indices!(I -> sin(sum(I .* (1, 3, 7))), u); synchronize_halo!(u); end
+        @test gather_haloarray(linear!(similar(tiles), tiles, colours)) == gather_haloarray(cartesian!(similar(block), block))
+    end
+
+    # The geometry is that of the grid: one coordinate per cell, whatever its components.
+    @testset "cell geometry" begin
+        axes2 = (UniformAxis(0.0, 2.0), UniformAxis(-1.0, 1.0))
+        plain = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic)
+        reference = cell_geometry(plain, axes2)
+        @testset "$kw" for kw in ((; leading_axes=3), (; trailing_axes=3), (; leading_axes=2, trailing_axes=2))
+            u = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, kw...)
+            g = cell_geometry(u, axes2)
+            @test all(k -> parent(parent(g)[k]) == parent(parent(reference)[k]), 1:4)
+            @test field_axes(g.x) === ((), ()) && size(g.x) == (8, 6)
+            @test_throws DimensionMismatch cell_geometry(u, (axes2..., UniformAxis(0.0, 1.0)))
+            fill!(u, 1.0)
+            total = mapreduce_block(+, u, g) do s, gb
+                sum(I -> cell_volume(gb, I) * sum(sitevector(s, I)), interior_cells(s))
+            end
+            @test total ≈ 4.0 * length(sitevector(u, first(interior_cells(CellRanges(u)))))
+        end
+        tiles = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2), leading_axes=3, boundary_condition=((Reflecting(), Reflecting()), (:periodic, :periodic)))
+        g = cell_geometry(tiles, (UniformAxis(0.1, 1.0), UniformAxis(0.0, 2pi)); system=Polar())
+        @test gather_haloarray(g.r) ≈ gather_haloarray(cell_geometry(LocalHaloArray(Float64, (8, 6), 1), (UniformAxis(0.1, 1.0), UniformAxis(0.0, 2pi)); system=Polar()).r)
+        fill!(tiles, 1.0)
+        area = mapreduce_block((s, gb) -> sum(I -> cell_volume(gb, I) * sitevector(s, I)[2], interior_cells(s)), +, tiles, g)
+        @test area ≈ pi * (1 - 0.1^2)
+        # a plain array on the same grid shares the block loop
+        coefficient = ThreadedHaloArray(Float64, (4, 3), 1; dims=(2, 2)); fill!(coefficient, 2.0)
+        @test mapreduce_block((s, c) -> sum(I -> c[I] * sum(sitevector(s, I)), interior_cells(s)), +, tiles, coefficient) == 2.0 * 3 * 48
+    end
+
+    # sum, norm and dot run over the leading axes and the first grid dimension
+    # as one contiguous run: the same numbers as on the interior view.
+    reduce_both(u, v) = (sum(u); dot(u, v); nothing)
+    reduction_allocations(u, v) = (reduce_both(u, v); @allocated reduce_both(u, v))
+    @testset "reductions, $kw" for kw in ((; leading_axes=3), (; leading_axes=(2, 3)), (; trailing_axes=3), (; leading_axes=2, trailing_axes=3))
+        for T in (Float64, ComplexF64, Int8), halo in ((2, 1), (0, 1), (1, 1, 2))
+            u = LocalHaloArray(T, ntuple(d -> 3 + d, length(halo)), halo; kw...)
+            fill!(parent(u), T(100))                                  # ghosts must not count
+            fill_from_global_indices!(I -> T(mod(sum(I .* (1, 3, 5, 7, 9)[1:length(I)]), 7) - 3), u)
+            v = similar(u); v .= 2 .* u .+ 1
+            A, B = interior_view(u), interior_view(v)
+            @test sum(u) == sum(A) && dot(u, v) == dot(A, B) && norm(u) ≈ norm(A)
+            @test reduction_allocations(u, v) == 0
+        end
     end
 
     @testset "a solver state: elements are numbers" begin

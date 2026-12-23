@@ -42,6 +42,24 @@ using Adapt
         # one entry by its global index, on the rank that owns it; the topology of the array is per storage dimension
         @test ndims(u.topology) == ndims(u) && u.topology.cart_comm === topo.cart_comm
         A = Adapt.adapt(Array, u); @test field_axes(A) === (lead, trail) && parent(A) == parent(u)
+        # the geometry is that of the grid, on the grid topology the array was built on
+        g = cell_geometry(u, (UniformAxis(0.0, 2.0), EdgeAxis(collect(range(0.0, 3.0; length=13)))))
+        @test field_axes(g.x) === ((), ()) && g.x.topology.dims === topo.dims && size(g.x) == (8, 12)
+        ones_like = similar(u); fill!(ones_like, 1.0)
+        volume = mapreduce_block((s, gb) -> sum(I -> cell_volume(gb, I) * sum(sitevector(s, I)), interior_cells(s)), +, ones_like, g)
+        @test volume ≈ 6.0 * prod(lead) * prod(trail)
+        gl = cell_geometry(loc, (UniformAxis(0.0, 2.0), EdgeAxis(collect(range(0.0, 3.0; length=13)))))
+        Gy = gather_haloarray(g.y); is_root(u) && @test Gy == gather_haloarray(gl.y)
+        # a linear window: the same stencil through the linear index of the cell
+        dw = similar(u)
+        foreach_block(dw, u) do d, s
+            w = linear_cell_window(s); st = cell_strides(w)
+            @inbounds for J in CartesianIndices(w.size)
+                i = cell_linear_index(w, J)
+                siteview(d, i) .= sitevector(s, i + st[1]) .- sitevector(s, i - st[1]) .+ 2 .* sitevector(s, i + st[2]) .- sitevector(s, i - st[2])
+            end
+        end
+        @test interior_view(dw) == interior_view(du)
     end
 
     @testset "what is refused" begin

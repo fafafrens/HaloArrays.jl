@@ -90,6 +90,8 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 # (per storage dimension: the whole of a field axis, the owned cells of the grid)
 @inline _interior_range(b::HaloBlock) = _with_field_axes(_cells(b).owned_cells.indices, map(l -> map(Base.OneTo, l), field_axes(b)))
 @inline _with_field_axes(spatial::Tuple, (leading, trailing)::Tuple{Tuple,Tuple}) = (leading..., spatial..., trailing...)
+# How many leading field axes the storage has, as a constant of the block type.
+@inline _leading_dims(b::HaloBlock) = Val(length(field_axes(b)[1]))
 @inline interior_view(b::HaloBlock{<:AbstractArray}) = view(_storage(b), _interior_range(b)...)
 
 # Kernel windows and checkerboards of the block: the same launch metadata the
@@ -97,7 +99,7 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 @inline interior_cell_window(b::HaloBlock, args...; kwargs...) = interior_cell_window(_cells(b), args...; kwargs...)
 @inline interior_face_window(b::HaloBlock, args...) = interior_face_window(FaceRanges(b), args...)
 @inline linear_cell_window(b::HaloBlock, args...; kwargs...) =
-    linear_cell_window(_cells(b), _first_array(_storage(b)), args...; kwargs...)
+    linear_cell_window(_cells(b), _first_array(_storage(b)), args...; field_axes=field_axes(b), kwargs...)
 @inline _first_array(a::DenseArray) = a
 @inline _first_array(fields::_TileFields) = _first_array(first(fields))
 
@@ -156,12 +158,15 @@ end
 @inline _check_one_block_argument(ref, a, k) = _check_block_layout(ref, (_block_fields(a),), k)
 @inline _check_block_tiling(a, ref, k) = nothing
 function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
-    a.topology.dims == ref.topology.dims || throw(DimensionMismatch(
-        "block loop: argument $k has tile grid $(a.topology.dims), the first argument $(ref.topology.dims)"))
+    _tile_grid(a) == _tile_grid(ref) || throw(DimensionMismatch(
+        "block loop: argument $k has tile grid $(_tile_grid(a)), the first argument $(_tile_grid(ref))"))
     thread_backend(a) === thread_backend(ref) || throw(ArgumentError(
         "block loop: argument $k has thread backend $(thread_backend(a)), the first argument $(thread_backend(ref))"))
     return nothing
 end
+
+# Tiles divide the grid: arrays with different field axes on one grid share their blocks.
+@inline _tile_grid(u::ThreadedHaloArray) = _grid_part(u.topology.dims, field_axes(u))
 
 # What a block loop accepts: arrays, collections, and the geometry of their grid.
 """

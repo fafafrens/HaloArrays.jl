@@ -98,6 +98,14 @@ _storage_topology(t::CartesianTopology{G,C}, axes) where {G,C} =
         _with_field_axes(t.neighbors, axes, (MPI.PROC_NULL, MPI.PROC_NULL)), t.comm, t.cart_comm,
         _with_field_axes(t.periodic_boundary_condition, axes, false), t.active)
 
+# The topology of the grid again, for a field on the grid of such an array.
+_grid_topology(topology::CartesianTopology, ::_NoFieldAxes) = topology
+_grid_topology(t::CartesianTopology{N,C}, axes) where {N,C} =
+    CartesianTopology{N - length(axes[1]) - length(axes[2]),C}(
+        t.nprocs, _grid_part(t.dims, axes), t.global_rank, _grid_part(t.cart_coords, axes),
+        _grid_part(t.neighbors, axes), t.comm, t.cart_comm,
+        _grid_part(t.periodic_boundary_condition, axes), t.active)
+
 # Three forms, like the other single kinds: wrap existing storage, allocate on
 # a given topology, or allocate on a topology built over COMM_WORLD (periodic
 # where the boundary condition is). `Float64` when the element type is omitted.

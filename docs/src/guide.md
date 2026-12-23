@@ -370,9 +370,16 @@ entry: `f` receives the index of the entry, component included.
 
 `ThreadedHaloArray` and the MPI `HaloArray` take the same two keywords: the
 per-block size, the halo width, `dims` or the topology list the grid dimensions,
-and every tile or rank holds all the components of its cells. Not available on
-such an array:
-`linear_cell_window`, and being a field of a `MultiHaloArray`.
+and every tile or rank holds all the components of its cells.
+
+What works on the grid works here. [`cell_geometry`](@ref)`(u, axes)` takes one
+axis per grid dimension and its fields are plain arrays on the grid of `u`, so
+`foreach_block(du, u, g)` hands the kernel the geometry of the block as usual.
+[`linear_cell_window`](@ref)`(s)` addresses a cell by the linear index of its
+first entry, with the strides of the grid: `sitevector(s, i + sμ)` reads the
+neighbour cell, `siteview(d, i) .= v` writes one. Build the window from the
+array or the block, which know the field axes. One thing is refused: such an
+array as a field of a `MultiHaloArray`.
 
 For position-dependent initial conditions, use
 [`fill_from_global_indices!`](@ref) — the callback receives the **global** index

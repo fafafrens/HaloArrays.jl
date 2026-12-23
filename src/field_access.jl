@@ -285,23 +285,44 @@ Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I:
 @inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = (Axes[1]..., Axes[2]...)
 @inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{Axes[1]...,Axes[2]...},eltype(A)}
 
-@inline siteview(site::_AxisSite, I::CartesianIndex) =
+# With a linear storage index `i` (`cell_linear_index` of a window built from
+# the array or the block) the site is addressed from the first entry of the
+# cell: a leading entry is a constant offset away, a trailing one a multiple of
+# the stride of the first trailing axis, in the type of `i`.
+@generated function _linear_entries(::_AxisSite{A,Axes}) where {A,Axes}
+    leading, trailing = Axes
+    return Tuple((Tuple(c)[1] - 1, Tuple(c)[2] - 1) for c in CartesianIndices((prod(leading), prod(trailing))))
+end
+@generated _dims_before_trailing(::_AxisSite{A,Axes}) where {A,Axes} = Val(ndims(A) - length(Axes[2]))
+@inline _trailing_stride(site::_AxisSite, ::Type{T}) where {T} =
+    foldl(*, ntuple(d -> size(site.storage, d) % T, _dims_before_trailing(site)))
+@inline _linear_entry(site::_AxisSite, (leading, trailing), i::T) where {T<:Integer} =
+    i + (leading % T) + (trailing % T) * _trailing_stride(site, T)
+
+@inline siteview(site::_AxisSite, I::_SiteIndex) =
     SiteView{eltype(site.storage),length(_site_size(site)),typeof(site),typeof(I)}(site, I)
 Base.@propagate_inbounds function sitevector(site::_AxisSite, I::CartesianIndex)
     entries = _site_entries(site)
     return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), entries))
 end
+Base.@propagate_inbounds function sitevector(site::_AxisSite, i::Integer)
+    entries = _linear_entries(site)
+    return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> site.storage[_linear_entry(site, entry, i)]), entries))
+end
 
 # One component per entry.
-Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _entry(site, _site_entries(site)[k], I)
-Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_entry!(site, v, _site_entries(site)[k], I)
+Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I::CartesianIndex) = _entry(site, _site_entries(site)[k], I)
+Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I::CartesianIndex) = _set_entry!(site, v, _site_entries(site)[k], I)
+Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, i::Integer) = site.storage[_linear_entry(site, _linear_entries(site)[k], i)]
+Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, i::Integer) =
+    (site.storage[_linear_entry(site, _linear_entries(site)[k], i)] = v; nothing)
 
 # One store per entry; the source is read at the position of the entry in the site.
 @inline function Base.copyto!(q::SiteView{T,N,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,N}
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
     source, site, I = Base.Broadcast.preprocess(q, bc), q.state, q.index
-    _static_map(_site_entries(site)) do (leading, trailing)
-        @inbounds _set_entry!(site, source[CartesianIndex(leading..., trailing...)], (leading, trailing), I)
+    _static_map(_site_entries(site), _positions(_site_entries(site))) do (leading, trailing), k
+        @inbounds _site_set!(site, source[CartesianIndex(leading..., trailing...)], k, I)
         nothing
     end
     return q
