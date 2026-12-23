@@ -226,7 +226,7 @@ end
     @test g.r === parent(g).r && field_storages(g) === field_storages(parent(g))
     @test collect(siteview(g, I)) == collect(siteview(parent(g), I))
     # in a block loop the geometry lies on the storage of its fields
-    @test mapreduce_block(gb -> parent(parent(gb)) === HaloArrays._block_storage(parent(g)), &, g)
+    @test mapreduce_block(gb -> parent(parent(gb)) === field_storages(parent(g)), &, g)
     @test_throws MethodError cell_volume(g, I, 1)            # no tile argument
     @test synchronize_halo!(g) === g
     @test keys(gather_haloarray(g)) == (:r, :θ, :hr, :hθ)

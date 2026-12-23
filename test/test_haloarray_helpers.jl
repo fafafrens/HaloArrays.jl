@@ -697,11 +697,11 @@ end
         # The storage a block loop hands to its kernel: the padded array of a
         # single array, the padded arrays of the fields of a collection.
         u = LocalHaloArray(Float64, (5,), 1; boundary_condition=:periodic)
-        @test (@inferred HaloArrays._block_storage(u)) === parent(u)
+        @test (@inferred field_storages(u)) === parent(u)
         @test mapreduce_block(s -> parent(s) === parent(u), &, u)
         m = MultiHaloArray((; a = u, b = similar(u)))
-        @test (@inferred HaloArrays._block_storage(m)) === (; a = parent(m.a), b = parent(m.b))
-        @test mapreduce_block(s -> parent(s) === HaloArrays._block_storage(m), &, m)
+        @test (@inferred field_storages(m)) === (; a = parent(m.a), b = parent(m.b))
+        @test mapreduce_block(s -> parent(s) === field_storages(m), &, m)
     end
 
     @testset "mutating drivers return their array on every backend" begin

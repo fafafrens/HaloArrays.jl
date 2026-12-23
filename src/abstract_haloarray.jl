@@ -20,6 +20,10 @@ abstract type AbstractHaloArray{T,N} <: AbstractArray{T,N} end
 A halo array holding a single field in one backing `data` array (accessible via
 `parent`): a [`LocalHaloArray`](@ref) or an MPI [`HaloArray`](@ref), as opposed to the
 multi-field [`AbstractHaloCollection`](@ref).
+
+Code shared by the two is written on this type. It reads the fields `data`
+(the padded storage), `boundary_condition` and `loop` (the chunks and their
+thread backend), which both subtypes have.
 """
 abstract type AbstractSingleHaloArray{T,N} <: AbstractHaloArray{T,N} end
 
@@ -33,10 +37,6 @@ by name or by position.
 """
 abstract type AbstractHaloCollection{T,N,S} <: AbstractHaloArray{T,N} end
 
-# A field of a collection: a single halo array, or (nested) another collection.
-const HaloArrayField = Union{AbstractSingleHaloArray,AbstractHaloCollection}
-
-# Single halo arrays all store their backing array in a `data` field.
 @inline Base.parent(halo::AbstractSingleHaloArray) = halo.data
 
 """
@@ -67,7 +67,7 @@ each dimension, with that dimension's width).
 Contrast with [`interior_size`](@ref) (ghost-free) and `size` (the whole domain).
 """
 @inline storage_size(halo::AbstractSingleHaloArray) = size(parent(halo))
-@inline storage_size(halo::HaloArrayField, i::Int)  = storage_size(halo)[i]
+@inline storage_size(halo::AbstractHaloArray, i::Int)  = storage_size(halo)[i]
 
 @inline function interior_size(halo::AbstractSingleHaloArray)
     hw = _storage_halo_width(halo)
@@ -152,7 +152,7 @@ fill_from_global_indices!(I -> (1.0, 0.0, 2.5), state)   # ρ, ρu, E of a (3,) 
 ```
 """
 function fill_from_global_indices!(f, halo::AbstractSingleHaloArray{T,N}) where {T,N}
-    b = _block(halo, CellRanges(halo), 1)                                         # the whole block, in order: `f` need not be thread-safe
+    b = HaloBlock(halo, CellRanges(halo))                                         # the whole block, in order: `f` need not be thread-safe
     offset = _with_field_axes(_cells(b).global_offset, field_axes(halo), 0)       # global minus storage index, per storage dimension
     for I in CartesianIndices(_interior_range(b))                                 # every entry, along the field axes too
         b[I] = f(Tuple(I) .+ offset)
@@ -256,8 +256,6 @@ end
 @noinline _throw_negative_widths(halo) =
     throw(ArgumentError("halo widths must be non-negative, got $halo"))
 
-@inline interior_range(halo::AbstractSingleHaloArray, ::Integer) = interior_range(halo)
-
 # One padded storage block: an `owned` interior with `halo[d]` ghost cells on
 # each side of dimension `d`, allocated by `storage(T, sizes...)`. Every single-kind
 # constructor takes `storage=` (default `zeros`) and allocates through this,
@@ -338,7 +336,7 @@ end
 @inline _check_same_geometry(ref, rest::Tuple, what::String) =
     (_check_same_geometry(ref, first(rest), what); _check_same_geometry(ref, Base.tail(rest), what))
 
-function Base.zero(halo::HaloArrayField)
+function Base.zero(halo::AbstractHaloArray)
     z = similar(halo)
     fill!(z, zero(eltype(halo)))
     return z

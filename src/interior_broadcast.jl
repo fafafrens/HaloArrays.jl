@@ -28,9 +28,9 @@ Broadcast.BroadcastStyle(::_HaloStyle{N}, ::DefaultArrayStyle{M}) where {N,M} =
 Broadcast.BroadcastStyle(::_HaloStyle{N}, a::AbstractArrayStyle{M}) where {N,M} =
     typeof(a)(Val(max(M, N)))
 
-# HaloArray and LocalHaloArray hold one storage block per process (the
-# `_SingleBlock` union, local_haloarray.jl) and share every broadcast method below.
-Broadcast.BroadcastStyle(::Type{<:_SingleBlock{T,N}}) where {T,N} = HaloArrayStyle{N}()
+# HaloArray and LocalHaloArray hold one storage block per process and share
+# every broadcast method below, written on `AbstractSingleHaloArray`.
+Broadcast.BroadcastStyle(::Type{<:AbstractSingleHaloArray{T,N}}) where {T,N} = HaloArrayStyle{N}()
 
 
 # ------------------------------------------------------------------------------
@@ -78,7 +78,7 @@ _interior_leaf(x) = x
 #
 # One storage assigns chunk by chunk: each chunk the rows it owns along the last
 # grid dimension, of the destination and of every operand that spans that dimension.
-function _broadcast!(dest::_SingleBlock, bc::Broadcasted)
+function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
     tree = unpack_ha(Broadcast.flatten(bc))
     interior = interior_view(dest)
     Broadcast.instantiate(Broadcasted{Nothing}(tree.f, tree.args, axes(interior)))   # the shapes, once, before any chunk is written
@@ -119,8 +119,8 @@ end
     return dest
 end
 
-@inline Base.copyto!(dest::_SingleBlock, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(dest, bc)
-Broadcast.materialize!(dest::_SingleBlock, bc::Broadcasted) = _broadcast!(dest, bc)
+@inline Base.copyto!(dest::AbstractSingleHaloArray, bc::Broadcasted{<:HaloArrayStyle}) = _broadcast!(dest, bc)
+Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadcast!(dest, bc)
 
 # Out of place: allocate, then run in place. The destination has the result
 # element type combined from `f` and the operands, as in Base (`Float32.(u)`,
@@ -135,6 +135,6 @@ Broadcast.materialize!(dest::_SingleBlock, bc::Broadcasted) = _broadcast!(dest, 
 # ------------------------------------------------------------------------------
 
 function Base.similar(bc::Broadcasted{<:HaloArrayStyle}, ::Type{T}) where {T}
-    return similar(_find_operand(_SingleBlock, bc), T)
+    return similar(_find_operand(AbstractSingleHaloArray, bc), T)
 end
 

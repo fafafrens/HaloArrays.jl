@@ -61,16 +61,10 @@ CellRanges(b::HaloBlock) = _cells(b)
 # (`_storage_eltype` is called by the generator, so it is defined first: a
 # generator only sees the methods that exist when the generated function is defined.)
 _storage_eltype(::Type{A}) where {A<:DenseArray} = eltype(A)
-_storage_eltype(::Type{F}) where {F<:_TileFields} = promote_type(map(_storage_eltype, fieldtypes(F))...)
+_storage_eltype(::Type{F}) where {F<:_FieldStorages} = promote_type(map(_storage_eltype, fieldtypes(F))...)
 @generated _block_eltype(::Type{S}) where {S} = _storage_eltype(S)
 Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
 
-# The faces of a block follow from its cells: along `dim` the lower cells run
-# from one before the first owned cell to the last one.
-function FaceRanges(cells::CellRanges)
-    owned = cells.owned_cells.indices
-    return FaceRanges(_face_ranges(owned, cells.halo, cells.first_face), unit_vector(Val(length(owned))), cells.halo)
-end
 FaceRanges(b::HaloBlock) = FaceRanges(_cells(b))
 
 interior_cells(b::HaloBlock) = interior_cells(_cells(b))
@@ -96,11 +90,11 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 @inline linear_cell_window(b::HaloBlock, args...; kwargs...) =
     linear_cell_window(_cells(b), _first_array(_storage(b)), args...; field_axes=field_axes(b), kwargs...)
 @inline _first_array(a::DenseArray) = a
-@inline _first_array(fields::_TileFields) = _first_array(first(fields))
+@inline _first_array(fields::_FieldStorages) = _first_array(first(fields))
 
 # The number of spatial dimensions is in the type of the block's ranges.
-@inline _geo_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = N
-@inline _block_ndims(b::HaloBlock) = Val(_geo_ndims(b))
+@inline _spatial_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = N
+@inline _block_ndims(b::HaloBlock) = Val(_spatial_ndims(b))
 @inline unit_vector(b::HaloBlock) = unit_vector(_block_ndims(b))
 @inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(_block_ndims(b), dim)
 @inline unit_vector(b::HaloBlock, ::Dim{D}) where {D} = unit_vector(b, D)
@@ -121,7 +115,7 @@ Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_s
 @inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_site_state(_storage(b), field_axes(b)), I)
 
 # The block of one field of a collection.
-@inline eachfield(b::HaloBlock{<:_TileFields}) = map(s -> _like(b, s), _storage(b))
+@inline eachfield(b::HaloBlock{<:_FieldStorages}) = map(s -> _like(b, s), _storage(b))
 @inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = _like(b, getproperty(_storage(b), name))
 Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
 
@@ -135,8 +129,8 @@ end
 
 # The arrays of one block loop are indexed with the same storage index, so they
 # must place their cells alike: the same owned range (same block size and halo
-# width). The first argument says how the loop is cut into
-# chunks and on which thread backend it runs: the storage of each is one block.
+# width). The first argument says how the loop is cut into chunks and on which
+# thread backend it runs.
 @inline _check_block_layout(u, ::Tuple{}, k) = nothing
 @inline function _check_block_layout(u, others::Tuple, k)
     a = first(others)
@@ -152,7 +146,6 @@ end
 end
 @inline _check_one_block_argument(ref, a, k) = _check_block_layout(ref, (_block_fields(a),), k)
 
-# What a block loop accepts: arrays, collections, and the geometry of their grid.
 """
     PerBlock(f, u)
     PerBlock(values::AbstractVector)
@@ -196,18 +189,19 @@ Base.show(io::IO, p::PerBlock) = print(io, "PerBlock of ", length(p), " ", eltyp
 
 # What a block loop accepts: arrays, collections and the geometry of their
 # grid, which give blocks, and per-block values after the first of them.
-const _BlockArgument = Union{HaloArrayField,CellGeometry}
+const _BlockArgument = Union{AbstractHaloArray,CellGeometry}
 const _LoopArgument = Union{_BlockArgument,PerBlock}
-@inline _block_fields(a::HaloArrayField) = a
+@inline _block_fields(a::AbstractHaloArray) = a
 @inline _block_fields(g::CellGeometry) = parent(g)
 # Block `b` of an argument: its storage and the cells `cells`.
-@inline _block(a::HaloArrayField, cells::CellRanges, b) = HaloBlock(_block_storage(a), cells, field_axes(a))
+@inline _block(a::AbstractHaloArray, cells::CellRanges, b) = HaloBlock(a, cells)       # `b` is for `PerBlock`
+HaloBlock(a::AbstractHaloArray, cells::CellRanges) = HaloBlock(field_storages(a), cells, field_axes(a))
 
 # The array that says how a loop is cut: the first argument, or its first field.
 @inline _loop_array(u) = _geometry_field(_block_fields(u))
 # The number of blocks: the chunks of the storage.
 @inline _block_count(u) = _block_count(_loop_array(u))
-@inline _block_count(u::_SingleBlock) = u.loop.count
+@inline _block_count(u::AbstractSingleHaloArray) = u.loop.count
 PerBlock(f, u::_BlockArgument) = PerBlock(map(f, 1:_block_count(u)))
 _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) || throw(DimensionMismatch(
     "block loop: argument $k holds $(length(p)) values, the first argument has $(_block_count(ref)) blocks"))
@@ -218,11 +212,11 @@ _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) 
 @inline _blocks(arrays::Tuple, cells::CellRanges, b) = map(a -> _block(a, cells, b), arrays)
 
 # One storage (a local array, the block of one MPI rank): block b is chunk b of its cells.
-@inline function _foreach_block(f::F, ref::_SingleBlock, arrays) where {F}
+@inline function _foreach_block(f::F, ref::AbstractSingleHaloArray, arrays) where {F}
     whole, loop = CellRanges(ref), ref.loop
     foreach_chunk(loop.backend, b -> (f(_blocks(arrays, _cell_chunk(whole, b, loop.count), b)...); nothing), 1:loop.count)
 end
-@inline function _mapreduce_block(f::F, op::OP, ref::_SingleBlock, arrays) where {F,OP}
+@inline function _mapreduce_block(f::F, op::OP, ref::AbstractSingleHaloArray, arrays) where {F,OP}
     whole, loop = CellRanges(ref), ref.loop
     return mapreduce_chunk(loop.backend, b -> f(_blocks(arrays, _cell_chunk(whole, b, loop.count), b)...), op, 1:loop.count)
 end

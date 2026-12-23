@@ -278,7 +278,7 @@ Code style:
 - Keep LinearSolve/SciML types out of the core kernels; they belong in `ext/`.
 - One seam per concern: reductions go through `_global(r, op, communicator(u))`,
   BLAS-1 through the broadcast (`_assign!`), single-block code is written once on
-  `_SingleBlock` (`LocalHaloArray` and `HaloArray`). Do not add per-backend copies.
+  `AbstractSingleHaloArray` (`LocalHaloArray` and `HaloArray`). Do not add per-backend copies.
 - Hot paths are allocation-free; a collection loop must specialise on its function
   argument and unroll over the field tuple (the 0.16.1 fix).
 - Aqua's ambiguity check runs in the suite: for vector-like arguments prefer

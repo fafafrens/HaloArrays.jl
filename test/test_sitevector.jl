@@ -84,7 +84,7 @@ end
                            fields=(:a, :b, :c), boundary_condition=:periodic)
         du = similar(c); fill!(du, 0.0)
         uw = u.w                                   # a field of a nested state, taken once
-        t1 = HaloArrays._block_storage(t)
+        t1 = field_storages(t)
         read_static!(acc, c); read_static!(acc, uw); read_static!(acc, t, t1); kernel!(du, c, I)
         @test @allocated(read_static!(acc, c)) == 0
         @test @allocated(read_static!(acc, uw)) == 0
@@ -100,7 +100,7 @@ end
         It = first(interior_cells(CellRanges(t)))
 
         # The storage of a collection: its padded arrays by name, the same in a block loop.
-        s = @inferred HaloArrays._block_storage(t)
+        s = @inferred field_storages(t)
         @test s isa NamedTuple{(:a, :b, :c)} && s.a === parent(t.a) && s.c === parent(t.c)
         foreach_block(t) do b
             @test parent(b) === s
@@ -128,7 +128,7 @@ end
         @test (@inferred sitevector(s.a, It)) === SVector(2.0)
         siteview(s.a, It) .= 5.0
         @test parent(t.a)[It] == 5.0
-        @test sitevector(HaloArrays._block_storage(c), I) === sitevector(c, I)
+        @test sitevector(field_storages(c), I) === sitevector(c, I)
 
         # A linear storage index addresses the same site (the form for a
         # LinearCellWindow kernel: one offset per cell, neighbours at i ± stride).
@@ -152,7 +152,7 @@ end
 
         # Storage of a nested state: one level at a time, like the state.
         u = MultiHaloArray((; c, w))
-        su = HaloArrays._block_storage(u)
+        su = field_storages(u)
         @test_throws ArgumentError sitevector(su, I)
         @test_throws ArgumentError siteview(su, I)
         @test (@inferred sitevector(su.w, I)) === sitevector(w, I)
@@ -241,7 +241,7 @@ end
                            fields=ntuple(i -> Symbol(:f, i), 11), boundary_condition=:periodic)
         J = first(interior_cells(CellRanges(m)))
         v = SVector{11}(1.0:11.0)
-        for q in (siteview(m, J), siteview(HaloArrays._block_storage(m), J))
+        for q in (siteview(m, J), siteview(field_storages(m), J))
             q .= v;            @test q == v
             q .+= v;           @test q == 2 .* v
             q .-= 0.5 .* v;    @test q == 1.5 .* v
@@ -278,7 +278,7 @@ end
             m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                                fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             cr = CellRanges(m); v = SVector{k}(ntuple(Float64, k)); J = first(interior_cells(cr))
-            for target in (m, HaloArrays._block_storage(m))
+            for target in (m, field_storages(m))
                 wr!(target, cr, v)
                 @test sitevector(target, J) === v
                 @test rd(target, cr) == 30 * sum(v)
@@ -295,7 +295,7 @@ end
             end
             @test all(parent(getfield(m, :arrays)[f])[J] == f for f in 1:k)   # component k is field k
             @test_throws BoundsError siteview(m, J)[k + 1]
-            @test_throws BoundsError siteview(HaloArrays._block_storage(m), J)[0] = 1.0
+            @test_throws BoundsError siteview(field_storages(m), J)[0] = 1.0
         end
     end
 
@@ -308,11 +308,11 @@ end
         for state in (stacked, ragged)
             @test_throws ArgumentError siteview(state, J)
             @test_throws ArgumentError sitevector(state, J)
-            @test_throws ArgumentError siteview(HaloArrays._block_storage(state), J)
-            @test_throws ArgumentError sitevector(HaloArrays._block_storage(state), J)
+            @test_throws ArgumentError siteview(field_storages(state), J)
+            @test_throws ArgumentError sitevector(field_storages(state), J)
         end
         # the sub-collection, on the state and on its storage: field order
-        for q in (siteview(ragged.r, J), siteview(HaloArrays._block_storage(ragged).r, J))
+        for q in (siteview(ragged.r, J), siteview(field_storages(ragged).r, J))
             q .= SVector(1.0, 2.0, 3.0)
             @test (parent(ragged.r.x)[J], parent(ragged.r.y)[J], parent(ragged.r.z)[J]) == (1.0, 2.0, 3.0)
             @test Base.mightalias(q, parent(ragged.r.y)) && !Base.mightalias(q, zeros(3))

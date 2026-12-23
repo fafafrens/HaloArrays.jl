@@ -286,19 +286,18 @@ cell_geometry(u::AbstractHaloArray, axes::AbstractAxis...; kwargs...) = cell_geo
 # is `q[N + d]`, so names never enter the hot path. The spatial dimension `N`
 # is a type parameter of the collection, so every `ntuple` below unrolls.
 
-@inline _geo_ndims(::AbstractHaloCollection{T,D,S}) where {T,D,S} = S
 # `length(q)` is the field count (2N), known from the collection type.
 @inline _coord(q, d) = @inbounds q[d]
 @inline _width(q, d) = @inbounds q[length(q) ÷ 2 + d]
 
 @inline function _cell_center(::CoordinateSystem, g, I)
     q = siteview(g, I)
-    return SVector(ntuple(d -> _coord(q, d), Val(_geo_ndims(g))))
+    return SVector(ntuple(d -> _coord(q, d), Val(_spatial_ndims(g))))
 end
 
 @inline function _cell_width(::CoordinateSystem, g, I)
     q = siteview(g, I)
-    N = Val(_geo_ndims(g))
+    N = Val(_spatial_ndims(g))
     return SVector(ntuple(d -> _width(q, d), N))
 end
 
@@ -311,14 +310,14 @@ end
 @inline _r2_integral(r, hr)  = (r * r + hr * hr / 12) * hr                # ∫ r² dr
 
 @inline _cell_volume(::Cartesian, g, I) =
-    _prod_widths(siteview(g, I), Val(_geo_ndims(g)))
+    _prod_widths(siteview(g, I), Val(_spatial_ndims(g)))
 @inline function _cell_volume(::Union{Polar,Cylindrical}, g, I)
     q = siteview(g, I)
-    return _coord(q, 1) * _prod_widths(q, Val(_geo_ndims(g)))
+    return _coord(q, 1) * _prod_widths(q, Val(_spatial_ndims(g)))
 end
 @inline function _cell_volume(::Spherical, g, I)
     q = siteview(g, I)
-    N = _geo_ndims(g)
+    N = _spatial_ndims(g)
     v = _r2_integral(_coord(q, 1), _width(q, 1))
     N >= 2 && (v *= _sin_integral(_coord(q, 2), _width(q, 2)))
     N >= 3 && (v *= _width(q, 3))
@@ -327,7 +326,7 @@ end
 
 @inline function _face_center(sys::CoordinateSystem, g, ::Dim{D}, I) where {D}
     q = siteview(g, I)
-    N = _geo_ndims(g)
+    N = _spatial_ndims(g)
     c = SVector(ntuple(d -> _coord(q, d), Val(N)))
     return c + SVector{N,eltype(c)}(versors(Val(N))[D]) * (_width(q, D) / 2)
 end
@@ -343,14 +342,14 @@ end
     D == 1 ? one(eltype(q)) : D == 2 ? _coord(q, 1) : _coord(q, 1) * sin(_coord(q, 2))
 
 @inline function _face_distance(sys::CoordinateSystem, g, ::Dim{D}, I::CartesianIndex) where {D}
-    N = _geo_ndims(g)
+    N = _spatial_ndims(g)
     J = I + unit_vector(Val(N), D)
     q = siteview(g, I)
     return _scale_factor(sys, q, Val(N), Val(D)) * (_width(q, D) + _width(siteview(g, J), D)) / 2
 end
 
 @inline _face_area(::Cartesian, g, ::Dim{D}, I) where {D} =
-    _prod_widths_except(siteview(g, I), Val(_geo_ndims(g)), Val(D))
+    _prod_widths_except(siteview(g, I), Val(_spatial_ndims(g)), Val(D))
 @inline function _face_area(::Polar, g, ::Dim{D}, I) where {D}
     q = siteview(g, I)
     # radial face: an arc r₊ hθ; θ face: a radial segment hr
@@ -358,13 +357,13 @@ end
 end
 @inline function _face_area(::Cylindrical, g, ::Dim{D}, I) where {D}
     q = siteview(g, I)
-    N = _geo_ndims(g)
+    N = _spatial_ndims(g)
     r = D == 1 ? _coord(q, 1) + _width(q, 1) / 2 : _coord(q, 1)
     return r * _prod_widths_except(q, Val(N), Val(D))
 end
 @inline function _face_area(::Spherical, g, ::Dim{D}, I) where {D}
     q = siteview(g, I)
-    N = _geo_ndims(g)
+    N = _spatial_ndims(g)
     r, hr = _coord(q, 1), _width(q, 1)
     if D == 1
         rp = r + hr / 2
@@ -382,7 +381,7 @@ end
 end
 
 @inline _face_normal(::CoordinateSystem, g, ::Dim{D}, I) where {D} =
-    SVector{_geo_ndims(g),eltype(g)}(versors(Val(_geo_ndims(g)))[D])
+    SVector{_spatial_ndims(g),eltype(g)}(versors(Val(_spatial_ndims(g)))[D])
 
 
 # ---- metric helpers --------------------------------------------------------------

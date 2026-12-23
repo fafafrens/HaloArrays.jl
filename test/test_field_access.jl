@@ -116,7 +116,7 @@ site_storage(storage::Array) = storage
     @test parent(local_state.b)[I] == 12
     @test parent(local_state[3])[I] == 21
     @test parent(local_state[4])[I] == 22
-    @test siteview(HaloArrays._block_storage(local_state), I) == q
+    @test siteview(field_storages(local_state), I) == q
     synchronize_halo!(local_state)
     @test siteview(local_state, CartesianIndex(5,2)) == q
     parent(local_state.a)[I] = 42
@@ -130,8 +130,8 @@ site_storage(storage::Array) = storage
     # The same on the storage of the collection.
     on_storage = MultiHaloArray(LocalHaloArray, Float64, (3,2), 1;
         fields=four, boundary_condition=:periodic)
-    exercise_siteview(HaloArrays._block_storage(on_storage), I)
-    @test siteview(on_storage, I) == siteview(HaloArrays._block_storage(on_storage), I)
+    exercise_siteview(field_storages(on_storage), I)
+    @test siteview(on_storage, I) == siteview(field_storages(on_storage), I)
 
     topology = CartesianTopology(MPI.COMM_SELF, (1,1); periodic=(true,true))
     distributed = MultiHaloArray(HaloArray, Float64, (3,2), 1, topology;

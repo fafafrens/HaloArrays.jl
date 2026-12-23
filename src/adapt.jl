@@ -21,7 +21,7 @@
 
 Adapt.adapt_structure(to, bc::FunctionBC) = FunctionBC(Adapt.adapt(to, bc.f))
 
-Adapt.adapt_structure(to, h::_SingleBlock) =
+Adapt.adapt_structure(to, h::AbstractSingleHaloArray) =
     _like(h, Adapt.adapt(to, h.data), Adapt.adapt(to, h.boundary_condition))
 
 # Collections: without this, Adapt's generic AbstractArray

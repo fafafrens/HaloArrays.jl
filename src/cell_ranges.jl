@@ -55,6 +55,14 @@ function CellRanges(u::AbstractSingleHaloArray)
     return CellRanges(indices, halo_width(u), parity_offset, global_offset)
 end
 
+# The faces follow from the cells: along `dim` the lower cells run from one
+# before the first owned cell (`first_face`) to the last one.
+function FaceRanges(cells::CellRanges)
+    owned = cells.owned_cells.indices
+    return FaceRanges(_face_ranges(owned, cells.halo, cells.first_face), unit_vector(Val(length(owned))), cells.halo)
+end
+FaceRanges(u::AbstractHaloArray) = FaceRanges(CellRanges(u))
+
 """
     interior_cells(ranges)
 

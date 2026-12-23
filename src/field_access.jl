@@ -23,8 +23,9 @@ There are three forms, and they give the same vector:
 - on a block, `siteview(s, I)` inside [`foreach_block`](@ref): the form for
   a kernel;
 - on storage, `siteview(parent(s), I)`: the padded array of a block, or the
-  tuple or `NamedTuple` of the arrays of its fields. This is what a launched
-  (GPU) kernel receives.
+  tuple or `NamedTuple` of the arrays of its fields
+  ([`field_storages`](@ref)`(state)`, the same object). This is what a
+  launched (GPU) kernel receives.
 
 `I` uses the storage coordinates of `interior_cells(CellRanges(state))`, including
 allocated halo cells. No communication occurs. Synchronize halos before reading
@@ -174,17 +175,15 @@ Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex)
 # collections is refused: take the sub-collection first,
 # `sitevector(state.c, I)`. One level has one possible component order, the
 # order of the fields.
-@inline _site_storage(u::_SingleBlock) = _site_state(parent(u), field_axes(u))
-@inline _site_storage(c::AbstractHaloCollection) = _static_map(_field_storage, _fields(c))
-@inline _field_storage(field::_SingleBlock) = parent(field)
-_field_storage(field) = _throw_nested_site()
+@inline _site_storage(u::AbstractSingleHaloArray) = _site_state(parent(u), field_axes(u))
+@inline _site_storage(c::AbstractHaloCollection) = field_storages(c)
 
 # With field axes the storage carries them (`_AxisSite`); without, it is the array.
 @inline _site_state(storage, ::_NoFieldAxes) = storage
 @inline _site_state(storage, axes) = _AxisSite(storage, axes)
 
-const _TileFields = Union{Tuple,NamedTuple}
-const _TileStorage = Union{DenseArray,_TileFields}
+const _FieldStorages = Union{Tuple,NamedTuple}
+const _BlockStorage = Union{DenseArray,_FieldStorages}
 
 # The arrays of storage, as a tuple in field order.
 @inline _site_arrays(array::DenseArray) = (array,)
@@ -202,11 +201,11 @@ _leaf_storage(storage) = _throw_nested_site()               # the storage of a s
 # what a GPU kernel over a `LinearCellWindow` wants.
 const _SiteIndex = Union{CartesianIndex,Integer}
 
-@inline siteview(storage::_TileStorage, I::_SiteIndex) = _arrays_siteview(_site_arrays(storage), I)
+@inline siteview(storage::_BlockStorage, I::_SiteIndex) = _arrays_siteview(_site_arrays(storage), I)
 @inline _arrays_siteview(arrays::Tuple, I) =
     SiteView{_static_mapreduce(eltype, promote_type, arrays),1,typeof(arrays),typeof(I)}(arrays, I)
 
-Base.@propagate_inbounds sitevector(storage::_TileStorage, I::_SiteIndex) =
+Base.@propagate_inbounds sitevector(storage::_BlockStorage, I::_SiteIndex) =
     SVector(_static_map(Base.@propagate_inbounds(array -> array[I]), _site_arrays(storage)))
 
 # One component per array.

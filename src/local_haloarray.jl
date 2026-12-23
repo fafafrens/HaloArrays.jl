@@ -129,11 +129,11 @@ is_root(::LocalHaloArray; root::Integer=0) = (root == 0)
 # ---- the single-block kinds: one storage block per process ------------
 # LocalHaloArray and HaloArray differ in their topology (none / MPI) and in
 # nothing else about the block they hold: the view accessors, scalar indexing
-# and `show` are written once on the union (the broadcast styles likewise).
-const _SingleBlock{T,N} = Union{HaloArray{T,N},LocalHaloArray{T,N}}
+# and `show` are written once on their supertype, `AbstractSingleHaloArray`
+# (the broadcast styles likewise).
 
 # One storage is copied once, ghosts included (not once per chunk).
-function Base.copyto!(dest::_SingleBlock, src::_SingleBlock)
+function Base.copyto!(dest::AbstractSingleHaloArray, src::AbstractSingleHaloArray)
     _check_same_geometry(dest, src, "copyto!")
     copyto!(parent(dest), parent(src))
     return dest
@@ -146,7 +146,7 @@ The thread-execution backend that runs the chunks of a [`LocalHaloArray`](@ref)
 or a [`HaloArray`](@ref) (`chunks=`, `thread_backend=` at construction;
 `SerialBackend()` by default). A collection has that of its fields (they share one).
 """
-@inline thread_backend(u::_SingleBlock) = u.loop.backend
+@inline thread_backend(u::AbstractSingleHaloArray) = u.loop.backend
 @inline thread_backend(c::AbstractHaloCollection) = thread_backend(_first_field(c))
 
 # the block origin of a LocalHaloArray is the global origin (haloarray.jl)
@@ -158,7 +158,7 @@ or a [`HaloArray`](@ref) (`chunks=`, `thread_backend=` at construction;
 A mutable view of `u`'s interior (ghost-free) cells. The usual way to read/write
 initial data: `interior_view(u) .= ...`. See also [`interior_range`](@ref).
 """
-@inline interior_view(halo::_SingleBlock) = @views halo.data[interior_range(halo)...]
+@inline interior_view(halo::AbstractSingleHaloArray) = @views halo.data[interior_range(halo)...]
 
 function Base.similar(halo::LocalHaloArray{T,N,A,Halo,Axes,BCondition}, ::Type{AA},
         dims::Dims{M}) where {T,N,A,Halo,Axes,BCondition,AA,M}
@@ -185,7 +185,7 @@ _global_size(halo::LocalHaloArray) = interior_size(halo)
 # not hold is a BoundsError on a LocalHaloArray; on an MPI HaloArray, whose
 # scalar indexing is for diagnostics only (a global index is held by one rank),
 # an ArgumentError naming the rank-local semantics.
-@inline function _storage_index(halo::_SingleBlock, I)
+@inline function _storage_index(halo::AbstractSingleHaloArray, I)
     idx = _check_global_scalar_indices(halo, I)
     storage_idx = global_to_storage_index(halo, idx)
     storage_idx === nothing && _not_owned(halo, idx)
@@ -202,12 +202,12 @@ _index_note(::HaloArray, ::Val{:getindex}) =
 _index_note(::HaloArray, ::Val{:setindex!}) =
     @warn "Global scalar setindex! on HaloArray is local-only (diagnostics only, not for hot loops)." maxlog=1
 
-function Base.getindex(halo::_SingleBlock, I::Vararg{Integer})
+function Base.getindex(halo::AbstractSingleHaloArray, I::Vararg{Integer})
     _index_note(halo, Val(:getindex))
     @inbounds return parent(halo)[_storage_index(halo, I)...]
 end
 
-function Base.setindex!(halo::_SingleBlock, value, I::Vararg{Integer})
+function Base.setindex!(halo::AbstractSingleHaloArray, value, I::Vararg{Integer})
     _index_note(halo, Val(:setindex!))
     @inbounds parent(halo)[_storage_index(halo, I)...] = value
     return halo
@@ -216,7 +216,7 @@ end
 _show_topology(io::IO, ::LocalHaloArray) = nothing
 _show_topology(io::IO, u::HaloArray) = println(io, "  topology: ", u.topology)
 
-function Base.show(io::IO, u::_SingleBlock)
+function Base.show(io::IO, u::AbstractSingleHaloArray)
     println(io, nameof(typeof(u)), " of global size ", size(u), " (interior size: ", interior_size(u),
             ", storage size: ", storage_size(u), "), halo width: ", halo_width(u), _field_axes_note(u))
     println(io, "  eltype: ", eltype(u))
@@ -224,7 +224,7 @@ function Base.show(io::IO, u::_SingleBlock)
     println(io, "  boundary_condition: ", u.boundary_condition)
 end
 
-function Base.show(io::IO, mime::MIME"text/plain", u::_SingleBlock)
+function Base.show(io::IO, mime::MIME"text/plain", u::AbstractSingleHaloArray)
     println(io, nameof(typeof(u)), " (storage size: ", storage_size(u), ", halo width: ", halo_width(u), _field_axes_note(u), ")")
     println(io, "  eltype: ", eltype(u))
     _show_topology(io, u)

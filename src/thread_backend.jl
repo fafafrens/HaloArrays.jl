@@ -55,8 +55,8 @@ struct PolyesterBackend <: ThreadBackend end
 """
     HaloArrays.foreach_chunk(backend, f, itr)
 
-Apply `f` to every element of `itr` (the chunk numbers of a block) in parallel,
-according to `backend`. With [`mapreduce_chunk`](@ref HaloArrays.mapreduce_chunk)
+Apply `f` to every element of `itr`, the chunk numbers `1:n` of a block, in
+parallel according to `backend`. With [`mapreduce_chunk`](@ref HaloArrays.mapreduce_chunk)
 it is the whole interface of a [`ThreadBackend`](@ref): a new backend defines
 these two methods. Not exported.
 """
@@ -65,54 +65,55 @@ function foreach_chunk end
 """
     HaloArrays.mapreduce_chunk(backend, f, op, itr)
 
-A parallel `mapreduce(f, op, itr)` according to `backend`; the partial results
-are combined in order. `itr` is non-empty (a block has at least one chunk).
+A parallel `mapreduce(f, op, itr)` over the chunk numbers `itr = 1:n`,
+according to `backend`; the partial results are combined in order, and `n ≥ 1`.
 The second method a new [`ThreadBackend`](@ref) defines. Not exported.
 """
 function mapreduce_chunk end
 
-# --- chunking shared by the task-based backends (Base here, Polyester ext) -----
-# At most one contiguous chunk of the items per thread, every chunk non-empty.
+# --- grouping shared by the task-based backends (Base here, Polyester ext) -----
+# The chunk numbers are split into at most one contiguous group per thread,
+# every group non-empty.
 @inline _single_thread(itr) = min(length(itr), Threads.nthreads()) <= 1
-@inline function _chunking(itr)
+@inline function _grouping(itr)
     n   = length(itr)
     len = cld(n, min(n, Threads.nthreads()))
     return len, cld(n, len)
 end
-# Chunk `c` of an indexable `itr`; a view of a range is a range, so this
+# Group `c` of `itr`; a view of a range is a range, so this
 # allocates nothing for the `1:count` the package passes.
-@inline function _chunk(itr, c::Int, len::Int)
+@inline function _group(itr, c::Int, len::Int)
     lo = first(eachindex(itr)) + (c - 1) * len
     hi = min(lo + len - 1, last(eachindex(itr)))
     return view(itr, lo:hi)
 end
-@inline _reduce_chunk(f::F, op::OP, itr, c::Int, len::Int) where {F,OP} =
-    mapreduce(f, op, _chunk(itr, c, len))
+@inline _reduce_group(f::F, op::OP, itr, c::Int, len::Int) where {F,OP} =
+    mapreduce(f, op, _group(itr, c, len))
 
 # --- Base threads --------------------------------------------------------------
-# Chunks 2..n are spawned (held in a tuple: no vector to allocate), the calling
-# thread works on chunk 1 meanwhile, then waits; reductions combine the chunk
+# Groups 2..n are spawned (held in a tuple: no vector to allocate), the calling
+# thread works on group 1 meanwhile, then waits; reductions combine the group
 # results in order, so a non-commutative `op` sees the items in order. The
 # remaining allocations are the tasks themselves (≈6 per spawned task).
 # `f::F, op::OP` force specialisation: `f` is only passed on here, never called.
 function foreach_chunk(::ThreadsBackend, f::F, itr::AbstractVector) where {F}
     _single_thread(itr) && (foreach(f, itr); return nothing)
-    len, nchunks = _chunking(itr)
-    tasks = ntuple(nchunks - 1) do c
-        Threads.@spawn foreach(f, _chunk(itr, c + 1, len))
+    len, ngroups = _grouping(itr)
+    tasks = ntuple(ngroups - 1) do c
+        Threads.@spawn foreach(f, _group(itr, c + 1, len))
     end
-    foreach(f, _chunk(itr, 1, len))
+    foreach(f, _group(itr, 1, len))
     foreach(wait, tasks)
     return nothing
 end
 function mapreduce_chunk(::ThreadsBackend, f::F, op::OP, itr::AbstractVector) where {F,OP}
     _single_thread(itr) && return mapreduce(f, op, itr)
-    len, nchunks = _chunking(itr)
-    R = Base.promote_op(_reduce_chunk, F, OP, typeof(itr), Int, Int)
-    tasks = ntuple(nchunks - 1) do c
-        Threads.@spawn _reduce_chunk(f, op, itr, c + 1, len)
+    len, ngroups = _grouping(itr)
+    R = Base.promote_op(_reduce_group, F, OP, typeof(itr), Int, Int)
+    tasks = ntuple(ngroups - 1) do c
+        Threads.@spawn _reduce_group(f, op, itr, c + 1, len)
     end
-    acc = _reduce_chunk(f, op, itr, 1, len)
+    acc = _reduce_group(f, op, itr, 1, len)
     for t in tasks
         acc = op(acc, _fetch_as(t, R))
     end
@@ -121,11 +122,6 @@ end
 # `fetch` returns `Any`; assert the inferred chunk type when it is concrete, so
 # sum/norm/dot stay type-stable (a union-typed result is combined as is).
 @inline _fetch_as(t, ::Type{R}) where {R} = isconcretetype(R) ? fetch(t)::R : fetch(t)
-# Items that cannot be indexed: collect them first.
-foreach_chunk(b::ThreadsBackend, f::F, itr) where {F} =
-    foreach_chunk(b, f, collect(itr))
-mapreduce_chunk(b::ThreadsBackend, f::F, op::OP, itr) where {F,OP} =
-    mapreduce_chunk(b, f, op, collect(itr))
 
 # --- Serial -------------------------------------------------------------------
 @inline foreach_chunk(::SerialBackend, f, itr) = (foreach(f, itr); nothing)

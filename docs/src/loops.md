@@ -462,8 +462,9 @@ and the check returns `true`.
 
 ## Ranges and storage by hand
 
-A block is two things you can also take yourself: the storage, `parent(u)`,
-and its ranges, [`CellRanges`](@ref)`(u)` and [`FaceRanges`](@ref)`(u)`.
+A block is two things you can also take yourself: the storage, `parent(u)`
+(for a collection [`field_storages`](@ref)`(state)`, the named tuple of the
+arrays of its fields), and its ranges, [`CellRanges`](@ref)`(u)` and [`FaceRanges`](@ref)`(u)`.
 `parent(s)`, `CellRanges(s)` and `FaceRanges(s)` return them from a block.
 Every helper of this page takes the ranges where it takes a block
 (`interior_cells(cr)`, `interior_faces(fr, d)`, `face_pairs(fr, d)`,
