@@ -83,6 +83,7 @@ function _haloarray(data::AbstractArray{T,N}, halo::Tuple, field_axes, topology:
     send_bufs = make_send_buffers(data, storage_widths)
     validate_boundary_condition(topology, bc)
     _check_chunk_rows(loop, size(data), halo, field_axes)
+    _check_chunk_storage(loop, data)
     comm_state = HaloCommState(N)
     HaloArray{T,N,typeof(data),halo,field_axes,typeof(recv_bufs),typeof(bc),
               typeof(topology),typeof(comm_state),typeof(loop)}(
@@ -90,7 +91,7 @@ function _haloarray(data::AbstractArray{T,N}, halo::Tuple, field_axes, topology:
 end
 
 # Same layout, topology and widths as `u`, around other storage.
-_like(u::HaloArray, data, bc) = _haloarray(data, halo_width(u), field_axes(u), u.topology, bc, u.loop)
+_like(u::HaloArray, data, bc, loop=u.loop) = _haloarray(data, halo_width(u), field_axes(u), u.topology, bc, loop)
 
 _storage_topology(topology::CartesianTopology, ::Tuple{Tuple{},Tuple{}}) = topology
 _storage_topology(t::CartesianTopology{G,C}, axes) where {G,C} =

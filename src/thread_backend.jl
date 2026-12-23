@@ -155,4 +155,10 @@ _LoopChunks() = _LoopChunks(1, SerialBackend())
 # The one place the chunks are run: `f(b)` for each chunk number `b`.
 @inline _foreach_chunk(f::F, loop::_LoopChunks) where {F} = foreach_chunk(loop.backend, f, 1:loop.count)
 @inline _mapreduce_chunk(f::F, op::OP, loop::_LoopChunks) where {F,OP} = mapreduce_chunk(loop.backend, f, op, 1:loop.count)
+# The chunks a storage can run. Host memory: as asked. A device array (the
+# KernelAbstractions extension) is one chunk: a chunk there is one more kernel
+# launch, not a thread, and launches from several tasks are not ordered.
+@inline _storage_loop(data, loop::_LoopChunks) = loop
+_check_chunk_storage(loop::_LoopChunks, data) = _storage_loop(data, loop).count == loop.count || throw(ArgumentError(
+    "chunks = $(loop.count) on $(nameof(typeof(data))) storage: a device array runs as one chunk"))
 Base.show(io::IO, loop::_LoopChunks) = print(io, loop.count, " chunks on ", loop.backend)

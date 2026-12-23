@@ -186,3 +186,30 @@ end
     end
     @test Array(parent(dx))[1, :] == xa[1, :]                         # ghosts untouched
 end
+
+@testset "KernelAbstractions extension: a device array runs as one chunk" begin
+    jlzeros(T, dims...) = JLArray(zeros(T, dims...))
+    topo = CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(true, true))
+    # asked for at construction: refused
+    @test_throws ArgumentError LocalHaloArray(Float32, (8, 8), 1; boundary_condition=:periodic, storage=jlzeros, chunks=4)
+    @test_throws ArgumentError LocalHaloArray(JLArray(zeros(Float32, 10, 10)), 1, :periodic; chunks=2)
+    @test_throws ArgumentError HaloArray(Float32, (8, 8), 1, topo; boundary_condition=:periodic, storage=jlzeros, chunks=4)
+    one = LocalHaloArray(Float32, (8, 8), 1; boundary_condition=:periodic, storage=jlzeros, thread_backend=ThreadsBackend())
+    @test HaloArrays._block_count(one) == 1 && thread_backend(one) isa ThreadsBackend
+    # moved to a device: the chunks stay behind, the cells and the backend come along
+    for cpu in (LocalHaloArray(Float32, (8, 8), 1; boundary_condition=:periodic, chunks=4, thread_backend=ThreadsBackend()),
+                HaloArray(Float32, (8, 8), 1, topo; boundary_condition=:periodic, chunks=4, thread_backend=ThreadsBackend()))
+        fill_from_global_indices!(I -> Float32(I[1] + 10 * I[2]), cpu)
+        dev = adapt(JLArray, cpu)
+        @test parent(dev) isa JLArray
+        @test HaloArrays._block_count(dev) == 1 && thread_backend(dev) isa ThreadsBackend
+        @test HaloArrays._block_count(similar(dev)) == 1
+        dev .= 2 .* dev
+        @test Array(interior_view(dev)) == 2 .* interior_view(cpu)
+        @test sum(dev) == 2 * sum(cpu)
+        @test HaloArrays._block_count(adapt(Array, cpu)) == 4          # host to host: unchanged
+    end
+    # a collection moves field by field
+    s = MultiHaloArray(LocalHaloArray, Float32, (8, 8), 1; fields=(:a, :b), boundary_condition=:periodic, chunks=2)
+    @test all(f -> HaloArrays._block_count(f) == 1, HaloArrays.eachfield(adapt(JLArray, s)))
+end
