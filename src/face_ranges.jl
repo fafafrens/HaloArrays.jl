@@ -16,14 +16,16 @@ end
     "a face loop along dimension $dim requires halo width >= 1 in that dimension: " *
     "the boundary faces scatter into the ghost cells, which it does not have."))
 
-# Every face along `dim` of the owned ranges, by its lower cell.
-@inline _face_range(owned::NTuple{N,AbstractUnitRange}, dim::Int) where {N} =
-    ntuple(d -> d == dim ? ((first(owned[d]) - 1):last(owned[d])) : (first(owned[d]):last(owned[d])), Val(N))
+# Every face along `dim` of the owned ranges, by its lower cell: from
+# `first_face[dim]` (one below the first owned cell for a whole block).
+@inline _face_range(owned::NTuple{N,AbstractUnitRange}, dim::Int, first_face::NTuple{N,Int}) where {N} =
+    ntuple(d -> d == dim ? (first_face[d]:last(owned[d])) : (first(owned[d]):last(owned[d])), Val(N))
 
 # The faces of every dimension, as stored by FaceRanges. A dimension without
 # ghosts has no face loop (`interior_faces` refuses it); its entry is empty.
-@inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int}) where {N} =
-    ntuple(dim -> CartesianIndices(halo[dim] >= 1 ? _face_range(owned, dim) : map(_ -> 1:0, owned)), Val(N))
+@inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int},
+                     first_face::NTuple{N,Int}=map(r -> first(r) - 1, owned)) where {N} =
+    ntuple(dim -> CartesianIndices(halo[dim] >= 1 ? _face_range(owned, dim, first_face) : map(_ -> 1:0, owned)), Val(N))
 
 """
     FaceRanges(halo)

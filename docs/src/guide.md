@@ -392,8 +392,38 @@ fill_from_global_indices!(u) do I
 end
 ```
 
-`ThreadedHaloArray` splits the domain into local tiles and exchanges halos across
-tiles using threads:
+A `LocalHaloArray` runs its loops on several threads when it is built with
+`chunks=`:
+
+```julia
+u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic,
+                   chunks=Threads.nthreads())
+```
+
+The array is still one block of storage with one layer of ghosts, and
+`synchronize_halo!` is that of a serial array. Only the loops change:
+[`foreach_block`](@ref), [`mapreduce_block`](@ref), the reductions, the
+broadcast and the BLAS-1 operations cut the cells into `chunks` contiguous
+pieces along the last grid dimension and run one piece per thread, on the
+`thread_backend=` of the array (`ThreadsBackend()` by default). The default is
+one chunk: a serial array, as before. The MPI `HaloArray` takes the same two
+keywords, for threads inside every rank.
+
+!!! warning "Chunks share their storage"
+    Two chunks are two ranges of cells of the same array, and nothing stops a
+    kernel from writing outside its own range. A kernel that writes only the
+    cell it visits and reads only other arrays (the Laplacian `d[I] = …` of
+    the next sections) is safe as it stands. A **face scatter** writes the two
+    cells of a face, and at a chunk boundary the second one belongs to the
+    neighbouring chunk: run it colour by colour,
+    `face_pairs(s, dim, color)`. An **in-place stencil** reads cells that
+    another chunk is writing: run it colour by colour,
+    `interior_cells(s, color)`. An uncoloured loop of either kind gives
+    results that change from run to run, without an error. See
+    [Cell and face loops](loops.md).
+
+`ThreadedHaloArray` is the other way to use threads: it splits the domain into
+tiles, each with its own storage and ghosts, and exchanges halos across tiles:
 
 ```julia
 u = ThreadedHaloArray(Float64, (32, 32, 32), 2; dims=(2, 2, 2), boundary_condition=:periodic)
@@ -545,8 +575,9 @@ update!(::ThreadedHaloBackend, du, u, p) = threaded_update!(du, u, p)
 ## Thread backends
 
 `halo_backend` describes *where* data lives; a [`ThreadBackend`](@ref) describes
-*how* a `ThreadedHaloArray`'s per-tile work is dispatched. Choose it at
-construction with the `thread_backend` keyword (default `ThreadsBackend()`):
+*how* the per-tile work of a `ThreadedHaloArray`, or the chunks of an array
+built with `chunks=`, are dispatched. Choose it at construction with the
+`thread_backend` keyword (default `ThreadsBackend()`):
 
 ```julia
 u = ThreadedHaloArray(Float64, (32, 32), 1; dims=(2, 2),

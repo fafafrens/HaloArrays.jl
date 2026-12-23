@@ -94,6 +94,10 @@ end
 @inline _check_same_layout(what, label, a, ref) =
     _check_same_tiling(what, label, _geometry_field(a), _geometry_field(ref))
 @inline _check_same_tiling(what, label, a, ref) = nothing
+function _check_same_tiling(what, label, a::_SingleBlock, ref::_SingleBlock)
+    a.loop === ref.loop || throw(ArgumentError("$what field `$label` runs its loops in $(a.loop) != $(ref.loop)"))
+    return nothing
+end
 function _check_same_tiling(what, label, a::ThreadedHaloArray, ref::ThreadedHaloArray)
     tile_size(a) == tile_size(ref) ||
         throw(DimensionMismatch("$what field `$label` has tile size $(tile_size(a)) != $(tile_size(ref))"))

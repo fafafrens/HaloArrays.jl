@@ -67,29 +67,30 @@ end
 # no neighbour, no ghosts and no boundary condition.
 function build_haloarray_from_data(data::AbstractArray, halo::NTuple{G,Int},
         topology::CartesianTopology{G}, boundary_condition_raw;
-        leading_axes=(), trailing_axes=()) where {G}
+        leading_axes=(), trailing_axes=(), chunks::Integer=1, thread_backend::ThreadBackend=ThreadsBackend()) where {G}
     field_axes = (_axis_lengths(leading_axes), _axis_lengths(trailing_axes))
     _require_nonnegative_widths(halo)
     _check_field_axes(size(data), field_axes)
     bc = _with_field_axes(normalize_boundary_condition(boundary_condition_raw, G), field_axes,
                           (NoBoundaryCondition(), NoBoundaryCondition()))
-    return _haloarray(data, halo, field_axes, _storage_topology(topology, field_axes), bc)
+    return _haloarray(data, halo, field_axes, _storage_topology(topology, field_axes), bc, _LoopChunks(chunks, thread_backend))
 end
 
 # Everything per storage dimension but `halo`, the widths of the grid.
-function _haloarray(data::AbstractArray{T,N}, halo::Tuple, field_axes, topology::CartesianTopology{N}, bc) where {T,N}
+function _haloarray(data::AbstractArray{T,N}, halo::Tuple, field_axes, topology::CartesianTopology{N}, bc, loop=_LoopChunks()) where {T,N}
     storage_widths = _with_field_axes(halo, field_axes, 0)
     recv_bufs = make_recv_buffers(data, storage_widths)
     send_bufs = make_send_buffers(data, storage_widths)
     validate_boundary_condition(topology, bc)
+    _check_chunk_rows(loop, size(data), halo, field_axes)
     comm_state = HaloCommState(N)
     HaloArray{T,N,typeof(data),halo,field_axes,typeof(recv_bufs),typeof(bc),
-              typeof(topology),typeof(comm_state)}(
-        data, topology, comm_state, recv_bufs, send_bufs, bc)
+              typeof(topology),typeof(comm_state),typeof(loop)}(
+        data, topology, comm_state, recv_bufs, send_bufs, bc, loop)
 end
 
 # Same layout, topology and widths as `u`, around other storage.
-_like(u::HaloArray, data, bc) = _haloarray(data, halo_width(u), field_axes(u), u.topology, bc)
+_like(u::HaloArray, data, bc) = _haloarray(data, halo_width(u), field_axes(u), u.topology, bc, u.loop)
 
 _storage_topology(topology::CartesianTopology, ::Tuple{Tuple{},Tuple{}}) = topology
 _storage_topology(t::CartesianTopology{G,C}, axes) where {G,C} =
@@ -116,11 +117,11 @@ end
 
 function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec,
         topology::CartesianTopology{N};
-        boundary_condition=:repeating, storage=zeros, leading_axes=(), trailing_axes=()) where {T,N}
+        boundary_condition=:repeating, storage=zeros, leading_axes=(), trailing_axes=(), kwargs...) where {T,N}
     widths = _halo_widths(halo, Val(N))
     field_axes = (_require_positive_lengths(_axis_lengths(leading_axes)), _require_positive_lengths(_axis_lengths(trailing_axes)))
     data = _padded_storage(storage, T, (field_axes[1]..., map(Int, owned_dims)..., field_axes[2]...), _with_field_axes(widths, field_axes, 0))
-    build_haloarray_from_data(data, widths, topology, boundary_condition; leading_axes, trailing_axes)
+    build_haloarray_from_data(data, widths, topology, boundary_condition; leading_axes, trailing_axes, kwargs...)
 end
 
 function HaloArray(::Type{T}, owned_dims::NTuple{N,<:Integer}, halo::_HaloSpec;
@@ -142,9 +143,10 @@ function HaloArray{T,N,arraytype,Halo}(::UndefInitializer,
     recv_bufs  = make_recv_buffers(data, Halo)
     send_bufs  = make_send_buffers(data, Halo)
     bc = normalize_boundary_condition(boundary_condition, N)
+    loop = _LoopChunks()
     HaloArray{T,N,typeof(data),Halo,((), ()),typeof(recv_bufs),typeof(bc),
-              typeof(topology),typeof(comm_state)}(
-        data, topology, comm_state, recv_bufs, send_bufs, bc)
+              typeof(topology),typeof(comm_state),typeof(loop)}(
+        data, topology, comm_state, recv_bufs, send_bufs, bc, loop)
 end
 
 function Base.similar(halo::HaloArray{T,N,A,H,Axes,B,BC,Topo,CS},

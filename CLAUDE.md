@@ -117,6 +117,8 @@ bite when running them:
 
 ```julia
 u = LocalHaloArray(Float64, (64, 64), 1; boundary_condition=:periodic)
+# threads on one block: loops run in chunks of the cells (last grid dimension); same keywords on HaloArray
+u = LocalHaloArray(Float64, (512, 512), 1; boundary_condition=:periodic, chunks=Threads.nthreads())
 # size is per tile: 2×2 tiles of 64×64 give a 128×128 domain
 u = ThreadedHaloArray(Float64, (64, 64), 1; dims=(2, 2), boundary_condition=:periodic,
                       thread_backend=ThreadsBackend())
@@ -146,6 +148,8 @@ Static cells cannot be an OrdinaryDiffEq state, and every Krylov solver but
 Every constructor takes `storage=` (`zeros` by default, e.g. `CUDA.zeros`);
 `Adapt.adapt(CuArray, u)` moves an existing array with its boundary conditions.
 Positional arguments are always `(T, per-block size, halo width[, topology])`.
+Chunks share their storage and nothing guards it: a face scatter or an in-place
+stencil on a `chunks=` array runs by colour (`face_pairs(s, d, color)`, `interior_cells(s, color)`).
 The halo width is a number or a tuple per dimension (`(2, 1, 0)`); a dimension of
 width 0 has no ghosts, is skipped by the exchange and refuses face loops.
 Field axes (components of a cell, on all three array types; sizes, widths, `dims` and topology are those of the grid):

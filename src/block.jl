@@ -74,7 +74,7 @@ Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
 # from one before the first owned cell to the last one.
 function FaceRanges(cells::CellRanges)
     owned = cells.owned_cells.indices
-    return FaceRanges(_face_ranges(owned, cells.halo), unit_vector(Val(length(owned))), cells.halo)
+    return FaceRanges(_face_ranges(owned, cells.halo, cells.first_face), unit_vector(Val(length(owned))), cells.halo)
 end
 FaceRanges(b::HaloBlock) = FaceRanges(_cells(b))
 
@@ -157,6 +157,11 @@ end
 end
 @inline _check_one_block_argument(ref, a, k) = _check_block_layout(ref, (_block_fields(a),), k)
 @inline _check_block_tiling(a, ref, k) = nothing
+function _check_block_tiling(a::_SingleBlock, ref::_SingleBlock, k)
+    a.loop === ref.loop || throw(DimensionMismatch(
+        "block loop: argument $k runs its loops in $(a.loop), the first argument in $(ref.loop)"))
+    return nothing
+end
 function _check_block_tiling(a::ThreadedHaloArray, ref::ThreadedHaloArray, k)
     _tile_grid(a) == _tile_grid(ref) || throw(DimensionMismatch(
         "block loop: argument $k has tile grid $(_tile_grid(a)), the first argument $(_tile_grid(ref))"))
@@ -208,7 +213,7 @@ end
 Base.parent(p::PerBlock) = p.values
 Base.length(p::PerBlock) = length(p.values)
 Base.show(io::IO, p::PerBlock) = print(io, "PerBlock of ", length(p), " ", eltype(p.values))
-@inline _block(p::PerBlock, cells::CellRanges, t) = @inbounds p.values[t]
+@inline _block(p::PerBlock, cells::CellRanges, tile, b) = @inbounds p.values[b]
 
 # What a block loop accepts: arrays, collections and the geometry of their
 # grid, which give blocks, and per-block values after the first of them.
@@ -216,17 +221,41 @@ const _BlockArgument = Union{HaloArrayField,CellGeometry}
 const _LoopArgument = Union{_BlockArgument,PerBlock}
 @inline _block_fields(a::HaloArrayField) = a
 @inline _block_fields(g::CellGeometry) = parent(g)
-@inline _block(a::HaloArrayField, cells::CellRanges, t) = HaloBlock(tile_parent(a, t), cells, field_axes(a))
-# The number of blocks a loop over `u` runs: the one place that says a block is a tile.
-@inline _block_count(u) = tile_count(_block_fields(u))
+# Block `b` of an argument, on the storage of tile `tile` and the cells `cells`.
+@inline _block(a::HaloArrayField, cells::CellRanges, tile, b) = HaloBlock(tile_parent(a, tile), cells, field_axes(a))
+@inline _block(a, cells::CellRanges, t) = _block(a, cells, t, t)
+
+# The array that says how a loop is cut: the first argument, or its first field.
+@inline _loop_array(u) = _geometry_field(_block_fields(u))
+# The number of blocks: the tiles of a threaded array, the chunks of one storage.
+@inline _block_count(u) = _block_count(_loop_array(u))
+@inline _block_count(u::ThreadedHaloArray) = tile_count(u)
+@inline _block_count(u::_SingleBlock) = u.loop.count
 PerBlock(f, u::_BlockArgument) = PerBlock(map(f, 1:_block_count(u)))
 _check_one_block_argument(ref, p::PerBlock, k) = length(p) == _block_count(ref) || throw(DimensionMismatch(
     "block loop: argument $k holds $(length(p)) values, the first argument has $(_block_count(ref)) blocks"))
 # The geometry of one block: the same type and the same metric helpers, on the
 # storage of the block, so a kernel writes `cell_volume(g, I)` on every backend.
-@inline _block(g::CellGeometry, cells::CellRanges, t) =
-    CellGeometry(coordinate_system(g), _block(parent(g), cells, t))
-@inline _blocks(arrays::Tuple, cells::CellRanges, t) = map(a -> _block(a, cells, t), arrays)
+@inline _block(g::CellGeometry, cells::CellRanges, tile, b) =
+    CellGeometry(coordinate_system(g), _block(parent(g), cells, tile, b))
+@inline _blocks(arrays::Tuple, cells::CellRanges, tile, b) = map(a -> _block(a, cells, tile, b), arrays)
+
+# What a block is, by the kind of array.
+# One storage per tile (ThreadedHaloArray): block t is tile t, its storage and its cells.
+@inline _foreach_block(f::F, ref::ThreadedHaloArray, arrays) where {F} =
+    tile_foreach(thread_backend(ref), t -> (f(_blocks(arrays, CellRanges(ref, t), t, t)...); nothing), 1:tile_count(ref))
+@inline _mapreduce_block(f::F, op::OP, ref::ThreadedHaloArray, arrays) where {F,OP} =
+    tile_mapreduce(thread_backend(ref), t -> f(_blocks(arrays, CellRanges(ref, t), t, t)...), op, 1:tile_count(ref))
+
+# One storage (a local array, the block of one MPI rank): block b is chunk b of its cells.
+@inline function _foreach_block(f::F, ref::_SingleBlock, arrays) where {F}
+    whole, loop = CellRanges(ref), ref.loop
+    tile_foreach(loop.backend, b -> (f(_blocks(arrays, _cell_chunk(whole, b, loop.count), 1, b)...); nothing), 1:loop.count)
+end
+@inline function _mapreduce_block(f::F, op::OP, ref::_SingleBlock, arrays) where {F,OP}
+    whole, loop = CellRanges(ref), ref.loop
+    return tile_mapreduce(loop.backend, b -> f(_blocks(arrays, _cell_chunk(whole, b, loop.count), 1, b)...), op, 1:loop.count)
+end
 
 Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
 # The geometry of a block answers the loop questions of the block it lies on,
@@ -291,8 +320,7 @@ buffer, goes in a [`PerBlock`](@ref) after the arrays; a
 """
 function foreach_block(f::F, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,N}
     arrays = (u, others...)
-    ref = _checked_block_reference(arrays)
-    _foreach_tile(t -> (f(_blocks(arrays, CellRanges(ref, t), t)...); nothing), ref)
+    _foreach_block(f, _geometry_field(_checked_block_reference(arrays)), arrays)
     return nothing
 end
 
@@ -338,6 +366,5 @@ end
 # ranks. The reductions of the package (`sum`, `dot`, ...) end in `_global` themselves.
 @inline function _local_mapreduce_block(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,N}) where {F,OP,N}
     arrays = (u, others...)
-    ref = _checked_block_reference(arrays)
-    return _mapreduce_tile(t -> f(_blocks(arrays, CellRanges(ref, t), t)...), op, ref)
+    return _mapreduce_block(f, op, _geometry_field(_checked_block_reference(arrays)), arrays)
 end
