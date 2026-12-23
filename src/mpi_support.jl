@@ -153,7 +153,10 @@ end
 function Base.similar(halo::HaloArray{T,N,A,H,Axes,B,BC,Topo,CS},
         ::Type{AA}, dims::Dims{M}) where {T,N,A,H,Axes,B,BC,Topo,CS,AA,M}
     grid       = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
-    owned_dims = _global_to_block_dims(halo, grid, dims)
+    M == N || throw(DimensionMismatch("HaloArray similar dims must have $N dimensions"))
+    all(iszero, dims .% grid) ||
+        throw(DimensionMismatch("HaloArray global similar dims $dims are not divisible by topology dims $grid"))
+    owned_dims = dims .÷ grid                                    # the global size is shared out over the ranks
     fullsize   = ntuple(i -> owned_dims[i] + 2*_storage_halo_width(halo, i), Val(N))
     data       = similar(parent(halo), AA, fullsize)
     _like(halo, data, halo.boundary_condition)

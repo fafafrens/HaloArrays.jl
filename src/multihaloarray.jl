@@ -75,8 +75,8 @@ function _check_fields_compatible(what::AbstractString, ref, labeled_fields)
             throw(DimensionMismatch("$what field `$label` has interior size $(_spatial_interior_size(a)) != $ref_size"))
         halo_width(a) == ref_halo ||
             throw(DimensionMismatch("$what field `$label` has halo width $(halo_width(a)) != $ref_halo"))
-        _same_kind(_loop_array(a), _loop_array(ref)) || throw(ArgumentError(
-            "$what field `$label` is a $(nameof(typeof(_loop_array(a)))), the first field a $(nameof(typeof(_loop_array(ref))))"))
+        _same_kind(_geometry_field(a), _geometry_field(ref)) || throw(ArgumentError(
+            "$what field `$label` is a $(nameof(typeof(_geometry_field(a)))), the first field a $(nameof(typeof(_geometry_field(ref))))"))
     end
     return nothing
 end

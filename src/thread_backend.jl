@@ -152,6 +152,9 @@ struct _LoopChunks{B<:ThreadBackend}
     end
 end
 _LoopChunks() = _LoopChunks(1, SerialBackend())
+# The one place the chunks are run: `f(b)` for each chunk number `b`.
+@inline _foreach_chunk(f::F, loop::_LoopChunks) where {F} = foreach_chunk(loop.backend, f, 1:loop.count)
+@inline _mapreduce_chunk(f::F, op::OP, loop::_LoopChunks) where {F,OP} = mapreduce_chunk(loop.backend, f, op, 1:loop.count)
 # The chunks a storage can run. Host memory: as asked. A device array (the
 # KernelAbstractions extension) is one chunk: a chunk there is one more kernel
 # launch, not a thread, and launches from several tasks are not ordered.

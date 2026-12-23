@@ -89,7 +89,7 @@ function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
         _assign!(_rows(interior, rows, dim), _map_operands(x -> _rows(x, rows, dim), tree, HaloArrayStyle))
         return nothing
     end
-    foreach_chunk(loop.backend, assign_chunk, 1:loop.count)
+    _foreach_chunk(assign_chunk, loop)
     return dest
 end
 @inline _last_grid_dim(u) = Val(ndims(u) - length(field_axes(u)[2]))
