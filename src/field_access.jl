@@ -9,6 +9,8 @@ Base.@propagate_inbounds function _cell_storage(field::AbstractSingleHaloArray, 
     return tile_parent(field, tile)
 end
 
+# A halo array is, for site access, its storage: the entry converts once and
+# everything below is written on storage (see "The arrays of a site").
 """
     siteview(state, I::CartesianIndex)
     siteview(tile_parent(state, tile), I)
@@ -75,8 +77,6 @@ copyto!(q, buffer)             # scatter
 q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
 ```
 """
-# A halo array is, for site access, its storage: the entry converts once and
-# everything below is written on storage (see "The arrays of a site").
 @inline siteview(state::AbstractHaloArray, I::CartesianIndex) = siteview(_site_storage(state), I)
 
 struct SiteView{T,N,S,I} <: AbstractArray{T,N}
