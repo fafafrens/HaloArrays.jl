@@ -181,6 +181,11 @@ using Random
                 @test face_pair(w, J) == (cell_index(w, J), cell_index(w, J) + e)
                 @test face_pair(w, Tuple(J)) == map(Tuple, face_pair(w, J))
             end
+            # in a launched kernel the pairs are indexed with the launch index
+            for pairs in (face_pairs(b, dim), face_pairs(b, dim, 0), face_pairs(b, dim, 1))
+                @test [pairs[J] for J in CartesianIndices(size(pairs))] == collect(pairs)
+                @test isempty(pairs) || pairs[Tuple(first(CartesianIndices(size(pairs))))...] == first(pairs)
+            end
             @test interior_face_window(b, dim) == interior_face_window(fr, dim)
             @test interior_face_window(b, dim, 0) == interior_face_window(fr, dim, 0)
         end
@@ -191,6 +196,13 @@ using Random
         @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, 0, 2)
         @test linear_cell_window(b) == linear_cell_window(cells, parent(m.rho))
         @test linear_cell_window(b, 1) == linear_cell_window(cells, parent(m.rho), 1)
+        # the linear window also gives the Cartesian index of its cell
+        for (lw, cw) in ((linear_cell_window(b), interior_cell_window(b)),
+                         (linear_cell_window(b, 1), interior_cell_window(b, 1)),
+                         (linear_cell_window(b, 0; compressed_dim=2), interior_cell_window(b, 0; compressed_dim=2)))
+            @test all(J -> cell_index(lw, J) === cell_index(cw, J) && cell_index(lw, Tuple(J)) === cell_index(cw, Tuple(J)),
+                      CartesianIndices(lw.size))
+        end
         @test propertynames(b) == (:rho, :mx)
         @test parent(b.rho) === parent(m.rho) && parent(b.mx) === parent(m.mx)
         @test map(parent, Tuple(eachfield(b))) == Tuple(storage)

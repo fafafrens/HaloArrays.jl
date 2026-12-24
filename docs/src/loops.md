@@ -327,8 +327,10 @@ foreach_block(dstate, state) do d, s
 end
 ```
 
-A kernel launched once per face gets the two cells of its face from
-[`face_pair`](@ref)`(window, J)`, the counterpart of `face_pairs`.
+A launched kernel has no loop, but the ranges of a block are plain data: pass
+them to the kernel and index them with the launch index. `interior_cells(s)[J]`
+is the cell and `face_pairs(s, d, color)[J]` the two cells of the face, the same
+objects a CPU loop iterates; launch over their `size`.
 
 ## Kernel windows
 
