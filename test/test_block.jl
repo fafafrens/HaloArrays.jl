@@ -185,7 +185,7 @@ using Random
             @test interior_face_window(b, dim, 0) == interior_face_window(fr, dim, 0)
         end
         @test unit_vector(b) == unit_vector(fr)
-        @test FaceRanges(b).faces == fr.faces
+        @test FaceRanges(b) == fr
         @test interior_cell_window(b) == interior_cell_window(cells)
         @test interior_cell_window(b, 1) == interior_cell_window(cells, 1)
         @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, 0, 2)

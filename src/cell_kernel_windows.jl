@@ -32,7 +32,7 @@ struct CellCheckerboard{N,C}
     full_size::NTuple{N,Int}
     color::Int
     compressed_dim::Int
-    parity::Int   # storage↔global sum-parity offset (CellRanges.parity_offset): anchors `color` to global parity
+    parity::Int   # storage↔global sum-parity offset (of its `CellRanges`): anchors `color` to global parity
     global_offset::NTuple{N,Int}   # global index minus storage coordinate (CellRanges.global_offset)
 end
 
@@ -176,7 +176,7 @@ physical cell index and check the compressed dimension upper bound.
                                       color::Integer,
                                       compressed_dim::Integer) =
     CellCheckerboard(interior_cells(ranges), color, compressed_dim;
-                     parity=ranges.parity_offset, global_offset=ranges.global_offset)
+                     parity=_storage_parity(ranges), global_offset=ranges.global_offset)
 @inline interior_cell_window(ranges::CellRanges,
                                       color::Integer,
                                       ::Dim{D}) where {D} =
