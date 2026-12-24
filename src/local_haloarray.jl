@@ -148,7 +148,7 @@ or a [`HaloArray`](@ref) (`chunks=`, `thread_backend=` at construction;
 `SerialBackend()` by default). A collection has that of its fields (they share one).
 """
 @inline thread_backend(u::AbstractSingleHaloArray) = u.loop.backend
-@inline thread_backend(c::AbstractHaloCollection) = thread_backend(_first_field(c))
+@inline thread_backend(c::AbstractHaloCollection) = thread_backend(_geometry_field(c))
 
 # the block origin of a LocalHaloArray is the global origin (haloarray.jl)
 @inline _block_origin(::LocalHaloArray{T,N}) where {T,N} = ntuple(_ -> 1, Val(N))

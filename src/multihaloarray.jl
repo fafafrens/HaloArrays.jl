@@ -113,8 +113,7 @@ end
 
 # ---- methods on the field container -----------------------------------------
 
-@inline _fields(c::MultiHaloArray)      = _field_tuple(getfield(c, :arrays))
-@inline _first_field(c::MultiHaloArray) = first(_fields(c))
+@inline _fields(c::MultiHaloArray)      = Tuple(getfield(c, :arrays))
 
 # The partner of `foreach_field!`: the collection of the results `f(field)`,
 # under the same names.

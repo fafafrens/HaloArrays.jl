@@ -29,6 +29,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per field. It is the widened sum over the fields, combined across ranks
   once.
 
+### Changed
+
+- Internal, no behaviour change: jobs that were written twice are written
+  once. The exchange and boundary delegators of a collection, the
+  `interior_cells` / `interior_faces` / `unit_vector` forwarders of a block
+  and of the face ranges, `global_to_storage_index` and `similar(u, T, dims)`
+  (one method for `LocalHaloArray` and `HaloArray`), the send and receive
+  buffers of the MPI exchange, the out-of-place broadcast of the two styles.
+  `halo_exchange!` on a `HaloArray` starts with `start_halo_exchange!`.
+  Removed: `storage_to_owned_index` (never called), and the aliases
+  `_first_field`, `_field_tuple`, `_foreach_unrolled`, `unpack_ha`,
+  `_make_boundary_conditions`, `_block_ndims`.
+
 ## [0.21.0] — 2026-12-24
 
 ### Added

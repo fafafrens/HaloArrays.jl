@@ -79,8 +79,8 @@ end
 # Everything per storage dimension but `halo`, the widths of the grid.
 function _haloarray(data::AbstractArray{T,N}, halo::Tuple, field_axes, topology::CartesianTopology{N}, bc, loop=_LoopChunks()) where {T,N}
     storage_widths = _with_field_axes(halo, field_axes, 0)
-    recv_bufs = make_recv_buffers(data, storage_widths)
-    send_bufs = make_send_buffers(data, storage_widths)
+    recv_bufs = make_face_buffers(ghost_view, data, storage_widths)
+    send_bufs = make_face_buffers(edge_view, data, storage_widths)
     validate_boundary_condition(topology, bc)
     _check_chunk_rows(loop, size(data), halo, field_axes)
     _check_chunk_storage(loop, data)
@@ -141,8 +141,8 @@ function HaloArray{T,N,arraytype,Halo}(::UndefInitializer,
     data       = arraytype(undef, ntuple(d -> 2*Halo[d], Val(N))...)
     topology   = inactive_cartesian_topology(Val(N))
     comm_state = HaloCommState(N)
-    recv_bufs  = make_recv_buffers(data, Halo)
-    send_bufs  = make_send_buffers(data, Halo)
+    recv_bufs  = make_face_buffers(ghost_view, data, Halo)
+    send_bufs  = make_face_buffers(edge_view, data, Halo)
     bc = normalize_boundary_condition(boundary_condition, N)
     loop = _LoopChunks()
     HaloArray{T,N,typeof(data),Halo,((), ()),typeof(recv_bufs),typeof(bc),

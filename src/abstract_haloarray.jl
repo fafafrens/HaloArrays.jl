@@ -418,8 +418,7 @@ function Base.map(f, u::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloA
 end
 
 # ---- AbstractHaloCollection helpers -----------------------------------
-# _first_field(c): the reference field used for geometry queries
-# _fields(c):      all fields as a tuple
+# _fields(c): all fields as a tuple
 
 # ---- spatial geometry of the fields -----------------------------------
 # Uniform across single halo arrays and collections: `_geometry_field` picks
@@ -427,7 +426,7 @@ end
 # Collections read their spatial dimension straight
 # from the type parameter (AbstractHaloCollection{T,N,S}).
 @inline _geometry_field(a::AbstractSingleHaloArray) = a
-@inline _geometry_field(c::AbstractHaloCollection) = _geometry_field(_first_field(c))   # down to a leaf
+@inline _geometry_field(c::AbstractHaloCollection) = _geometry_field(first(_fields(c)))   # down to a leaf
 
 # A single array: its grid dimensions, the field axes left out. The cell loops
 # (ranges, colours, faces, windows) are built from these.
@@ -466,14 +465,14 @@ function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)
     return dest
 end
 
-@inline halo_width(mha::AbstractHaloCollection)   = halo_width(_first_field(mha))
-@inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_first_field(mha))
-@inline field_axes(mha::AbstractHaloCollection) = field_axes(_first_field(mha))
+@inline halo_width(mha::AbstractHaloCollection)   = halo_width(_geometry_field(mha))
+@inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_geometry_field(mha))
+@inline field_axes(mha::AbstractHaloCollection) = field_axes(_geometry_field(mha))
 @inline is_root(mha::AbstractHaloCollection; root::Integer=0) =
-    is_root(_first_field(mha); root=root)
+    is_root(_geometry_field(mha); root=root)
 @inline is_active(mha::AbstractHaloCollection) = _static_mapreduce(is_active, &, _fields(mha))
 # One topology per collection: the communicator is any field's.
-@inline communicator(mha::AbstractHaloCollection) = communicator(first(_fields(mha)))
+@inline communicator(mha::AbstractHaloCollection) = communicator(_geometry_field(mha))
 
 # `f!` is only passed on, so Julia would not specialise on it without the explicit
 # `where {F}`. Unspecialised, whether the halo refresh allocates depended on how it was
@@ -501,9 +500,6 @@ end
 # over the fields is the one generated function here: one call per field, with
 # the position as a literal. The reduction is a plain recursion on the tail.
 
-# The values of a field container as a tuple.
-@inline _field_tuple(nt::NamedTuple) = Tuple(nt)
-
 # `(f(a[1], b[1], ...), f(a[2], b[2], ...), ...)` for tuples of one length.
 @generated function _static_map(f::F, a::Tuple{Vararg{Any,N}}, others::Vararg{Tuple{Vararg{Any,N}},M}) where {F,N,M}
     return quote
@@ -512,7 +508,7 @@ end
         Base.Cartesian.@ntuple $N i -> f(a[i], (Base.Cartesian.@ntuple $M m -> others[m][i])...)
     end
 end
-@inline _static_map(f::F, nt::NamedTuple{names}) where {F,names} = NamedTuple{names}(_static_map(f, _field_tuple(nt)))
+@inline _static_map(f::F, nt::NamedTuple{names}) where {F,names} = NamedTuple{names}(_static_map(f, Tuple(nt)))
 # two field tuples that do not match: the broadcast rejects a length mismatch
 @inline _static_map(f::F, a, b) where {F} = f.(a, b)
 

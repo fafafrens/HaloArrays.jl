@@ -66,7 +66,6 @@ _map_args(::F, ::Tuple{}, ::Type{Drop}) where {F,Drop} = ()
 # Single-block arrays broadcast over their interior views.
 _interior_leaf(x::AbstractSingleHaloArray) = interior_view(x)
 _interior_leaf(x) = x
-@inline unpack_ha(bc::Broadcasted) = _map_operands(_interior_leaf, bc, HaloArrayStyle)
 
 
 # ------------------------------------------------------------------------------
@@ -81,7 +80,7 @@ _interior_leaf(x) = x
 # One storage assigns chunk by chunk: each chunk the rows it owns along the last
 # grid dimension, of the destination and of every operand that spans that dimension.
 function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
-    tree = unpack_ha(Broadcast.flatten(bc))
+    tree = _map_operands(_interior_leaf, Broadcast.flatten(bc), HaloArrayStyle)
     interior = interior_view(dest)
     Broadcast.instantiate(Broadcasted{Nothing}(tree.f, tree.args, axes(interior)))   # the shapes, once, before any chunk is written
     dim = _last_grid_dim(dest)

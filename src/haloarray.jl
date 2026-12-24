@@ -387,11 +387,9 @@ function ghost_view end
 
 # ---- buffer allocation ------------------------------------------------
 
-function make_recv_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where {T,N}
-    ntuple(D -> ntuple(S -> similar(ghost_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
-end
-
-function make_send_buffers(data::AbstractArray{T,N}, halo::NTuple{N,Int}) where {T,N}
-    ntuple(D -> ntuple(S -> similar(edge_view(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
+# One buffer per face, shaped like the slab `slab(data, side, dim, halo)`:
+# `ghost_view` for the receive buffers, `edge_view` for the send buffers.
+function make_face_buffers(slab::F, data::AbstractArray{T,N}, halo::NTuple{N,Int}) where {F,T,N}
+    ntuple(D -> ntuple(S -> similar(slab(data, Side(S), Dim(D), halo)), Val(2)), Val(N))
 end
 
