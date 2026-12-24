@@ -188,7 +188,7 @@ const _BlockStorage = Union{DenseArray,_FieldStorages}
 # The arrays of storage, as a tuple in field order.
 @inline _site_arrays(array::DenseArray) = (array,)
 @inline _site_arrays(arrays::Tuple) = _static_map(_leaf_storage, arrays)
-@inline _site_arrays(arrays::NamedTuple) = _site_arrays(_field_tuple(arrays))
+@inline _site_arrays(arrays::NamedTuple) = _site_arrays(Tuple(arrays))
 @inline _leaf_storage(array::DenseArray) = array
 _leaf_storage(storage) = _throw_nested_site()               # the storage of a sub-collection
 

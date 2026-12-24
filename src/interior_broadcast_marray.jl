@@ -56,7 +56,6 @@ end
 _check_field_count(x, n) = nothing
 
 @inline Base.copyto!(dest::MultiHaloArray, bc::Broadcasted{<:MultiHaloArrayStyle}) = _broadcast!(dest, bc)
-@inline Base.copy(bc::Broadcasted{<:MultiHaloArrayStyle}) = copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
 Broadcast.materialize!(dest::MultiHaloArray, bc::Broadcasted) = _broadcast!(dest, bc)
 
 Base.similar(bc::Broadcasted{<:MultiHaloArrayStyle}, ::Type{T}) where {T} =

@@ -50,17 +50,7 @@ end
 
 # ---- AbstractHaloCollection (MultiHaloArray) ---------------------------
 
-function halo_exchange!(halo::AbstractHaloCollection)
-    foreach_field!(halo_exchange!, halo)
-    return halo
-end
-
-function start_halo_exchange!(halo::AbstractHaloCollection)
-    foreach_field!(start_halo_exchange!, halo)
-    return halo
-end
-
-function finish_halo_exchange!(halo::AbstractHaloCollection)
-    foreach_field!(finish_halo_exchange!, halo)
-    return halo
-end
+# Each is the same call on every field.
+halo_exchange!(c::AbstractHaloCollection)        = (foreach_field!(halo_exchange!, c); c)
+start_halo_exchange!(c::AbstractHaloCollection)  = (foreach_field!(start_halo_exchange!, c); c)
+finish_halo_exchange!(c::AbstractHaloCollection) = (foreach_field!(finish_halo_exchange!, c); c)

@@ -71,7 +71,7 @@ function interior_faces(ranges::FaceRanges, dim::Int)
     _require_face_ghosts(cells.halo, dim)
     return CartesianIndices(_face_range(cells.owned_cells.indices, dim, cells.first_face))
 end
-interior_faces(ranges::FaceRanges, ::Dim{D}) where {D} = interior_faces(ranges, D)
+interior_faces(ranges::FaceRanges, ::Dim{D}, color::Integer...) where {D} = interior_faces(ranges, D, color...)
 """
     face_pairs(x, dim)
     face_pairs(x, dim, color)
@@ -146,7 +146,6 @@ lower-face index `IL` to reach the cell across the face,
 """
 unit_vector(ranges::FaceRanges) = unit_vector(Val(ndims(ranges.cells.owned_cells)))
 unit_vector(ranges::FaceRanges, dim::Int) = unit_vector(ranges)[dim]
-unit_vector(ranges::FaceRanges, ::Dim{D}) where {D} = unit_vector(ranges, D)
 
 @inline unit_vector(::Val{N}) where {N} = map(CartesianIndex, versors(Val(N)))
 @inline unit_vector(::Val{N}, dim::Int) where {N} = CartesianIndex(versors(Val(N))[dim])
@@ -156,7 +155,7 @@ unit_vector(ranges::FaceRanges, ::Dim{D}) where {D} = unit_vector(ranges, D)
     return unit_vector(Val(_spatial_ndims(x)), dim)
 end
 @inline unit_vector(x, ::Dim{D}) where {D} = unit_vector(x, D)
-@inline unit_vector(u::AbstractSingleHaloArray) = unit_vector(Val(_spatial_ndims(u)))
+@inline unit_vector(x) = unit_vector(Val(_spatial_ndims(x)))       # an array or a block
 
 # One colour of the faces along `dim`: the parity of the lower cell along `dim`.
 @inline _colored_face(faces::CartesianIndices{N}, dim::Int, color::Integer) where {N} =
@@ -165,6 +164,4 @@ end
 
 interior_faces(ranges::FaceRanges, dim::Int, color::Integer) =
     _colored_face(interior_faces(ranges, dim), dim, color)
-interior_faces(ranges::FaceRanges, ::Dim{D}, color::Integer) where {D} =
-    interior_faces(ranges, D, color)
 
