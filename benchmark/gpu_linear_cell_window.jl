@@ -1,7 +1,8 @@
-# GPU stencil launches on a halo array, any dimension: Cartesian addressing
-# (`cell_index`, neighbours at `I ± eμ`) vs linear-index addressing
-# (`linear_cell_window`, neighbours at `i ± sμ`). Both variants do the same
-# arithmetic in the same order, so the results are checked to be bit-identical.
+# GPU stencil launches on a halo array, any dimension: the two ways of reading
+# a cell from the same `CellWindow`. Cartesian addressing (`cell_index`,
+# neighbours at `I ± eμ`) vs linear-index addressing (`cell_linear_index`,
+# neighbours at `i ± sμ`). Both variants do the same arithmetic in the same
+# order, so the results are checked to be bit-identical.
 #
 #   julia --project=examples benchmark/gpu_linear_cell_window.jl                  # Metal
 #   julia --project=@haloarrays-cuda benchmark/gpu_linear_cell_window.jl --backend=cuda --eltypes=Float32,Float64
@@ -35,12 +36,11 @@ end
 
 # ---- one checkerboard color, in place --------------------------------------
 
-@kernel function colored_cartesian!(u, region, e, ω)
+@kernel function colored_cartesian!(u, w, e, ω)
     J = @index(Global, NTuple)
-    Is = cell_index(region, J)
-    if is_cell_index_inbounds(region, Is)
+    if is_cell_inbounds(w, J)
         @inbounds begin
-            I = CartesianIndex(Is)
+            I = CartesianIndex(cell_index(w, J))
             u[I] = stencil(u[I], map(eμ -> u[I + eμ], e), map(eμ -> u[I - eμ], e), ω)
         end
     end
@@ -48,7 +48,7 @@ end
 
 @kernel function colored_linear!(u, w, ω)
     J = @index(Global, NTuple)
-    if is_cell_linear_index_inbounds(w, J)
+    if is_cell_inbounds(w, J)
         @inbounds begin
             i = cell_linear_index(w, J)
             s = cell_strides(w)
@@ -59,10 +59,10 @@ end
 
 # ---- all interior cells, out of place --------------------------------------
 
-@kernel function full_cartesian!(v, @Const(u), region, e, ω)
+@kernel function full_cartesian!(v, @Const(u), w, e, ω)
     J = @index(Global, NTuple)
     @inbounds begin
-        I = CartesianIndex(cell_index(region, J))
+        I = CartesianIndex(cell_index(w, J))
         v[I] = stencil(u[I], map(eμ -> u[I + eμ], e), map(eμ -> u[I - eμ], e), ω)
     end
 end
@@ -104,15 +104,14 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
     u_cart, u_lin = make(), make()
     backend = KA.get_backend(parent(u_cart))
     e = unit_vector(u_cart)
-    ranges = CellRanges(u_cart)
-    regions = (interior_cell_window(ranges, 0), interior_cell_window(ranges, 1))
-    windows = (linear_cell_window(u_lin, 0), linear_cell_window(u_lin, 1))
+    # the two arrays have the same shape: one pair of windows serves both
+    windows = (interior_cell_window(u_cart, 0), interior_cell_window(u_cart, 1))
     k_cart!, k_lin! = colored_cartesian!(backend), colored_linear!(backend)
 
     # one timing unit: color 0 + color 1, each after its halo refresh
     t_cart = time_sweeps(backend; steps, samples, warmups) do
         for c in 1:2
-            synchronize_halo!(u_cart); k_cart!(parent(u_cart), regions[c], e, ω; ndrange=regions[c].size)
+            synchronize_halo!(u_cart); k_cart!(parent(u_cart), windows[c], e, ω; ndrange=windows[c].size)
         end
     end
     t_lin = time_sweeps(backend; steps, samples, warmups) do
@@ -125,11 +124,10 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
     # out of place: the same source field, one destination per variant
     u = make(); synchronize_halo!(u)
     v_cart, v_lin = make(), make()
-    region = interior_cell_window(ranges)
-    window = linear_cell_window(u)
+    window = interior_cell_window(u)
     f_cart!, f_lin! = full_cartesian!(backend), full_linear!(backend)
     t_fcart = time_sweeps(backend; steps, samples, warmups) do
-        f_cart!(parent(v_cart), parent(u), region, e, ω; ndrange=region.size)
+        f_cart!(parent(v_cart), parent(u), window, e, ω; ndrange=window.size)
     end
     t_flin = time_sweeps(backend; steps, samples, warmups) do
         f_lin!(parent(v_lin), parent(u), window, ω; ndrange=window.size)

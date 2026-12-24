@@ -56,19 +56,18 @@ using HDF5
         fill_from_global_indices!(f, u); fill_from_global_indices!(f, r); synchronize_halo!(r)
         total = sum(u)
 
-        # all cells once, then the two colours through each kind of window
+        # all cells once, then the two colours through each index of the window
         foreach_block(u) do b
             all_cells = interior_cell_window(b)
             @test all(J -> b[cell_index(all_cells, J)] == f(Tuple(global_cell_index(all_cells, J))), CartesianIndices(all_cells.size))
             for color in 0:1
                 cw = interior_cell_window(b, color)
                 for J in CartesianIndices(cw.size)
-                    I = cell_index(cw, J)
-                    is_cell_index_inbounds(cw, I) && (b[I] += 1)
+                    is_cell_inbounds(cw, J) && (b[cell_index(cw, J)] += 1)
                 end
-                lw = linear_cell_window(b, color)
+                lw = interior_cell_window(b, color; compressed_dim=N)
                 for J in CartesianIndices(lw.size)
-                    is_cell_linear_index_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
+                    is_cell_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
                 end
             end
         end

@@ -226,8 +226,11 @@ the arrays gives each kernel the value of its block (generators, scratch buffers
 
 Finite volume: `for (IL, IR) in face_pairs(s, dim)`, reading and scattering
 all fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F`. GPU and coloured
-sweeps: `CellWindow`, `CellCheckerboard`, `FaceWindow`, `FaceCheckerboard`,
-`LinearCellWindow` / `linear_cell_window` (see `docs/src/loops.md`).
+sweeps: in a launched kernel the ranges are indexed with the launch index
+(`interior_cells(s)[J]`, `face_pairs(s, dim, color)[J]`); one colour of the cells
+and linear indices come from the one `CellWindow`, `interior_cell_window(s[, color])`,
+with `cell_index`, `cell_linear_index`, `cell_strides`, `is_cell_inbounds(w, J)`
+(see `docs/src/loops.md`).
 By hand, without chunks: `parent(u)`, `CellRanges(u)`, `FaceRanges(u)`; new code does not start there.
 Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 `UniformAxis`/`EdgeAxis`, `cell_center`, `cell_volume`, `face_area`.

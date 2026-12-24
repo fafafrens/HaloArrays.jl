@@ -7,8 +7,8 @@ const KA = KernelAbstractions
 
 # One KernelAbstractions implementation, run on both the CPU and the Metal GPU
 # backend (chosen from the array type via `KA.get_backend`), then compared. The
-# kernels do all the work through HaloArrays' CellWindow/FaceCheckerboard
-# helpers, so the same code is correct on either device — no separate hand-written
+# kernels do all the work through HaloArrays' `CellWindow` and `face_pairs`
+# ranges, so the same code is correct on either device — no separate hand-written
 # CPU loops.
 
 function stable_heat_dt(alpha, cfl, dx)
@@ -41,16 +41,13 @@ end
     @inbounds data[I...] = zero(eltype(data))
 end
 
-@kernel function heat_flux_kernel!(du, data, region::FaceCheckerboard{2}, scale)
-    J = @index(Global, NTuple)
-    IL = cell_index(region, J)          # lower cell of this face
-    offset = Tuple(region.offset)
-    IR = (IL[1] + offset[1], IL[2] + offset[2])
-
+@kernel function heat_flux_kernel!(du, data, pairs, scale)
+    J = @index(Global, Cartesian)
     @inbounds begin
-        flux = scale * (data[IR...] - data[IL...])
-        du[IL...] += flux       # boundary faces also touch a ghost cell — in-bounds & harmless
-        du[IR...] -= flux
+        IL, IR = pairs[J]       # the cells below and above this face
+        flux = scale * (data[IR] - data[IL])
+        du[IL] += flux          # boundary faces also touch a ghost cell — in-bounds & harmless
+        du[IR] -= flux
     end
 end
 
@@ -68,17 +65,17 @@ function launch_cell_kernel!(kernel!, args...)
 end
 
 function launch_face_kernel!(kernel!, args...)
-    region = args[end - 1]
-    any(==(0), region.size) && return nothing
-    kernel!(args...; ndrange=region.size)
+    pairs = args[end - 1]
+    isempty(pairs) && return nothing
+    kernel!(args...; ndrange=size(pairs))
     return nothing
 end
 
 function heat_step!(kernels, u_next, du, u, alpha, dt, dx)
     backend, zero!, flux!, update! = kernels
 
-    # The blocks go into the kernels as they are, and the launch windows come
-    # from the block. Launches on the same backend queue execute in order, so
+    # The blocks go into the kernels as they are; the cell window and the face
+    # pairs of one colour come from the block. Launches on the same backend queue execute in order, so
     # the zero → flux colors → update dependency chain needs no host sync in
     # between; one synchronize at the end of the step is enough (measured 2x on
     # Metal, where a per-launch sync costs more than the kernel itself at these
@@ -90,8 +87,8 @@ function heat_step!(kernels, u_next, du, u, alpha, dt, dx)
         for dim in 1:2
             scale = Float32(alpha / dx[dim]^2)
             for color in 0:1
-                region = interior_face_window(s, dim, color)
-                launch_face_kernel!(flux!, d, s, region, scale)
+                pairs = face_pairs(s, dim, color)
+                launch_face_kernel!(flux!, d, s, pairs, scale)
             end
         end
 

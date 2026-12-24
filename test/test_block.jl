@@ -176,33 +176,33 @@ using Random
             @test collect(face_pairs(fr, dim)) == collect(face_pairs(b, dim))
             @test eltype(face_pairs(b, dim)) == typeof(first(face_pairs(b, dim)))
             @test length(face_pairs(b, dim)) == length(interior_faces(b, dim)) && size(face_pairs(b, dim)) == size(interior_faces(b, dim))
-            for w in (interior_face_window(b, dim), interior_face_window(b, dim, 0))
-                J = CartesianIndex(ntuple(_ -> 1, length(Tuple(e))))
-                @test face_pair(w, J) == (cell_index(w, J), cell_index(w, J) + e)
-                @test face_pair(w, Tuple(J)) == map(Tuple, face_pair(w, J))
-            end
             # in a launched kernel the pairs are indexed with the launch index
             for pairs in (face_pairs(b, dim), face_pairs(b, dim, 0), face_pairs(b, dim, 1))
                 @test [pairs[J] for J in CartesianIndices(size(pairs))] == collect(pairs)
                 @test isempty(pairs) || pairs[Tuple(first(CartesianIndices(size(pairs))))...] == first(pairs)
             end
-            @test interior_face_window(b, dim) == interior_face_window(fr, dim)
-            @test interior_face_window(b, dim, 0) == interior_face_window(fr, dim, 0)
+            @test face_pairs(b, dim) == face_pairs(fr, dim)
+            @test face_pairs(b, dim, 0) == face_pairs(fr, dim, 0)
+            @test all(J -> interior_faces(b, dim, 0)[J] == face_pairs(b, dim, 0)[J][1], CartesianIndices(size(face_pairs(b, dim, 0))))
         end
         @test unit_vector(b) == unit_vector(fr)
         @test FaceRanges(b) == fr
-        @test interior_cell_window(b) == interior_cell_window(cells)
-        @test interior_cell_window(b, 1) == interior_cell_window(cells, 1)
-        @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, 0, 2)
-        @test linear_cell_window(b) == linear_cell_window(cells, parent(m.rho))
-        @test linear_cell_window(b, 1) == linear_cell_window(cells, parent(m.rho), 1)
-        # the linear window also gives the Cartesian index of its cell
-        for (lw, cw) in ((linear_cell_window(b), interior_cell_window(b)),
-                         (linear_cell_window(b, 1), interior_cell_window(b, 1)),
-                         (linear_cell_window(b, 0; compressed_dim=2), interior_cell_window(b, 0; compressed_dim=2)))
-            @test all(J -> cell_index(lw, J) === cell_index(cw, J) && cell_index(lw, Tuple(J)) === cell_index(cw, Tuple(J)),
-                      CartesianIndices(lw.size))
+        @test interior_cell_window(b) == interior_cell_window(cells, parent(m.rho))
+        @test interior_cell_window(b, 1) == interior_cell_window(cells, parent(m.rho), 1)
+        @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, parent(m.rho), 0; compressed_dim=2)
+        # a `Dim` keeps the type of a coloured window inferred
+        @test (@inferred interior_cell_window(b, 0; compressed_dim=Dim(2))) === interior_cell_window(b, 0; compressed_dim=2)
+        @test_throws ArgumentError interior_cell_window(b, 0; compressed_dim=Dim(3))
+        # the window gives the Cartesian and the linear index of the same cell
+        lin = LinearIndices(parent(m.rho))
+        for w in (interior_cell_window(b), interior_cell_window(b, 1), interior_cell_window(b, 0; compressed_dim=2))
+            @test all(CartesianIndices(w.size)) do J
+                I = cell_index(w, J)
+                I isa CartesianIndex && cell_index(w, Tuple(J)) === Tuple(I) &&
+                    (!is_cell_inbounds(w, J) || cell_linear_index(w, J) == lin[I])
+            end
         end
+        @test all(J -> cell_index(interior_cell_window(b), J) == interior_cells(b)[J], CartesianIndices(size(interior_cells(b))))
         @test propertynames(b) == (:rho, :mx)
         @test parent(b.rho) === parent(m.rho) && parent(b.mx) === parent(m.mx)
         @test map(parent, Tuple(eachfield(b))) == Tuple(storage)

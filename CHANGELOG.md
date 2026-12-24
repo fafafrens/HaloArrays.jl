@@ -44,6 +44,27 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   allocates (416 B per call).
 
 ### Removed
+
+- **Breaking:** one window for launched (GPU) kernels. `FaceWindow`,
+  `FaceCheckerboard`, `interior_face_window`, `face_pair`, `CellCheckerboard`,
+  `LinearCellWindow`, `linear_cell_window`, `is_cell_index_inbounds` and
+  `is_cell_linear_index_inbounds` are removed.
+  - Faces and all cells: index the range of the block with the launch index,
+    `face_pairs(s, dim[, color])[J]` and `interior_cells(s)[J]`, and launch
+    over its `size`.
+  - One colour of the cells, and linear indices: `CellWindow{N,C,T}` (the
+    former `LinearCellWindow`, under the shorter name), from
+    `interior_cell_window(s[, color]; compressed_dim=1, index_type=Int32)` on a
+    block or an array, or `interior_cell_window(ranges, storage[, color])` by
+    hand. It gives `cell_index(w, J)` (Cartesian), `cell_linear_index(w, J)`
+    with `cell_strides(w)`, `cell_coordinates(w, J)`, `global_cell_index(w, J)`.
+  - One guard, `is_cell_inbounds(w, J)`, which takes the **launch** index (the
+    old `is_cell_index_inbounds(region, I)` took the storage cell).
+  - Gone with them: windows built from bare `CellRanges` or raw index ranges,
+    the positional and `Dim` forms of `compressed_dim` (keyword only).
+  Measured on Metal (2-D and 3-D, red-black sweep and plain stencil): the
+  Cartesian path of the one window and a range in the kernel run at the speed
+  of the removed types.
 - **Breaking:** `ThreadedHaloArray`, the array of shared-memory tiles, is
   removed. Threads are used through chunks on one block of storage:
 

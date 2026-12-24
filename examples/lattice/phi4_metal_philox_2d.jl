@@ -69,8 +69,9 @@ end
 end
 
 @inline function phi4_counter_2d(
-        region::CellCheckerboard{2},
+        region::CellWindow{2},
         J::NTuple{2, <:Integer},
+        nx::UInt64,
         sweep::UInt32,
         color::UInt32,
     )
@@ -79,10 +80,7 @@ end
     # lattice is split into chunks or MPI ranks.
     g = global_cell_index(region, J)
 
-    # Lattice extent along x. This example runs on one block, where it is the
-    # block's own extent; on several blocks pass `size(phi, 1)` to the kernel.
-    nx = UInt64(region.full_size[1])
-
+    # `nx` is the extent of the whole lattice along x, `size(phi, 1)`.
     # ctr0 identifies the site.
     # ctr1 identifies the Monte Carlo update stage.
     ctr0 = UInt64(g[1] - 1) + nx * UInt64(g[2] - 1)
@@ -97,8 +95,9 @@ end
 
 @kernel function phi4_metropolis_color_kernel!(
         phi,
-        region::CellCheckerboard{2},
+        region::CellWindow{2},
         params::Phi4Params{Float32},
+        nx::UInt64,
         key::UInt64,
         sweep::UInt32,
         color::UInt32,
@@ -106,11 +105,9 @@ end
     # J is the compact launch index.
     # I is the physical storage index inside the halo-padded parent array.
     J = @index(Global, NTuple)
-    I = cell_index(region, J)
 
-    if is_cell_index_inbounds(region, I)
-        i = I[1]
-        j = I[2]
+    if is_cell_inbounds(region, J)
+        i, j = cell_index(region, J)
 
         @inbounds begin
             old = phi[i, j]
@@ -121,7 +118,7 @@ end
             # We use:
             #   r1 -> proposal
             #   r2 -> acceptance
-            ctr0, ctr1 = phi4_counter_2d(region, J, sweep, color)
+            ctr0, ctr1 = phi4_counter_2d(region, J, nx, sweep, color)
             r1, r2, _, _ = randu01_f32(ctr0, ctr1, key)
 
             # Symmetric uniform proposal:
@@ -174,10 +171,11 @@ function phi4_sweep!(kernel!, backend, phi, params, key::UInt64, sweep::Integer)
         synchronize_halo!(phi)
 
         # The block goes into the kernel as it is; its window is the launch.
+        nx = UInt64(size(phi, 1))
         foreach_block(phi) do s
             region = interior_cell_window(s, color; compressed_dim = 2)
             any(iszero, region.size) ||
-                kernel!(s, region, params, key, UInt32(sweep), UInt32(color); ndrange = region.size)
+                kernel!(s, region, params, nx, key, UInt32(sweep), UInt32(color); ndrange = region.size)
         end
     end
 

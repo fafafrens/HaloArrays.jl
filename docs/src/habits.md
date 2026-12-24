@@ -170,8 +170,9 @@ between them falls back to scalar indexing.
 ## On a GPU
 
 - No scalar indexing anywhere in the time loop; it is one transfer per element.
-- Write stencils as kernels over a [`CellWindow`](@ref) or, for nearest
-  neighbours, a [`LinearCellWindow`](@ref) with [`cell_strides`](@ref); keep
+- Write stencils as kernels over the ranges of the block (`interior_cells(s)[J]`)
+  or, for nearest neighbours, a [`CellWindow`](@ref) with
+  [`cell_linear_index`](@ref) and [`cell_strides`](@ref); keep
   the index type `Int32` unless the storage exceeds `2^31` elements.
 - Keep the ghost refresh on the device. With a GPU array package loaded,
   `synchronize_halo!` fills all rule faces in one launch and the MPI exchange

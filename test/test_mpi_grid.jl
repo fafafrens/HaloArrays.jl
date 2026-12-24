@@ -67,32 +67,34 @@ end
     h = halo_width(u)
     cr = CellRanges(u)
     for color in 0:1
-        cb = interior_cell_window(cr, color)
-        w  = linear_cell_window(u, color)
+        w = interior_cell_window(u, color)
+        @test w === interior_cell_window(cr, parent(u), color)
         @test all(CartesianIndices(w.size)) do J
-            is_cell_linear_index_inbounds(w, J) || return true
-            I = cell_index(cb, J)
+            is_cell_inbounds(w, J) || return true
+            I = cell_index(w, J)
             g = interior_to_global_index(u, Tuple(I) .- h)
-            global_cell_index(cb, Tuple(J)) == g && global_cell_index(w, Tuple(J)) == g &&
+            (I in interior_cells(cr)) && global_cell_index(w, Tuple(J)) == g && global_cell_index(w, J) == g &&
                 cell_coordinates(w, Tuple(J)) == Tuple(I) && mod(sum(g), 2) == color
         end
+        # the colour is every owned cell of that global parity, once
+        @test count(J -> is_cell_inbounds(w, J), CartesianIndices(w.size)) == sum(length, interior_cells(cr, color))
     end
-    full = interior_cell_window(cr)
+    full = interior_cell_window(u)
     mine = [global_cell_index(full, Tuple(J)) for J in CartesianIndices(full.size)]
     everyone = MPI.Allreduce(length(mine), +, comm)
     @test everyone == prod(size(u))
     @test all(g -> all(1 .<= g .<= size(u)), mine)
 
-    # The index type of a linear window must hold the global index of the block,
+    # The index type of a window must hold the global index of the block,
     # not only its storage: 100 cells per rank fit in an Int8 as storage
     # (102 entries), the global index of the last cell only on the first rank.
     long = HaloArray(Float64, (100,), 1, CartesianTopology(comm, (nr,); periodic=(true,)); boundary_condition=:periodic)
     last_cell = interior_to_global_index(long, (100,))
     if last_cell[1] <= typemax(Int8)
-        @test global_cell_index(linear_cell_window(long; index_type=Int8), (100,)) == last_cell
+        @test global_cell_index(interior_cell_window(long; index_type=Int8), (100,)) == last_cell
     else
-        @test_throws ArgumentError linear_cell_window(long; index_type=Int8)
-        @test_throws ArgumentError linear_cell_window(long, 0; index_type=Int8)
+        @test_throws ArgumentError interior_cell_window(long; index_type=Int8)
+        @test_throws ArgumentError interior_cell_window(long, 0; index_type=Int8)
     end
-    @test global_cell_index(linear_cell_window(long; index_type=Int), (100,)) == last_cell
+    @test global_cell_index(interior_cell_window(long; index_type=Int), (100,)) == last_cell
 end

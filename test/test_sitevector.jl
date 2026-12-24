@@ -131,7 +131,7 @@ end
         @test sitevector(field_storages(c), I) === sitevector(c, I)
 
         # A linear storage index addresses the same site (the form for a
-        # LinearCellWindow kernel: one offset per cell, neighbours at i ± stride).
+        # linear-index `CellWindow` kernel: one offset per cell, neighbours at i ± stride).
         s1 = s
         lin = LinearIndices(s1.a)
         for Ic in interior_cells(CellRanges(t))

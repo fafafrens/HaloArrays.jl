@@ -9,13 +9,8 @@ end
 
 struct CustomBoundaryForTest <: HaloArrays.AbstractBoundaryCondition end
 
-# exercises the public launch-index mapping for colored face regions
-_colored_region_index(region::FaceCheckerboard{N}, J::CartesianIndex{N}) where {N} =
-    cell_index(region, J)
-
-function _colored_region_indices(region::FaceCheckerboard)
-    return vec([_colored_region_index(region, J) for J in CartesianIndices(region.size)])
-end
+# the lower cells of the face pairs, read as a launched kernel does: one launch index at a time
+_launched_lower_cells(pairs) = vec([pairs[J][1] for J in CartesianIndices(size(pairs))])
 
 _colored_face_indices(indices::CartesianIndices) = vec(collect(indices))
 
@@ -23,12 +18,11 @@ function _cell_subrange_indices(ranges::Tuple)
     return reduce(vcat, map(r -> vec(collect(r)), ranges))
 end
 
-function _colored_cell_region_indices(region::CellCheckerboard{N}) where {N}
+function _colored_cell_region_indices(region::CellWindow{N}) where {N}
     indices = CartesianIndex{N}[]
 
     for J in CartesianIndices(region.size)
-        I = cell_index(region, J)
-        is_cell_index_inbounds(region, I) && push!(indices, I)
+        is_cell_inbounds(region, J) && push!(indices, cell_index(region, J))
     end
 
     return indices
@@ -148,11 +142,18 @@ end
         @test maximum(abs, interior_view(du)) == 0.0
         @test HaloArrays.unit_vector(range_struct, 1) == CartesianIndex(1, 0)
 
-        # the window wraps the face range (no owned flags now)
-        @test (@inferred interior_face_window(range_struct, Dim(1))) ==
-              FaceWindow(CartesianIndex(1, 2), (5, 5), CartesianIndex(1, 0))
-        @test interior_face_window(range_struct, Dim(2)) ==
-              FaceWindow(CartesianIndex(2, 1), (4, 6), CartesianIndex(0, 1))
+        # a launched kernel indexes the pairs with its launch index
+        pairs1 = @inferred face_pairs(range_struct, Dim(1))
+        pairs2 = face_pairs(range_struct, Dim(2))
+        @test size(pairs1) == (5, 5) && size(pairs2) == (4, 6)
+        @test @inferred(pairs1[CartesianIndex(1, 1)]) == (CartesianIndex(1, 2), CartesianIndex(2, 2))
+        @test pairs2[CartesianIndex(1, 1)] == (CartesianIndex(2, 1), CartesianIndex(2, 2))
+        @test pairs1[5, 5] == (CartesianIndex(5, 6), CartesianIndex(6, 6))
+        @test all(J -> pairs1[J] == (interior_faces(range_struct, 1)[J], interior_faces(range_struct, 1)[J] + CartesianIndex(1, 0)),
+                  CartesianIndices(size(pairs1)))
+        @test all(J -> pairs2[J] == (interior_faces(range_struct, 2)[J], interior_faces(range_struct, 2)[J] + CartesianIndex(0, 1)),
+                  CartesianIndices(size(pairs2)))
+        @test collect(pairs1) == [pairs1[J] for J in CartesianIndices(size(pairs1))]
 
         # the two checkerboard colors disjointly partition all the faces
         faces1 = Set(collect(interior_faces(range_struct, 1)))
@@ -163,11 +164,12 @@ end
         @test_throws ArgumentError interior_faces(range_struct, 1, -1)
         @test_throws ArgumentError interior_faces(range_struct, 1, 2)
 
-        # colored window indices match the colored range
-        @test _colored_region_indices(@inferred interior_face_window(range_struct, Dim(1), 0)) == c0
-        @test _colored_region_indices(@inferred interior_face_window(range_struct, Dim(1), 1)) == c1
-        @test_throws ArgumentError interior_face_window(range_struct, 1, -1)
-        @test_throws ArgumentError interior_face_window(range_struct, 1, 2)
+        # the coloured pairs at the launch indices are the coloured range
+        @test _launched_lower_cells(@inferred face_pairs(range_struct, Dim(1), 0)) == c0
+        @test _launched_lower_cells(@inferred face_pairs(range_struct, Dim(1), 1)) == c1
+        @test all(((IL, IR),) -> IR == IL + CartesianIndex(1, 0), face_pairs(range_struct, 1, 1))
+        @test_throws ArgumentError face_pairs(range_struct, 1, -1)
+        @test_throws ArgumentError face_pairs(range_struct, 1, 2)
 
         # identical faces/windows across MPI and collection backends
         topology = CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(false, false))
@@ -179,17 +181,18 @@ end
         for other in (mpi_ranges, field_ranges)
             @test collect(interior_faces(other, 1)) == collect(interior_faces(range_struct, 1))
             @test unit_vector(other, 1) == CartesianIndex(1, 0)
-            @test interior_face_window(other, 1) == interior_face_window(range_struct, 1)
-            @test interior_face_window(other, 1, 1) == interior_face_window(range_struct, 1, 1)
+            @test face_pairs(other, 1) == face_pairs(range_struct, 1)
+            @test face_pairs(other, 1, 1) == face_pairs(range_struct, 1, 1)
             @test _colored_face_indices(interior_faces(other, 1, 0)) ==
                   _colored_face_indices(interior_faces(range_struct, 1, 0))
         end
         @test_throws BoundsError interior_faces(field_ranges, 3)
-        @test_throws BoundsError interior_face_window(field_ranges, 3)
+        @test_throws BoundsError face_pairs(field_ranges, 3)
 
         # one interior cell ⇒ two boundary faces, no internal faces
-        @test (@inferred interior_face_window(one_cell_ranges, Dim(1))) ==
-              FaceWindow(CartesianIndex(1), (2,), CartesianIndex(1))
+        one_cell_pairs = @inferred face_pairs(one_cell_ranges, Dim(1))
+        @test size(one_cell_pairs) == (2,)
+        @test [one_cell_pairs[J] for J in 1:2] == [(CartesianIndex(1), CartesianIndex(2)), (CartesianIndex(2), CartesianIndex(3))]
         oc0 = _colored_face_indices(interior_faces(one_cell_ranges, 1, 0))
         oc1 = _colored_face_indices(interior_faces(one_cell_ranges, 1, 1))
         @test Set(vcat(oc0, oc1)) == Set(collect(interior_faces(one_cell_ranges, 1)))
@@ -276,32 +279,39 @@ end
         @test_throws ArgumentError interior_cells(ranges, -1)
         @test_throws ArgumentError interior_cells(ranges, 2)
 
-        cell_region = @inferred interior_cell_window(ranges)
-        color0_region = @inferred interior_cell_window(ranges, 0)
-        color1_region = @inferred interior_cell_window(ranges, 1, Dim(1))
-        color0_dim2_region = @inferred interior_cell_window(ranges, 0, Dim(2))
+        data = parent(ha)
+        cell_region = @inferred interior_cell_window(ranges, data)
+        color0_region = interior_cell_window(ranges, data, 0)
+        color1_region = interior_cell_window(ranges, data, 1; compressed_dim=1)
+        color0_dim2_region = interior_cell_window(ranges, data, 0; compressed_dim=2)
 
-        @test cell_region == CellWindow(CartesianIndex(2, 2), (4, 5), (-1, -1))   # global = storage - halo
-        @test color0_region == CellCheckerboard(CartesianIndex(2, 2), (2, 5), (4, 5), 0, 1, 0, (-1, -1))
-        @test color1_region == CellCheckerboard(CartesianIndex(2, 2), (2, 5), (4, 5), 1, 1, 0, (-1, -1))
-        @test color0_dim2_region == CellCheckerboard(CartesianIndex(2, 2), (4, 3), (4, 5), 0, 2, 0, (-1, -1))
+        # (first, strides, size, first_coords, extent, color, global_offset); global = storage - halo
+        @test cell_region === CellWindow{2,0,Int32}(8, (1, 6), (4, 5), (2, 2), 0, 0, (-1, -1))
+        @test color0_region === CellWindow{2,1,Int32}(8, (1, 6), (2, 5), (2, 2), 4, 0, (-1, -1))
+        @test color1_region === CellWindow{2,1,Int32}(8, (1, 6), (2, 5), (2, 2), 4, 1, (-1, -1))
+        @test color0_dim2_region === CellWindow{2,2,Int32}(8, (1, 6), (4, 3), (2, 2), 5, 0, (-1, -1))
+        @test interior_cell_window(ha) === cell_region
+        @test interior_cell_window(ha, 1) === color1_region
+        @test interior_cell_window(ha, 0; compressed_dim=2) === color0_dim2_region
         @test @inferred(cell_index(cell_region, CartesianIndex(1, 1))) == CartesianIndex(2, 2)
         @test cell_index(cell_region, (1, 1)) == (2, 2) && cell_index(cell_region, (4, 5)) == (5, 6)
-        @test is_cell_index_inbounds(cell_region, (2, 2)) && is_cell_index_inbounds(cell_region, (5, 6))
-        @test !is_cell_index_inbounds(cell_region, (1, 2)) && !is_cell_index_inbounds(cell_region, (2, 7))   # ghosts
+        @test @inferred(is_cell_inbounds(cell_region, (1, 1))) && is_cell_inbounds(cell_region, CartesianIndex(4, 5))
         @test @inferred(cell_index(color0_region, CartesianIndex(1, 1))) == CartesianIndex(2, 2)
         @test @inferred(cell_index(color1_region, (1, 1))) == (3, 2)
-        @test @inferred(is_cell_index_inbounds(color0_region, CartesianIndex(5, 6)))
-        @test !@inferred(is_cell_index_inbounds(color0_region, CartesianIndex(7, 6)))
+        # an even extent never overshoots; an odd one does on half of the rows
+        @test all(J -> is_cell_inbounds(color0_region, J), CartesianIndices(color0_region.size))
+        @test @inferred(is_cell_inbounds(color0_dim2_region, CartesianIndex(1, 3)))
+        @test !@inferred(is_cell_inbounds(color0_dim2_region, CartesianIndex(2, 3)))
+        @test !is_cell_inbounds(color0_dim2_region, (2, 3)) && cell_index(color0_dim2_region, (2, 3)) == (3, 7)   # a ghost
         @test Set(_colored_cell_region_indices(color0_region)) == Set(color0_cells)
         @test Set(_colored_cell_region_indices(color1_region)) == Set(color1_cells)
         @test Set(_colored_cell_region_indices(color0_dim2_region)) == Set(color0_cells)
         @test all(I -> mod(sum(Tuple(I)), 2) == 0, _colored_cell_region_indices(color0_region))
         @test all(I -> mod(sum(Tuple(I)), 2) == 1, _colored_cell_region_indices(color1_region))
-        @test_throws ArgumentError interior_cell_window(ranges, -1)
-        @test_throws ArgumentError interior_cell_window(ranges, 2)
-        @test_throws ArgumentError interior_cell_window(ranges, 0, 0)
-        @test_throws ArgumentError interior_cell_window(ranges, 0, 3)
+        @test_throws ArgumentError interior_cell_window(ranges, data, -1)
+        @test_throws ArgumentError interior_cell_window(ranges, data, 2)
+        @test_throws ArgumentError interior_cell_window(ranges, data, 0; compressed_dim=0)
+        @test_throws ArgumentError interior_cell_window(ranges, data, 0; compressed_dim=3)
 
         one_d = LocalHaloArray(Int, (4,), 1; boundary_condition=:repeating)
         one_d_ranges = CellRanges(one_d)
@@ -315,24 +325,25 @@ end
         @test _cell_subrange_indices(one_d_color0) == collect(CartesianIndices((3:2:5,)))
         @test _cell_subrange_indices(one_d_color1) == collect(CartesianIndices((2:2:4,)))
         # the windows map the compressed launch index J = 1, 2 onto the same cells
-        one_d_window0 = interior_cell_window(one_d_ranges, 0)
-        @test one_d_window0.size == (2,) && one_d_window0.full_size == (4,)
+        one_d_window0 = interior_cell_window(one_d, 0)
+        @test one_d_window0.size == (2,) && one_d_window0.extent == 4
         @test cell_index(one_d_window0, (1,)) == (3,) && cell_index(one_d_window0, (2,)) == (5,)
-        @test _colored_cell_region_indices(interior_cell_window(one_d_ranges, 1)) == [CartesianIndex(2), CartesianIndex(4)]
+        @test _colored_cell_region_indices(interior_cell_window(one_d, 1)) == [CartesianIndex(2), CartesianIndex(4)]
 
         one_cell = LocalHaloArray(Int, (1,), 1; boundary_condition=:repeating)
         one_cell_ranges = CellRanges(one_cell)
         one_cell_color0 = @inferred interior_cells(one_cell_ranges, 0)
         one_cell_color1 = @inferred interior_cells(one_cell_ranges, 1)
-        one_cell_region_color0 = @inferred interior_cell_window(one_cell_ranges, 0)
-        one_cell_region_color1 = @inferred interior_cell_window(one_cell_ranges, 1)
+        one_cell_region_color0 = interior_cell_window(one_cell, 0)
+        one_cell_region_color1 = interior_cell_window(one_cell, 1)
 
         @test collect(interior_cells(one_cell_ranges)) == [CartesianIndex(2)]
         # the lone cell has global index 1 (odd) → color 1, not color 0.
         @test isempty(_cell_subrange_indices(one_cell_color0))
         @test _cell_subrange_indices(one_cell_color1) == [CartesianIndex(2)]
-        @test one_cell_region_color0 == CellCheckerboard(CartesianIndex(2), (1,), (1,), 0, 1, 1, (-1,))
-        @test one_cell_region_color1 == CellCheckerboard(CartesianIndex(2), (1,), (1,), 1, 1, 1, (-1,))
+        # the window stores the colour as a storage parity: storage = global + 1
+        @test one_cell_region_color0 === CellWindow{1,1,Int32}(2, (1,), (1,), (2,), 1, 1, (-1,))
+        @test one_cell_region_color1 === CellWindow{1,1,Int32}(2, (1,), (1,), (2,), 1, 0, (-1,))
         @test isempty(_colored_cell_region_indices(one_cell_region_color0))
         @test _colored_cell_region_indices(one_cell_region_color1) == [CartesianIndex(2)]
 
@@ -342,8 +353,8 @@ end
         three_d_color1 = @inferred interior_cells(three_d_ranges, 1)
         three_d_color0_cells = _cell_subrange_indices(three_d_color0)
         three_d_color1_cells = _cell_subrange_indices(three_d_color1)
-        three_d_color0_region = @inferred interior_cell_window(three_d_ranges, 0)
-        three_d_color1_region = @inferred interior_cell_window(three_d_ranges, 1)
+        three_d_color0_region = interior_cell_window(three_d, 0)
+        three_d_color1_region = interior_cell_window(three_d, 1)
 
         @test length(three_d_color0) == 4
         @test length(three_d_color1) == 4
@@ -351,11 +362,11 @@ end
               Set(collect(interior_cells(three_d_ranges)))
         @test !_has_nearest_neighbor_conflict(three_d_color0_cells)
         @test !_has_nearest_neighbor_conflict(three_d_color1_cells)
-        # 3-D halo=1: global origin (1,1,1) vs storage first (2,2,2) → parity 1.
-        @test three_d_color0_region ==
-              CellCheckerboard(CartesianIndex(2, 2, 2), (2, 4, 2), (3, 4, 2), 0, 1, 1, (-1, -1, -1))
-        @test three_d_color1_region ==
-              CellCheckerboard(CartesianIndex(2, 2, 2), (2, 4, 2), (3, 4, 2), 1, 1, 1, (-1, -1, -1))
+        # 3-D halo=1: global origin (1,1,1) vs storage first (2,2,2) → storage parity = colour + 1.
+        @test three_d_color0_region ===
+              CellWindow{3,1,Int32}(37, (1, 5, 30), (2, 4, 2), (2, 2, 2), 3, 1, (-1, -1, -1))
+        @test three_d_color1_region ===
+              CellWindow{3,1,Int32}(37, (1, 5, 30), (2, 4, 2), (2, 2, 2), 3, 0, (-1, -1, -1))
         @test Set(_colored_cell_region_indices(three_d_color0_region)) == Set(three_d_color0_cells)
         @test Set(_colored_cell_region_indices(three_d_color1_region)) == Set(three_d_color1_cells)
 
@@ -366,14 +377,14 @@ end
             mom=LocalHaloArray(Int, (4, 5), 1; boundary_condition=:repeating),
         ))
 
-        for other in (mpi_ha, fields)
+        for (other, other_data) in ((mpi_ha, parent(mpi_ha)), (fields, parent(fields.rho)))
             other_ranges = CellRanges(other)
             @test collect(interior_cells(other_ranges)) == collect(interior_cells(ranges))
             @test _cell_subrange_indices(interior_cells(other_ranges, 0)) == color0_cells
             @test _cell_subrange_indices(interior_cells(other_ranges, 1)) == color1_cells
-            @test interior_cell_window(other_ranges) == cell_region
-            @test interior_cell_window(other_ranges, 0) == color0_region
-            @test interior_cell_window(other_ranges, 1) == color1_region
+            @test interior_cell_window(other_ranges, other_data) === cell_region
+            @test interior_cell_window(other_ranges, other_data, 0) === color0_region
+            @test interior_cell_window(other_ranges, other_data, 1) === color1_region
         end
     end
 
@@ -496,7 +507,7 @@ end
         @test_throws ArgumentError MultiHaloArray((; rho=local_field, mom=distributed))
     end
 
-    @testset "LinearCellWindow: linear-index launch metadata" begin
+    @testset "CellWindow: linear-index launch metadata" begin
         for (dims, halo) in (((4,), 1), ((4, 5), 1), ((3, 4, 5), 2), ((2, 3, 2, 3), 1))
             u = LocalHaloArray(Float64, dims, halo; boundary_condition=:repeating)
             ranges = CellRanges(u)
@@ -505,32 +516,35 @@ end
             N = length(dims)
 
             # full window: every interior cell once, same cell as cell_index
-            w = linear_cell_window(u)
-            cw = interior_cell_window(ranges)
-            @test w isa LinearCellWindow{N,0,Int32}
-            @test w.size == cw.size
+            w = interior_cell_window(u)
+            @test w isa CellWindow{N,0,Int32}
+            @test w === interior_cell_window(ranges, data)
+            @test w.size == size(interior_cells(ranges))
             @test cell_strides(w) == Int32.(strides(data))
             @test all(CartesianIndices(w.size)) do J
                 i = @inferred(cell_linear_index(w, J))
-                @inferred(is_cell_linear_index_inbounds(w, J)) && i isa Int32 &&
-                    i == lin[cell_index(cw, J)] && cell_linear_index(w, Tuple(J)) == i
+                @inferred(is_cell_inbounds(w, J)) && i isa Int32 &&
+                    cell_index(w, J) == interior_cells(ranges)[J] &&
+                    i == lin[cell_index(w, J)] && cell_linear_index(w, Tuple(J)) == i
             end
             @test Set(cell_linear_index(w, J) for J in CartesianIndices(w.size)) ==
                   Set(lin[I] for I in interior_cells(ranges))
 
-            # checkerboard windows: same bound check and cell as the Cartesian API,
-            # every cell of the color exactly once, in every compressed dimension
+            # checkerboard windows: the bound check says whether the Cartesian cell is
+            # owned, the linear index is that cell, and every cell of the color comes
+            # exactly once, in every compressed dimension
             for color in 0:1, cdim in 1:N
-                wc = linear_cell_window(u, color; compressed_dim=cdim)
-                cb = interior_cell_window(ranges, color, cdim)
-                @test wc isa LinearCellWindow{N,cdim,Int32}
-                @test wc.size == cb.size
+                wc = interior_cell_window(u, color; compressed_dim=cdim)
+                @test wc isa CellWindow{N,cdim,Int32}
+                @test wc === interior_cell_window(ranges, data, color; compressed_dim=cdim)
+                @test wc.size == ntuple(d -> d == cdim ? cld(dims[d], 2) : dims[d], N)
                 hits = Int32[]
                 same = true                       # bound check and cell agree at every launch index
                 for J in CartesianIndices(wc.size)
-                    I = cell_index(cb, J)
-                    ok = @inferred(is_cell_linear_index_inbounds(wc, J))
-                    same &= ok == is_cell_index_inbounds(cb, I)
+                    I = @inferred cell_index(wc, J)
+                    ok = @inferred(is_cell_inbounds(wc, J))
+                    same &= ok == (I in interior_cells(ranges))
+                    same &= is_cell_inbounds(wc, Tuple(J)) == ok && cell_index(wc, Tuple(J)) == Tuple(I)
                     ok || continue
                     i = @inferred(cell_linear_index(wc, Tuple(J)))
                     same &= i == lin[I]
@@ -544,14 +558,14 @@ end
 
         u = LocalHaloArray(Float64, (4, 5), 1; boundary_condition=:repeating)
         lin = LinearIndices(size(parent(u)))
-        w64 = linear_cell_window(CellRanges(u), parent(u); index_type=Int)
-        @test w64 isa LinearCellWindow{2,0,Int}
+        w64 = interior_cell_window(CellRanges(u), parent(u); index_type=Int)
+        @test w64 isa CellWindow{2,0,Int}
         @test cell_linear_index(w64, (1, 1)) == lin[2, 2]
-        @test linear_cell_window(CellRanges(u), parent(u), 1, Dim(2)) isa LinearCellWindow{2,2,Int32}
-        @test_throws ArgumentError linear_cell_window(u, 2)
-        @test_throws ArgumentError linear_cell_window(u, 0; compressed_dim=3)
+        @test interior_cell_window(CellRanges(u), parent(u), 1; compressed_dim=2) isa CellWindow{2,2,Int32}
+        @test_throws ArgumentError interior_cell_window(u, 2)
+        @test_throws ArgumentError interior_cell_window(u, 0; compressed_dim=3)
         big = LocalHaloArray(Float64, (12, 12), 1; boundary_condition=:repeating)   # 196 > typemax(Int8)
-        @test_throws ArgumentError linear_cell_window(big; index_type=Int8)
+        @test_throws ArgumentError interior_cell_window(big; index_type=Int8)
 
     end
 
@@ -564,34 +578,30 @@ end
             data = parent(u)
             N = ndims(data)
             expected(I) = interior_to_global_index(u, Tuple(I) .- h)
-            cw = interior_cell_window(cr)
-            lw = linear_cell_window(cr, data)
+            w = interior_cell_window(cr, data)
             seen = Set{NTuple{N,Int}}()
             ok = true                             # one assertion per window: every launch index agrees
-            for J in CartesianIndices(cw.size)
-                I = cell_index(cw, J)
-                g = @inferred global_cell_index(cw, Tuple(J))
+            for J in CartesianIndices(w.size)
+                I = cell_index(w, J)
+                g = @inferred global_cell_index(w, Tuple(J))
+                ok &= g isa NTuple{N,Int32}
                 ok &= g == expected(I)
-                ok &= global_cell_index(cw, J) == g
-                ok &= @inferred(cell_coordinates(lw, Tuple(J))) == Tuple(I)
-                gl = @inferred global_cell_index(lw, Tuple(J))
-                ok &= gl isa NTuple{N,Int32}
-                ok &= gl == g
+                ok &= global_cell_index(w, J) == g
+                c = @inferred cell_coordinates(w, Tuple(J))
+                ok &= c isa NTuple{N,Int32} && c == Tuple(I) && cell_coordinates(w, J) == c
                 push!(seen, g)
             end
             @test ok
             for color in 0:1, cdim in 1:N
-                cb = interior_cell_window(cr, color, cdim)
-                wc = linear_cell_window(cr, data, color; compressed_dim=cdim)
+                wc = interior_cell_window(cr, data, color; compressed_dim=cdim)
                 ok = true
-                for J in CartesianIndices(cb.size)
-                    is_cell_linear_index_inbounds(wc, J) || continue
-                    I = cell_index(cb, J)
-                    g = @inferred global_cell_index(cb, Tuple(J))
+                for J in CartesianIndices(wc.size)
+                    is_cell_inbounds(wc, J) || continue
+                    I = cell_index(wc, J)
+                    g = @inferred global_cell_index(wc, Tuple(J))
                     ok &= g == expected(I)
                     ok &= mod(sum(g), 2) == color
                     ok &= cell_coordinates(wc, J) == Tuple(I)
-                    ok &= @inferred(global_cell_index(wc, Tuple(J))) == g
                     ok &= global_cell_index(wc, J) == g
                 end
                 @test ok
@@ -605,29 +615,25 @@ end
         end
         # collections share the geometry of their fields
         m = MultiHaloArray(LocalHaloArray, Float64, (4, 3), 1; fields=(:a, :b), boundary_condition=:periodic)
-        wm = linear_cell_window(CellRanges(m), parent(m.a))
+        wm = interior_cell_window(CellRanges(m), parent(m.a))
         @test global_cell_index(wm, (2, 3)) == (2, 3)
         # unsigned index types: the offset of the first block is negative (minus the
         # halo width) and is stored modulo the index type; the global index is exact
         u8 = LocalHaloArray(Float64, (6, 5), 2; boundary_condition=:periodic)
-        ref = linear_cell_window(u8; index_type=Int)
+        ref = interior_cell_window(u8; index_type=Int)
         for T in (UInt8, UInt16, UInt32, UInt64, Int8, Int16)
-            wT = linear_cell_window(u8; index_type=T)
-            wTc = linear_cell_window(u8, 1; index_type=T)
-            refc = linear_cell_window(u8, 1; index_type=Int)
+            wT = interior_cell_window(u8; index_type=T)
+            wTc = interior_cell_window(u8, 1; index_type=T)
+            refc = interior_cell_window(u8, 1; index_type=Int)
             @test all(CartesianIndices(ref.size)) do J
                 g = @inferred global_cell_index(wT, Tuple(J))
                 g isa NTuple{2,T} && g == global_cell_index(ref, J) == Tuple(J) &&
                     cell_linear_index(wT, J) == cell_linear_index(ref, J)
             end
             @test all(CartesianIndices(refc.size)) do J
-                !is_cell_linear_index_inbounds(refc, J) || global_cell_index(wTc, J) == global_cell_index(refc, J)
+                !is_cell_inbounds(refc, J) || global_cell_index(wTc, J) == global_cell_index(refc, J)
             end
         end
-        # a window built from bare index ranges has no offset: storage coordinates
-        bare = CellWindow(CartesianIndices((2:5, 2:4)))
-        @test global_cell_index(bare, (1, 1)) == (2, 2)
-        @test CellWindow(CartesianIndex(2, 2), (4, 3)) == bare
     end
 
     @testset "linear/slice indexing is refused with instructive errors" begin

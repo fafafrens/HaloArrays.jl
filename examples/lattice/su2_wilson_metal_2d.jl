@@ -80,8 +80,9 @@ end
 # ─── Metropolis update ───────────────────────────────────────────────────────
 
 @inline function su2_counter_2d(
-        region::CellCheckerboard{2},
-        I::NTuple{2, <:Integer},
+        region::CellWindow{2},
+        J::NTuple{2, <:Integer},
+        nx::UInt64,
         sweep::UInt32,
         color::UInt32,
         dir::UInt32,
@@ -89,11 +90,8 @@ end
     # Global position of the site (1-based, in the whole lattice): its random
     # numbers then do not depend on the halo width, nor on how the lattice is
     # split into chunks or MPI ranks.
-    g = global_cell_index(region, I)
-
-    # Lattice extent along x. This example runs on one block, where it is the
-    # block's own extent; on several blocks pass `size(U, 1)` to the kernel.
-    nx = UInt64(region.full_size[1])
+    # `J` is the launch index, `nx` the extent of the whole lattice along x.
+    g = global_cell_index(region, J)
 
     ctr0 = UInt64(g[1] - 1) + nx * UInt64(g[2] - 1)
     ctr1 = UInt64(sweep) |
@@ -119,22 +117,22 @@ end
 # direction, `eμ` and `eν` the steps to the neighbouring cells.
 @kernel function su2_metropolis_kernel!(
         Uμ, Uν,
-        region::CellCheckerboard{2},
+        region::CellWindow{2},
         eμ::CartesianIndex{2}, eν::CartesianIndex{2},
         params::SU2WilsonParams{Float32},
+        nx::UInt64,
         key::UInt64,
         sweep::UInt32,
         color::UInt32,
         dir::UInt32,
     )
     J = @index(Global, NTuple)
-    cell = cell_index(region, J)
 
-    if is_cell_index_inbounds(region, cell)
-        I = CartesianIndex(cell)
+    if is_cell_inbounds(region, J)
+        I = CartesianIndex(cell_index(region, J))
 
         @inbounds begin
-            ctr0, ctr1 = su2_counter_2d(region, cell, sweep, color, dir)
+            ctr0, ctr1 = su2_counter_2d(region, J, nx, sweep, color, dir)
             r1, r2, r3, r4 = randu01_f32(ctr0, ctr1, key)
 
             α1 = params.ϵ * (2.0f0 * r1 - 1.0f0)
@@ -175,6 +173,7 @@ function su2_wilson_sweep!(
                 region,
                 unit_vector(s, μ), unit_vector(s, ν),
                 params,
+                UInt64(size(U, 1)),
                 key,
                 UInt32(sweep),
                 UInt32(color),

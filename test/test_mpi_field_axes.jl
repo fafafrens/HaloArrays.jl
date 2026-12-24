@@ -53,7 +53,7 @@ using Adapt
         # a linear window: the same stencil through the linear index of the cell
         dw = similar(u)
         foreach_block(dw, u) do d, s
-            w = linear_cell_window(s); st = cell_strides(w)
+            w = interior_cell_window(s); st = cell_strides(w)
             @inbounds for J in CartesianIndices(w.size)
                 i = cell_linear_index(w, J)
                 siteview(d, i) .= sitevector(s, i + st[1]) .- sitevector(s, i - st[1]) .+ 2 .* sitevector(s, i + st[2]) .- sitevector(s, i - st[2])

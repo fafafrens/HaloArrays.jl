@@ -98,8 +98,8 @@ using StaticArrays
         @test length(interior_faces(fr, 1, 0)) + length(interior_faces(fr, 1, 1)) == 35
         @test_throws ArgumentError interior_faces(fr, 2)
         @test_throws ArgumentError interior_faces(fr, Dim(2), 0)
-        @test_throws ArgumentError interior_face_window(fr, 2)
-        @test interior_face_window(fr, 1) isa FaceWindow
+        @test_throws ArgumentError face_pairs(fr, 2)
+        @test size(face_pairs(fr, 1)) == (7, 5) && face_pairs(fr, 1)[1, 1] == (CartesianIndex(2, 1), CartesianIndex(3, 1))
         foreach_block(u) do b
             @test size(interior_faces(b, 1)) == (7, 5)
             @test_throws ArgumentError interior_faces(b, 2)
@@ -119,15 +119,15 @@ using StaticArrays
     @testset "kernel windows" begin
         u = LocalHaloArray(Float64, (6, 5), (2, 1); boundary_condition=:periodic)
         cr = CellRanges(u)
-        w = interior_cell_window(cr)
+        w = interior_cell_window(cr, parent(u))
+        @test w === interior_cell_window(u)
         seen = zeros(Int, storage_size(u))
         for J in CartesianIndices(w.size)
             seen[cell_index(w, J)] += 1
         end
         @test all(==(1), seen[interior_range(u)...]) && sum(seen) == 30
-        lw = linear_cell_window(cr, parent(u))
         lin = LinearIndices(parent(u))
-        @test all(J -> cell_linear_index(lw, J) == lin[cell_index(w, J)], CartesianIndices(w.size))
+        @test all(J -> cell_linear_index(w, J) == lin[cell_index(w, J)], CartesianIndices(w.size))
         @test all(J -> Tuple(global_cell_index(w, J)) ==
                        interior_to_global_index(u, Tuple(cell_index(w, J)) .- halo_width(u)), CartesianIndices(w.size))
     end
@@ -223,7 +223,7 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
                                                                          ((4, 4, 6), (0, 2, 1), 3), ((4, 4, 6), (0, 0, 0), 6))
             u = LocalHaloArray(Float64, sz, w; boundary_condition=:periodic, chunks, thread_backend=ThreadsBackend())
             fill_from_global_indices!(I -> Float64(sum(I)), u); total = sum(u)
-            # all cells once, then the two colours through each kind of window
+            # all cells once, then the two colours through each index of the window
             foreach_block(u) do b
                 all_cells = interior_cell_window(b)
                 for J in CartesianIndices(all_cells.size)
@@ -234,12 +234,11 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
                 foreach_block(u) do b
                     cw = interior_cell_window(b, color)
                     for J in CartesianIndices(cw.size)
-                        I = cell_index(cw, J)
-                        is_cell_index_inbounds(cw, I) && (b[I] += 1)
+                        is_cell_inbounds(cw, J) && (b[cell_index(cw, J)] += 1)
                     end
-                    lw = linear_cell_window(b, color)
+                    lw = interior_cell_window(b, color; compressed_dim=length(sz))
                     for J in CartesianIndices(lw.size)
-                        is_cell_linear_index_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
+                        is_cell_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
                     end
                 end
             end
@@ -250,23 +249,21 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
                 cw = interior_cell_window(b)
                 all(J -> b[cell_index(cw, J)] == sum(Tuple(global_cell_index(cw, J))), CartesianIndices(cw.size))
             end
-            # face windows exist along the dimensions that have ghosts
+            # launched face pairs exist along the dimensions that have ghosts
             synchronize_halo!(u)
             for d in eachindex(w)
                 du = zero(u)
                 if w[d] == 0
-                    @test mapreduce_block(b -> try interior_face_window(b, d); false catch e; e isa ArgumentError end, &, u)
+                    @test mapreduce_block(b -> try face_pairs(b, d); false catch e; e isa ArgumentError end, &, u)
                     continue
                 end
                 for color in 0:1
                     foreach_block(du, u) do db, b
-                        e = unit_vector(b, d)
-                        fw = interior_face_window(b, d, color)
-                        for J in CartesianIndices(fw.size)
-                            IL = cell_index(fw, J)
-                            is_cell_index_inbounds(fw, IL) || continue
-                            F = b[IL + e] - b[IL]
-                            db[IL] += F; db[IL + e] -= F
+                        pairs = face_pairs(b, d, color)
+                        for J in CartesianIndices(size(pairs))
+                            IL, IR = pairs[J]
+                            F = b[IR] - b[IL]
+                            db[IL] += F; db[IR] -= F
                         end
                     end
                 end

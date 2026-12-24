@@ -48,7 +48,7 @@ face colour        1   0   1   0   1   0   1        mod(IL, 2)
 | [`global_index`](@ref)`(s, I)` | the position of a cell in the whole domain |
 | `eltype(s)` | the number type, for an accumulator |
 | `interior_view(s)` | the owned cells of a single-array block as one array (a broadcast, a BLAS call) |
-| [`interior_cell_window`](@ref)`(s[, color])`, [`interior_face_window`](@ref)`(s, d[, color])`, [`linear_cell_window`](@ref)`(s[, color])` | the launch windows of [Kernel windows](@ref) |
+| [`interior_cell_window`](@ref)`(s[, color])` | [The cell window](@ref) of a launched kernel |
 
 The arrays of one call are indexed with the same storage index, so they must
 lay out their cells alike: the same block size and halo width. Anything else is refused before the
@@ -311,89 +311,102 @@ do not depend on it, key a counter-based generator on
 
 ## On a GPU
 
-On device storage the block is launched, not looped. The blocks go into a
-KernelAbstractions kernel as they are, and the launch window comes from the
-block (see [Kernel windows](@ref)):
+On device storage the block is launched, not looped: the kernel body runs once
+per launch index `J` and must find its cell itself. The blocks go into a
+KernelAbstractions kernel as they are.
+
+The ranges of a block are plain data, so the kernel takes the same object the
+CPU loop iterates and indexes it with the launch index; the launch runs over
+its `size`:
 
 ```julia
-@kernel function update!(d, s, w)
-    I = cell_index(w, @index(Global, Cartesian))   # the storage cell of this work item
+@kernel function update!(d, s, cells)
+    I = cells[@index(Global, Cartesian)]           # the storage cell of this work item
     @inbounds siteview(d, I) .= rhs(sitevector(s, I))
 end
-
 foreach_block(dstate, state) do d, s
-    w = interior_cell_window(s)
-    update!(backend)(d, s, w; ndrange = w.size)
+    cells = interior_cells(s)
+    update!(backend)(d, s, cells; ndrange = size(cells))
+end
+
+@kernel function scatter!(d, s, pairs, scale)
+    IL, IR = pairs[@index(Global, Cartesian)]      # the two cells of this face
+    F = scale * flux(sitevector(s, IL), sitevector(s, IR))
+    @inbounds siteview(d, IL) .-= F
+    @inbounds siteview(d, IR) .+= F
+end
+for dim in 1:2, color in 0:1                       # one colour: no two faces share a cell
+    foreach_block(dstate, state) do d, s
+        pairs = face_pairs(s, dim, color)
+        scatter!(backend)(d, s, pairs, scale; ndrange = size(pairs))
+    end
 end
 ```
 
-A launched kernel has no loop, but the ranges of a block are plain data: pass
-them to the kernel and index them with the launch index. `interior_cells(s)[J]`
-is the cell and `face_pairs(s, d, color)[J]` the two cells of the face, the same
-objects a CPU loop iterates; launch over their `size`.
+## The cell window
 
-## Kernel windows
+Two things a range cannot give a kernel: one colour of the cells in a single
+launch, and the linear storage index of a cell. Both come from the
+[`CellWindow`](@ref) of the block, [`interior_cell_window`](@ref)`(s[, color])`:
+an isbits struct with the launch `size` to pass as `ndrange`. For a launch
+index `J` from `@index(Global, NTuple)` or `@index(Global, Cartesian)`:
 
-A `CartesianIndices` is a poor kernel argument. The windows are the same
-regions as isbits structs: `first`, the launch `size` to pass as `ndrange`,
-and whatever the mapping needs. Inside the kernel, [`cell_index`](@ref)`(region,
-J)` turns the work-item index `J` from `@index(Global, NTuple)` into the storage
-cell, for every window type. See `examples/tutorials/gpu.jl`.
+| call | gives |
+|:-----|:------|
+| [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index |
+| [`cell_linear_index`](@ref)`(w, J)`, [`cell_strides`](@ref)`(w)` | the cell as a linear storage index, and the offsets of its neighbours |
+| [`global_cell_index`](@ref)`(w, J)` | the position of the cell in the whole domain |
+| [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all |
 
-[`CellWindow`](@ref), from [`interior_cell_window`](@ref)`(s)`, covers every
-interior cell; the launch is exact.
+See `examples/tutorials/gpu.jl`.
 
-[`CellCheckerboard`](@ref), from `interior_cell_window(s, color;
-compressed_dim=1)`, covers one colour. The launch is **compressed by two** in
-`compressed_dim`: it has `cld(n, 2)` work items along that axis, and
-`cell_index` reconstructs the cell by stepping two along it and shifting by 0
-or 1 to land on the colour. When the extent is odd the last work item can
-reconstruct a cell one past the interior, so a colour kernel always guards with
-[`is_cell_index_inbounds`](@ref)`(region, I)`:
+### One colour
+
+A colour of the cells is several strided boxes, and a launch is one
+rectangle. `interior_cell_window(s, color; compressed_dim=1)` launches over a
+rectangle **compressed by two** along `compressed_dim`: it has `cld(n, 2)` work
+items along that axis, and the cell of a work item is found by stepping two
+along it and shifting by 0 or 1 to land on the colour. When the extent is odd
+the last work item of half of the rows is one past the interior, so a colour
+kernel always guards with [`is_cell_inbounds`](@ref)`(w, J)`:
 
 ```julia
-@kernel function red_black!(s, region::CellCheckerboard{2}, h2, f)
-    J = @index(Global, NTuple)
-    I = cell_index(region, J)
-    if is_cell_index_inbounds(region, I)
-        @inbounds s[I...] = 0.25 * (s[I[1]+1, I[2]] + s[I[1]-1, I[2]] +
-                                    s[I[1], I[2]+1] + s[I[1], I[2]-1] - h2 * f[I...])
+@kernel function red_black!(s, w, e, h2, f)
+    J = @index(Global, Cartesian)
+    if is_cell_inbounds(w, J)
+        I = cell_index(w, J)
+        @inbounds s[I] = 0.25 * (s[I + e[1]] + s[I - e[1]] + s[I + e[2]] + s[I - e[2]] - h2 * f[I])
     end
 end
 for color in (0, 1)
     foreach_block(u, rhs) do s, f
-        region = interior_cell_window(s, color)
-        red_black!(backend, (16, 16))(s, region, h2, f; ndrange=region.size)
+        w = interior_cell_window(s, color)
+        red_black!(backend, (16, 16))(s, w, unit_vector(s), h2, f; ndrange=w.size)
     end
     synchronize_halo!(u)
 end
 ```
 
-The window carries the block's parity offset, so the colour is the global one
-here too. `compressed_dim` is a free choice; the default is the first axis.
+The window carries the block's offset, so the colour is the global one here
+too. `compressed_dim` is a free choice; the default is the first axis. A window
+of all cells, `interior_cell_window(s)`, is exact and its guard is always
+`true`.
 
-[`FaceWindow`](@ref), from [`interior_face_window`](@ref)`(s, d)`, maps `J` to
-the lower cell and stores the `offset` to the upper one, `IR = IL +
-region.offset`; [`face_pair`](@ref)`(region, J)` returns both. [`FaceCheckerboard`](@ref), from `interior_face_window(s, d,
-color)`, is one face colour with a `stride` of two along `d`; face launches are
-exact, the in-bounds check only guards against launch overshoot.
-
-### Linear-index windows
+### Linear index
 
 A kernel that addresses the storage through a Cartesian index redoes the
-conversion to a linear address for every neighbour read. A
-[`LinearCellWindow`](@ref), from [`linear_cell_window`](@ref)`(s[,
-color])`, converts once per cell: [`cell_linear_index`](@ref)`(w, J)` is the
-storage linear index of the work item's cell and [`cell_strides`](@ref)`(w)`
-are the neighbour offsets, so a nearest-neighbour stencil reads `x[i + s[d]]`
-and `x[i - s[d]]` with one add each. The index type is `Int32` unless the
-storage exceeds `2^31` elements (`index_type=Int`). Measured on Metal this is
-1.4 to 2 times faster than `cell_index` for nearest-neighbour stencils in 4-D.
+conversion to a linear address for every neighbour read.
+[`cell_linear_index`](@ref)`(w, J)` converts once per cell and
+[`cell_strides`](@ref)`(w)` are the neighbour offsets, so a nearest-neighbour
+stencil reads `x[i + s[d]]` and `x[i - s[d]]` with one add each. The index type
+is `Int32` unless the storage exceeds `2^31` elements (`index_type=Int`).
+Measured on Metal this is 1.4 to 2 times faster than `cell_index` for
+nearest-neighbour stencils in 4-D.
 
 ```julia
 @kernel function update!(x, w, m2)
     J = @index(Global, NTuple)
-    if is_cell_linear_index_inbounds(w, J)  # takes the LAUNCH index, unlike is_cell_index_inbounds
+    if is_cell_inbounds(w, J)
         i = cell_linear_index(w, J)
         s = cell_strides(w)
         ϕ₊ = map(sμ -> x[i + sμ], s)
@@ -402,7 +415,7 @@ storage exceeds `2^31` elements (`index_type=Int`). Measured on Metal this is
     end
 end
 foreach_block(u) do s
-    w = linear_cell_window(s, color)
+    w = interior_cell_window(s, color)
     update!(backend)(parent(s), w, m2; ndrange=w.size)    # the kernel indexes the plain array
 end
 ```
@@ -418,8 +431,8 @@ linear form matched hand-written per-field access.
 
 ### Global position in a kernel
 
-Every cell window carries the block's offset between storage and global
-coordinates, so [`global_cell_index`](@ref)`(region, J)` is the position of the
+The window carries the block's offset between storage and global coordinates,
+so [`global_cell_index`](@ref)`(w, J)` is the position of the
 work item's cell in the whole domain, the value `interior_to_global_index`
 gives on the host. It is the same on one block and on every MPI
 rank. Use it for whatever must not depend on the decomposition: a coefficient
@@ -431,9 +444,10 @@ g    = global_cell_index(w, J)                    # in the kernel; (gx, gy, gz)
 site = UInt64(g[1] - 1) + GX * (UInt64(g[2] - 1) + GY * UInt64(g[3] - 1))   # GX, GY: size(u), passed in
 ```
 
-For a `LinearCellWindow`, [`cell_coordinates`](@ref)`(w, J)` gives the storage
-coordinates of the cell (the counterpart of `cell_index`); neither needs a
-division.
+[`cell_coordinates`](@ref)`(w, J)` gives the storage coordinates of the cell in
+the window's index type (`cell_index` without the conversion to `Int`); none of
+these needs a division. With a range in the kernel, the block gives the same
+position: [`global_index`](@ref)`(s, I)`.
 
 Closures in a kernel body, such as the `map(sμ -> ..., s)` above, should be
 marked `@inline` once they capture several arrays: `map(@inline(sμ ->
@@ -443,24 +457,19 @@ memory. An O(4) Metropolis sweep on an A100 ran 7 times slower that way (0.45
 against 0.06 ns per site), with no error or warning; `@device_code_llvm` shows
 the calls and the `alloca`s.
 
-Note the two in-bounds guards differ: [`is_cell_index_inbounds`](@ref) takes
-the reconstructed storage cell, [`is_cell_linear_index_inbounds`](@ref) takes
-the launch index, before any conversion. A full linear window needs no guard
-and the check returns `true`.
-
 ## Which form
 
 | sweep | on a block `s` |
 |:------|:---------------|
-| out-of-place stencil, source term, any read-neighbours-write-elsewhere | `interior_cells(s)`; `interior_cell_window(s)` on a GPU |
+| out-of-place stencil, source term, any read-neighbours-write-elsewhere | `interior_cells(s)`; the same range indexed with the launch index on a GPU |
 | in-place nearest-neighbour update (Gauss–Seidel, SOR, Metropolis) | `interior_cells(s, color)`; `interior_cell_window(s, color)` on a GPU; `synchronize_halo!` between the colours |
-| conservative flux update | `face_pairs(s, d)`, with `sitevector` / `siteview` for several fields; `interior_face_window(s, d)` and `face_pair` on a GPU |
-| the same with a parallel scatter and no atomics | `face_pairs(s, d, color)`; `interior_face_window(s, d, color)` on a GPU |
+| conservative flux update | `face_pairs(s, d)`, with `sitevector` / `siteview` for several fields; `face_pairs(s, d)[J]` on a GPU |
+| the same with a parallel scatter and no atomics | `face_pairs(s, d, color)`; `face_pairs(s, d, color)[J]` on a GPU |
 | all fields of a collection at one cell | `sitevector(s, I)` to read, `siteview(s, I)` to write |
 | a sum, norm or profile that reads neighbours or several fields | `mapreduce_block` |
 | a generator or a scratch buffer of the block | `PerBlock(f, u)`, passed after the arrays |
 | metric factors | pass the `CellGeometry` to the same call: `cell_volume(gb, I)`, `face_area(gb, d, I)` |
-| nearest-neighbour stencil on a GPU | `linear_cell_window(s)` with `cell_strides` |
+| nearest-neighbour stencil on a GPU | `interior_cell_window(s)` with `cell_linear_index` and `cell_strides` |
 
 ## Ranges and storage by hand
 
@@ -470,7 +479,7 @@ arrays of its fields), and its ranges, [`CellRanges`](@ref)`(u)` and [`FaceRange
 `parent(s)`, `CellRanges(s)` and `FaceRanges(s)` return them from a block.
 Every helper of this page takes the ranges where it takes a block
 (`interior_cells(cr)`, `interior_faces(fr, d)`, `face_pairs(fr, d)`,
-`interior_cell_window(cr)`), and the site accessors take the storage
+`interior_cell_window(cr, parent(u))`), and the site accessors take the storage
 (`sitevector(parent(s), I)`), so the Laplacian of the top of the
 page is, written by hand:
 
