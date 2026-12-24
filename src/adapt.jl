@@ -32,7 +32,7 @@ end
 # metadata (BCs, topology, field names). Adapt each field/inner array through
 # the methods above and rebuild the same wrapper.
 Adapt.adapt_structure(to, c::MultiHaloArray) =
-    _rebuild_collection(_static_map(a -> Adapt.adapt(to, a), getfield(c, :arrays)))
+    map_field(a -> Adapt.adapt(to, a), c)
 
 # A cell geometry moves with its coordinate system: adapt the fields (through
 # the collection rule above) and rewrap. Without this, Adapt's generic fallback
