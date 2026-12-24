@@ -415,10 +415,11 @@ function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloC
     return dest
 end
 
-function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
-    dest = similar(src[1])
-    map!(f, dest, src...)
-    return dest
+# Out of place: the element type is that of the results, as in Base
+# (`map(x -> x > 0, u)` is a Bool array).
+function Base.map(f, u::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
+    _check_same_geometry(u, etc, "map")
+    return f.(u, etc...)
 end
 
 # ---- AbstractHaloCollection helpers -----------------------------------

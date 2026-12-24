@@ -6,6 +6,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Out-of-place broadcast with a scalar sub-expression before the halo array
+  (`(1 .- a) .* u`, `exp.(-k .* t) .* u` with numbers `a`, `k`, `t`) threw a
+  `BoundsError`, on an array and on a collection. `u .* (1 .- a)` and every
+  in-place form worked.
+- `gmres!` and `fgmres!` on a singular operator with `b` outside its range
+  returned `converged = true` with a zero residual and `x = Inf`; `minres!`
+  returned `converged = true` with `x` untouched. They now stop at the
+  breakdown, not converged, with a finite iterate and its residual norm.
+- `map(f, u)` kept the element type of `u`: `map(x -> x > 0, u)` was a
+  `Float64` array and `map(x -> x + 0.5, u)` on an integer array threw an
+  `InexactError`. The result has the element type of the values, as in Base,
+  for an array and for each field of a collection. `map` of several arrays
+  refuses different sizes or halo widths, like `map!`.
+- `mapreduce`, `mapfoldl` and `mapfoldr` over several collections with
+  different fields used the fields of the shortest silently; they throw a
+  `DimensionMismatch`.
+
 ### Added
 
 - Ranges in launched kernels: `face_pairs(s, dim[, color])[J]` is the pair of

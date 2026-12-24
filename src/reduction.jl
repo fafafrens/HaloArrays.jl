@@ -262,6 +262,7 @@ for func in (:mapreduce, :mapfoldl, :mapfoldr)
             f::F, op::OP, halo::AbstractHaloCollection, etc::Vararg{AbstractHaloCollection}; kws...,
         ) where {F, OP}
         _refuse_dims(kws)
+        foreach(c -> _check_same_fields(halo, c), etc)                   # `map` would stop at the shortest
         per_field_results = map((fields...) -> $func(f, op, fields...),
                                 map(eachfield, (halo, etc...))...)
         return reduce(op, per_field_results; kws...)

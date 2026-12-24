@@ -122,7 +122,7 @@ end
 @inline _map_fields(g::G, c::MultiHaloArray) where {G} = _rebuild_collection(_static_map(g, getfield(c, :arrays)))
 @inline _check_same_fields(dest::MultiHaloArray, src::MultiHaloArray) =
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
-        throw(DimensionMismatch("collection copyto! requires matching field layout"))
+        throw(DimensionMismatch("the collections must have the same fields"))
 
 # ---- indexing: the field axis first, then spatial axes -----------------------
 # The first index selects a leaf field (`_leaf_field`: declaration order, down
@@ -170,9 +170,9 @@ end
     map(f, c::MultiHaloArray)
 
 Apply `f` elementwise to every field, returning a [`MultiHaloArray`](@ref) with
-the same field names.
+the same field names. Each field has the element type of its results.
 """
-Base.map(f, c::MultiHaloArray) = map!(f, similar(c), c)
+Base.map(f, c::MultiHaloArray) = _map_fields(field -> map(f, field), c)
 
 """
     interior_view(c::MultiHaloArray)
