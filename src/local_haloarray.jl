@@ -175,6 +175,7 @@ _owned_dims(::LocalHaloArray, dims::Dims) = dims
 function _like(halo::LocalHaloArray{T,N,A,Halo,Axes}, data::AbstractArray{S,N}, bc, loop=halo.loop) where {T,N,A,Halo,Axes,S}
     _check_field_axes(size(data), Axes)
     _check_periodic_extent(size(data), _storage_halo_width(halo), bc)
+    _check_chunk_rows(loop, size(data), Halo, Axes)
     _check_chunk_storage(loop, data)
     return LocalHaloArray{S,N,typeof(data),Halo,Axes,typeof(bc),typeof(loop)}(data, bc, loop)
 end

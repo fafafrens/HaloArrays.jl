@@ -80,9 +80,13 @@ _interior_leaf(x) = x
 # One storage assigns chunk by chunk: each chunk the rows it owns along the last
 # grid dimension, of the destination and of every operand that spans that dimension.
 function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
-    tree = _map_operands(_interior_leaf, Broadcast.flatten(bc), HaloArrayStyle)
+    views = _map_operands(_interior_leaf, Broadcast.flatten(bc), HaloArrayStyle)
     interior = interior_view(dest)
-    Broadcast.instantiate(Broadcasted{Nothing}(tree.f, tree.args, axes(interior)))   # the shapes, once, before any chunk is written
+    Broadcast.instantiate(Broadcasted{Nothing}(views.f, views.args, axes(interior)))   # the shapes, once, before any chunk is written
+    # An operand that overlaps the destination without being it (a shifted view
+    # of its storage) is copied here, against the whole interior: chunk by
+    # chunk it would read rows another chunk has already written.
+    tree = _map_operands(x -> Broadcast.broadcast_unalias(interior, x), views, HaloArrayStyle)
     dim = _last_grid_dim(dest)
     loop = dest.loop
     function assign_chunk(b)

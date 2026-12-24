@@ -241,6 +241,17 @@ function _check_idle(halo::HaloArray)
     return nothing
 end
 
+# The other way round: a face that exchanges holds a live receive request from
+# `start_halo_exchange!` until it is finished. Without one, the receive buffer
+# is that of an earlier exchange and unpacking it would write stale ghosts.
+function _check_posted(halo, s::Side{S}, d::Dim{D}) where {S,D}
+    _exchanges_face(halo, s, d) || return nothing
+    posted = halo.comm_state.recv_reqs.vals[tag_send(Val(D), Val(S))] != MPI.API.MPI_REQUEST_NULL[]
+    posted || throw(ArgumentError("no halo exchange is in progress on this HaloArray; " *
+                                  "call start_halo_exchange! before finish_halo_exchange!"))
+    return nothing
+end
+
 # ---- public exchange API ----------------------------------------------
 # All return `halo`, like every other backend's mutating driver.
 
@@ -263,6 +274,7 @@ function start_halo_exchange!(halo::HaloArray{T,N}) where {T,N}
 end
 
 function finish_halo_exchange!(halo::HaloArray{T,N}) where {T,N}
+    _foreach_face(_check_posted, halo, Val(N))
     _foreach_face(_finish_face!, halo, Val(N))
     return halo
 end
@@ -308,6 +320,14 @@ const _USER_MPI_OPERATORS = !(Sys.ARCH in (:aarch64, :ppc64le, :powerpc64le) ||
 # No operator to hand to MPI: every rank receives the partial results of all
 # ranks and folds them in rank order, so all ranks compute the same value.
 @inline _allreduce(::Val{false}, x, op, comm; iscommutative) = foldl(op, MPI.Allgather(x, comm))
+# An array as partial result: `Allgather` returns the entries of all ranks one
+# after the other, so the array of each rank is cut out again before the fold.
+function _allreduce(::Val{false}, x::Array, op, comm; iscommutative)
+    isempty(x) && return x
+    entries = MPI.Allgather(vec(x), comm)
+    parts = Iterators.partition(entries, length(x))
+    return foldl(op, (reshape(collect(part), size(x)) for part in parts))
+end
 # A contiguous vector of partial results (e.g. the `j` coefficients of `dots!`):
 # reduced in place, elementwise, with MPI's built-in `+` — no custom op, no
 # allocation. `StridedVector` (not `AbstractVector`) so a static vector keeps

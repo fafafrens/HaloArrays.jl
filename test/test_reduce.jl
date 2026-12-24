@@ -224,3 +224,16 @@ end
     agreement = MPI.Allgather(eq, comm)
     @test all(==(false), agreement)
 end
+
+@testset "an array as the result of a block reduction, with an own operator" begin
+    comm = MPI.COMM_WORLD
+    topology = CartesianTopology(comm, (0,); periodic=(true,))
+    ha = HaloArray(Float64, (4,), 1, topology; boundary_condition=_periodic_bc(Val(1)))
+    fill_from_global_indices!(I -> Float64(I[1]), ha)
+    n = size(ha, 1)
+    # [largest smallest; cells 0] of each block, combined entry by entry
+    extremes(b) = [maximum(interior_view(b)) -minimum(interior_view(b)); Float64(length(interior_view(b))) 0.0]
+    result = mapreduce_block(extremes, (a, b) -> max.(a, b), ha)
+    @test result == [Float64(n) -1.0; 4.0 0.0]
+    @test mapreduce_block(extremes, +, ha)[2, 1] == n
+end

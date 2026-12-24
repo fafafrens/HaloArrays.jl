@@ -588,3 +588,17 @@ end
     @test halo_exchange!(ha) === ha          # slots are free again
     start_halo_exchange!(ha); finish_halo_exchange!(ha)
 end
+
+@testset "finishing an exchange that was not started is an error" begin
+    comm = MPI.COMM_WORLD
+    topology = CartesianTopology(comm, (0,); periodic=(true,))
+    ha = HaloArray(Float64, (4,), 1, topology; boundary_condition=((Periodic(), Periodic()),))
+    interior_view(ha) .= 1.0
+    halo_exchange!(ha)
+    interior_view(ha) .= 2.0
+    @test_throws ArgumentError finish_halo_exchange!(ha)     # it used to unpack the buffers of the exchange before
+    @test parent(ha)[1] == 1.0 && parent(ha)[end] == 1.0     # ghosts untouched
+    start_halo_exchange!(ha); finish_halo_exchange!(ha)
+    @test parent(ha)[1] == 2.0 && parent(ha)[end] == 2.0
+    @test_throws ArgumentError finish_halo_exchange!(ha)     # finished: nothing in progress
+end
