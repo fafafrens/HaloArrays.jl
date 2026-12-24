@@ -87,14 +87,13 @@ Every exported symbol has a docstring — in the REPL try `?synchronize_halo!`, 
 Indicative numbers from one laptop (Apple M4 Max, Julia 1.13, December 2026), 2-D heat
 stencil with `synchronize_halo!` every step, Float64:
 
-| 2048² domain | Mcell/s |
-|---|---|
-| `LocalHaloArray` | 1550 |
-| 4 threads (measured on the tiled array of 0.20, since removed) | 5340 |
-| 8 threads (measured on the tiled array of 0.20, since removed) | 9930 |
+| domain | `LocalHaloArray` | 4 threads | 8 threads |
+|---|---|---|---|
+| 1024² | 1680 | 5330 | 9300 |
+| 2048² | 1540 | 4710 | 7360 |
 
-A `LocalHaloArray` in chunks ran within about 10 % of the tiled array (see the
-benchmark page).
+in Mcell/s; the threads run the chunks of one array (`chunks=n,
+thread_backend=ThreadsBackend()`).
 
 A blocking 3-D MPI halo exchange of a 64³ block (32 KiB faces) takes about 60 µs
 on 2 ranks and 75 µs on 4. See [`benchmark/`](benchmark/README.md) for the

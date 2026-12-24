@@ -52,29 +52,26 @@ machine doing nothing else, so read them as indicative, not as a scaling study.
 **Threaded numbers on this page.** The "threaded" case of the
 scripts is a `LocalHaloArray` built with `chunks=n,
 thread_backend=ThreadsBackend()` (one block of storage, its loops in chunks).
-The threaded reference numbers below
-were measured on the tiled array of 0.20 (one storage per tile), which has
-since been removed, and have not been re-measured. Chunks against tiles,
-same day and same machine state (2026-12-23, machine not idle, one run each;
-`stencil.jl`, Mcell/s, chunks / tiles): 4 threads 256² 2581 / 2357, 1024²
-4209 / 4035, 2048² 3340 / 2980; 8 threads 256² 1757 / 2316, 1024² 6942 /
-6572, 2048² 4995 / 5369. Full steps, 8 threads: relativistic 1024² 25.3 /
-24.5 ms, cylindrical `nx=12000` 1.49 / 1.42 ms, ideal hydro 128² 10.0 / 9.7
-to 11.1 ms. So read the threaded numbers below as valid for chunks within
-about 10 %, except for what the halo refresh costs: on chunks it is the
-serial refresh of one block.
+The threaded and Metal numbers below were re-measured on chunks on 2026-12-24
+(the unreleased state that becomes 0.21.0, same machine, quiet: the serial
+stencil read the values of 2026-12-17 before the run). Each is the median of
+three runs of the script; where the three disagree the spread is given. The
+MPI numbers are those of 2026-12-17: the code behind them has not changed.
 
 `stencil.jl`, 2-D heat stencil, halo 1, Float64, periodic, in **Mcell/s**:
 
 | size | Local | Threaded 1 | 2 threads | 4 threads | 8 threads | 16 threads |
 |---|---|---|---|---|---|---|
-| 256² | 1592 | 1567 | 1819 | 2573 | 2395 | 950 |
-| 1024² | 1573 | 1644 | 3035 | 5243 | 8758 | 6251 |
-| 2048² | 1553 | 1365 | 2886 | 5338 | 9926 | 10221 |
+| 256² | 1667 | 1646 | 1884 | 2635 | 2867 | 1293 |
+| 1024² | 1680 | 1679 | 3096 | 5334 | 9305 | 9025 |
+| 2048² | 1538 | 1529 | 2881 | 4713 | 7357 | 11183 |
 
-(Measured on the tiled array of 0.20, see the note above.) At 2048² eight threads run 6.4× the
-local array. Sixteen threads spill onto the efficiency cores and gain nothing;
-at 256² they are 1.7 times slower than serial. The script now cuts the array
+One chunk costs nothing against the plain local array. At 1024² eight threads
+run 5.5× the local array. At 2048² the runs spread more than elsewhere: four
+threads read 4634 to 5266 and eight threads 7338 to 9754 (one run of three), so
+the speedup there is 4.8× to 6.3×. Sixteen threads spill onto the efficiency
+cores: they gain at 2048² (7.3×), are unstable at 1024² (6304 in one run of
+three) and are slower than serial at 256². The script cuts the array
 into one chunk per thread along the last dimension, so any thread count runs.
 
 `run_mpi.jl` (`exchange_mpi.jl`), 3-D exchange, halo 1, Float64, periodic,
@@ -183,12 +180,14 @@ julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,threaded --
 julia --project=examples benchmark/run_mpi.jl 4 ideal_hydro.jl --cases=mpi --nx=128 --ny=128
 ```
 
-Reference (128², 6 steps; median): local ~19.8 ms, threaded (8 threads,
-measured on 2×2 tiles of the tiled array of 0.20) ~8.6 ms (2.3×), MPI on 4 ranks ~8.2 ms (2.4×).
+Reference (128², 6 steps; median): local ~16.9 ms, threaded (8 threads,
+8 chunks) ~9.4 ms (1.8×); MPI on 4 ranks ~8.2 ms (measured on 2026-12-17, when
+the local step read 19.8 ms).
 The fill, RHS and wave-speed kernels are inferred on every backend and
 allocation-free on the local array; on `ThreadsBackend` the
-threaded RHS and the wave-speed reduction allocate a few KB per call
-(task spawns; on tiles 5.6 KB and 2.1 KB). A full hydro step has enough
+threaded RHS and the wave-speed reduction allocate per call
+(task spawns: 25 KB and 3.1 KB with 8 chunks; the RHS runs one block loop per
+direction and colour). A full hydro step has enough
 work per chunk to amortize the
 task-spawn overhead, so threading pays here.
 
@@ -204,8 +203,9 @@ julia --project=benchmark -t 8 benchmark/bench_cylindrical_threaded.jl
 ```
 
 Reference (8 threads/ranks): 1024² 2-D μ=0 serial
-~150 ms/step, threaded 6.8× (22.2 ms), MPI 6.7× (22.4 ms, 4×2 ranks);
-cylindrical, `nx=12000`: serial 8.0 ms/step, threaded 5.8× (1.37 ms) —
+~153 ms/step, threaded 6.7× (22.8 ms), MPI 6.7× (22.4 ms, 4×2 ranks, measured
+on 2026-12-17);
+cylindrical, `nx=12000`: serial 8.0 ms/step, threaded 5.4× (1.50 ms) —
 compute-heavy steps scale, unlike thin sweeps.
 
 ## Gather And HDF5
@@ -267,24 +267,20 @@ Useful options:
 - `--owned-size=256,256`, `--samples=30`, `--warmups=5`
 - `--csv=/tmp/thread_backends.csv`
 
-Reference (4 threads, 256×256, measured on 4×1 tiles of the tiled array of
-0.20; median µs, allocation per call). On chunks the three rows were re-read
-on 2026-12-23 (machine not
-idle) at 15.9 / 6.0 / 2.4, 26.5 / 44.7 / 11.5 and 16.3 / 9.75 / 2.5 µs:
+Reference (4 threads, 256×256, 4 chunks; median µs, allocation per call):
 
 | operation | `threads` | `serial` | `polyester` |
 |---|---|---|---|
-| fill | 15.0 (1.3 KB) | 5.9 (0 B) | 2.4 (96 B) |
-| mapreduce | 24.0 (1.4 KB) | 39.2 (0 B) | 11.4 (80 B) |
-| broadcast | 16.0 (1.5 KB) | 8.7 (0 B) | 2.6 (160 B) |
+| fill | 14.7 (1.2 KB) | 5.8 (0 B) | 2.3 (48 B) |
+| mapreduce | 24.0 (1.2 KB) | 38.7 (0 B) | 11.3 (32 B) |
+| broadcast | 15.9 (1.5 KB) | 8.4 (0 B) | 2.4 (144 B) |
 
-The `polyester` `fill` entry is from `--timer=benchmarktools`: the default
-one-call-per-sample timer reads 5.1 µs for that case alone (2.0 µs with
-`@btime` outside the script).
+The three runs agree to 2 %. On `threads` the fastest sample of a run can be
+3 to 4 µs (the tasks happened to be warm); the median is the cost to expect.
 
 `PolyesterBackend` has the lowest overhead and near-zero allocation on the small
 per-chunk kernels, while the task-based `ThreadsBackend`
-pays a fixed ~13–15 µs spawn and about 1.3 KB per call, more than the serial loop
+pays a fixed ~13–15 µs spawn and 1.2 to 1.5 KB per call, more than the serial loop
 costs on everything here except `mapreduce`. On `mapreduce` every parallel
 backend beats `SerialBackend`, which cannot parallelize the reduction. Choose
 the backend per workload via the `thread_backend=` keyword of the array.
@@ -312,14 +308,15 @@ launch with a parity branch):
 
 | size | naive | coloured `CellWindow` dim 1 | dim 2 | manual kernels |
 |---|---|---|---|---|
-| 128² | 26.1 | 20.4 (1.3×) | 19.6 (1.3×) | 0.75× |
-| 256² | 23.2 | 12.2 (1.9×) | 12.0 (1.9×) | 1.1× |
-| 512² | 59.6 | 25.7 (2.3×) | 24.4 (2.4×) | 1.1× |
-| 1024² | 195.4 | 61.1 (3.2×) | 57.6 (3.4×) | 1.2× |
+| 128² | 25.7 | 19.5 (1.3×) | 18.8 (1.4×) | 0.75× |
+| 256² | 23.0 | 12.0 (1.9×) | 11.5 (2.0×) | 1.1× |
+| 512² | 59.4 | 24.4 (2.4×) | 23.3 (2.6×) | 1.1× |
+| 1024² | 195.6 | 58.6 (3.3×) | 54.8 (3.6×) | 1.2× |
 
-The compressed launch gains grow with the size, from 1.3× to 3.4×. The
+The compressed launch gains grow with the size, from 1.3× to 3.6×. The
 hardcoded manual kernels reach only ~1.1–1.2×, so the generic helper path is
-well ahead of them. Two runs agree to 2 % at every size.
+well ahead of them. Three runs agree to 2 % at every size except 256², where
+the compressed launches read 11.3 to 12.4 µs.
 
 ## GPU Linear Cell Window
 
@@ -345,14 +342,16 @@ Reference (Float32, default sizes; median, results bit-identical):
 
 | case | coloured sweep: linear vs Cartesian | full pass: linear vs Cartesian | full linear, ns/site |
 |---|---|---|---|
-| 2D 1024² | 1.3–1.6× | 0.85–1.3× | 0.076 |
-| 3D 128³ | 1.4× | 1.5× | 0.098 |
-| 4D 48⁴ | 1.2× | 1.4× | 0.21 |
+| 2D 1024² | 0.74× | 1.5× | 0.075 |
+| 3D 128³ | 1.4× | 1.5× | 0.097 |
+| 4D 48⁴ | 1.2× | 1.5× | 0.21 |
 
-The gain does not grow with the dimension. Two runs agree to 1 % in 3D and 4D.
-In 2D every case is bimodal (the Cartesian full pass reads 67 or 105 µs, the
-linear one 45 or 79 µs, from one sample to the next), hence the ranges; the 2D
-numbers do not settle the comparison.
+The gain does not grow with the dimension. Three runs agree to 1 % in every
+case. In 2D the samples of one run are still bimodal (the coloured Cartesian
+sweep reads 84 or 151 µs, the coloured linear one 75 or 114 µs, the Cartesian
+full pass 66 or 121 µs), so the 2D ratios follow from which mode holds the
+median and do not settle the comparison; the coloured linear sweep was the
+slower one by the median in all three runs.
 
 ## Checkerboard: in-place vs out-of-place
 
@@ -388,16 +387,18 @@ Rerun (8 threads, Metal; Mcell/s, speedup vs in-place):
 
 | size | CPU in-place | CPU out-of-place | CPU Jacobi | GPU in-place | GPU out-of-place | GPU Jacobi |
 |---|---|---|---|---|---|---|
-| 256² | 1163 | 1308 (1.13×) | 2386 (2.1×) | 3809 | 3683 (0.97×) | 4645 (1.22×) |
-| 512² | 4722 | 4728 (1.00×) | 9778 (2.1×) | 12506 | 11884 (0.95×) | 15317 (1.22×) |
-| 1024² | 11228 | 10986 (0.98×) | 26695 (2.4×) | 22387 | 20806 (0.93×) | 24344 (1.09×) |
-| 2048² | 15659 | 15013 (0.96×) | 43105 (2.8×) | 13739 | 13135 (0.96×) | 13292 (0.97×) |
+| 256² | 1353 | 1338 (0.99×) | 2396 (1.8×) | 3865 | 3753 (0.97×) | 4586 (1.19×) |
+| 512² | 4645 | 4703 (1.01×) | 10072 (2.2×) | 7254 | 11949 (1.65×) | 14688 (2.0×) |
+| 1024² | 11389 | 11464 (1.01×) | 27850 (2.4×) | 21634 | 20525 (0.95×) | 22413 (1.04×) |
+| 2048² | 15749 | 14885 (0.95×) | 43604 (2.8×) | 12841 | 12414 (0.97×) | 12258 (0.95×) |
 
-The CPU claim holds (Jacobi 2.0–2.8×). On the GPU the single launch gains
-1.2× up to 512² and nothing from 1024² up, where the launch latency no longer
-dominates; at 2048² the 8-thread CPU Jacobi pass is three times faster than
-the GPU. Three runs agree to 2 %, except that in one of them GPU in-place at
-512² read 8220 instead of 12500 (which turns the 1.2× into 1.9×).
+The CPU claim holds (Jacobi 1.8–2.8×). On the GPU the single launch gains
+1.2× at 256² and nothing from 1024² up, where the launch latency no longer
+dominates; at 2048² the 8-thread CPU Jacobi pass is three and a half times
+faster than the GPU. Three runs agree to 2 % on the GPU, except GPU in-place at
+512², which read 7218, 12163 and 7254: with the higher value the two-pass forms
+are equal there and the single launch gains 1.2×, not 2×. The CPU numbers at
+256² vary by 10 % from run to run.
 
 ## Boundary Conditions
 
@@ -454,9 +455,11 @@ julia --project=benchmark -t 2 benchmark/run_mpi.jl 2 heat_solver_mpi.jl --owned
 
 Reference (512² global, 10 steps; median): local 1.60 ms, MPI
 on 2 ranks 0.85 ms (1.9×; one run of three read 1.16 ms), threaded on 2 threads
-1.15 ms (1.4×; measured on 2 tiles of the tiled array of 0.20). Per step: the stencil is ~157 µs local, ~79 µs per MPI rank,
-~115 µs threaded; the halo synchronisation is 0.6 µs local, 1.6 µs on the two tiles,
-3–17 µs on MPI.
+(2 chunks) 0.99 ms (1.6×). Per step: the stencil is ~157 µs local, ~79 µs per MPI rank,
+~98 µs threaded; the halo synchronisation is 0.6 µs local and on chunks (it is
+the serial refresh of the one block), 3–17 µs on MPI. The local and threaded
+numbers are from `heat_solver_local_threaded.jl` on 2026-12-24, the MPI ones
+from 2026-12-17.
 
 ## Local And Threaded Heat Solver
 
@@ -469,6 +472,6 @@ adds split timings and the CLI/CSV machinery.)
 JULIA_NUM_THREADS=2 julia --project=benchmark benchmark/heat_solver_local_threaded.jl --size=512,512 --chunks=2 --timer=benchmarktools
 ```
 
-Reference (10 steps; median): local 1.55 ms, threaded on 2
-threads 1.12 ms (1.4×; measured on 2 tiles of the tiled array of 0.20), results identical (max error 0.0). The manual and
+Reference (10 steps; median): local 1.56 ms, threaded on 2
+threads (2 chunks) 0.99 ms (1.6×), results identical (max error 0.0). The manual and
 BenchmarkTools timers agree to 3 %.

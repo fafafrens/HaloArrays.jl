@@ -125,6 +125,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`CartesianTopology` is the topology).
 
 ### Changed
+
+- Benchmark reference numbers: the threaded and Metal tables of
+  `benchmark/README.md`, and the Performance table of the README, were
+  re-measured on chunks (2026-12-24, median of three runs). The MPI tables are
+  those of 2026-12-17.
 - Examples, tutorials, benchmarks and the first pages of the manual use
   threads through `chunks=` on a `LocalHaloArray`, no longer a
   `ThreadedHaloArray`. Kernels that scatter over faces (the finite-volume and
