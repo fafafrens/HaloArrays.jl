@@ -25,6 +25,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   different fields used the fields of the shortest silently; they throw a
   `DimensionMismatch`.
 
+## [0.21.0] — 2026-12-24
+
 ### Added
 
 - Ranges in launched kernels: `face_pairs(s, dim[, color])[J]` is the pair of
@@ -55,6 +57,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collection: the first argument (the first field) says how the loop is cut.
 
 ### Fixed
+
 - Broadcast with a plain array of the wrong length along the last grid
   dimension (`u .= u .+ ones(24, 26)` on a 24×27 block): a longer array was
   used silently, a shorter one threw a `BoundsError` after the first chunks had
@@ -157,9 +160,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   measured no slower serially (ideal hydro 128², 6 steps: 18.3 ms against
   21.7) and equal to the tiled array on threads (10.0 against 9.7 to 11.1 ms).
   `tutorials/threaded.jl` is rewritten around chunks. Benchmark options:
-  `--chunks=n` replaces `--tile-dims`. The threaded reference
-  numbers in `benchmark/README.md` are still those of the tiled array; a
-  same-day comparison there puts chunks within about 10 % of them.
+  `--chunks=n` replaces `--tile-dims`.
 - `field_storages(u)` also takes a single array (its `parent`), and on a
   collection it is generated from the type like the storage of a block, which
   it now is: `parent(s) === field_storages(state)` inside `foreach_block`.
@@ -194,14 +195,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   speed. The fields and type parameters of the two types changed (they are not
   part of the documented interface: read them through `interior_cells`,
   `interior_faces`, `unit_vector`).
-
-### Fixed
-- `==` between a `LocalHaloArray` and a `ThreadedHaloArray`, and between two
-  `ThreadedHaloArray`s cut into different tiles, returned `false` for equal
-  cells: it compared a whole interior, or a tile, against a tile of another
-  shape. It now compares the cells: tile against tile when the tiles are cut
-  alike, the assembled interiors otherwise. Between a `ThreadedHaloArray` and
-  an MPI `HaloArray` it throws an `ArgumentError` (compare `gather_haloarray`).
 
 ## [0.20.0] — 2026-12-23
 
