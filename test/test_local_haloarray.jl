@@ -173,3 +173,16 @@ end
     @test_throws DimensionMismatch mapreduce(+, +, three, two)
     @test_throws DimensionMismatch mapreduce(+, +, two, three)
 end
+
+@testset "sum of a collection widens narrow integers like sum of an array" begin
+    a = LocalHaloArray(Int8, (8, 8), 1; boundary_condition=:periodic)
+    fill!(a, Int8(100))
+    c = MultiHaloArray((; a, b=copy(a)))
+    @test sum(a) == 6400
+    @test sum(c) == 12800
+    @test sum(c) isa Int
+    f = LocalHaloArray(Float64, (8, 8), 1; boundary_condition=:periodic)
+    fill!(f, 0.5)
+    @test sum(MultiHaloArray((; a, f))) == 6400 + 32.0
+    @test sum(MultiHaloArray((; inner=c, f))) == 12800 + 32.0
+end

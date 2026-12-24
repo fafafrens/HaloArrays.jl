@@ -24,6 +24,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `mapreduce`, `mapfoldl` and `mapfoldr` over several collections with
   different fields used the fields of the shortest silently; they throw a
   `DimensionMismatch`.
+- `sum` of a collection did not widen narrow integers (`Int8` fields
+  overflowed), unlike `sum` of an array, and did one reduction across ranks
+  per field. It is the widened sum over the fields, combined across ranks
+  once.
 
 ## [0.21.0] — 2026-12-24
 

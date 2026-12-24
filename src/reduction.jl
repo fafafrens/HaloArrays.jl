@@ -277,11 +277,11 @@ Base.all(f::F, c::MultiHaloArray) where {F} =
 Base.any(f::F, c::MultiHaloArray) where {F} =
     _static_mapreduce(field -> any(f, field), |, _fields(c))
 
-Base.sum(halo::AbstractHaloArray) = mapreduce(identity, +, halo)
 Base.sum(f::F, halo::AbstractHaloArray) where {F} = mapreduce(f, +, halo)
 Base.maximum(halo::AbstractHaloArray) = mapreduce(identity, max, halo)
 Base.minimum(halo::AbstractHaloArray) = mapreduce(identity, min, halo)
 
-# Fast `sum` (no-arg): contiguous-aware interior reduction (see `_interior_acc`).
-# `sum(f, ...)` and max/min keep the generic mapreduce path above.
-Base.sum(u::AbstractSingleHaloArray) = _global(_local_sum(identity, u), +, communicator(u))
+# Fast `sum` (no-arg): contiguous-aware interior reduction (see `_interior_acc`),
+# on an array and on a collection (the sum over its fields, combined across
+# ranks once). `sum(f, ...)` and max/min keep the generic mapreduce path above.
+Base.sum(u::AbstractHaloArray) = _global(_local_sum(identity, u), +, communicator(u))
