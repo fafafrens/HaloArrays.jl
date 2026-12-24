@@ -428,6 +428,11 @@ end
 @inline cell_coordinates(w::LinearCellWindow{N}, J::CartesianIndex{N}) where {N} =
     cell_coordinates(w, Tuple(J))
 
+# The Cartesian storage index of the same cell: what `block[I]`,
+# `sitevector(block, I)` and the geometry take.
+@inline cell_index(w::LinearCellWindow{N}, J::NTuple{N,<:Integer}) where {N} = map(Int, cell_coordinates(w, J))
+@inline cell_index(w::LinearCellWindow{N}, J::CartesianIndex{N}) where {N} = CartesianIndex(cell_index(w, Tuple(J)))
+
 """
     global_cell_index(region, J)
 

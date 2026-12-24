@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+
+- Ranges in launched kernels: `face_pairs(s, dim[, color])[J]` is the pair of
+  cells at launch index `J` (and `interior_cells(s)[J]` the cell), so a GPU
+  kernel uses the same objects as a CPU loop; launch over their `size`.
+  `cell_index(w, J)` on a `LinearCellWindow` gives the Cartesian index of the
+  cell whose linear index is `cell_linear_index(w, J)`.
 - Threads on one block of storage: `LocalHaloArray(...; chunks=n,
   thread_backend=ThreadsBackend())`, and the same two keywords on the MPI
   `HaloArray` (threads inside a rank). `foreach_block`, `mapreduce_block`, the

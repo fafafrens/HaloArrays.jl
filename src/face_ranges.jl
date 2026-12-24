@@ -94,8 +94,23 @@ end
 ```
 
 A face is still named by its lower cell, so the geometry of a face is
-`face_area(g, dim, IL)`. In a launch-style kernel, which has no loop, use
-[`face_pair`](@ref) on the face window.
+`face_area(g, dim, IL)`.
+
+A launched kernel has no loop: index the pairs with the launch index, and
+launch over their size.
+
+```julia
+@kernel function scatter!(d, @Const(u), pairs)
+    IL, IR = pairs[@index(Global, Cartesian)]
+    F = u[IR] - u[IL]
+    d[IL] -= F
+    d[IR] += F
+end
+pairs = face_pairs(s, dim, color)
+scatter!(backend)(parent(d), parent(s), pairs; ndrange = size(pairs))
+```
+
+The cells of a block work the same way: `interior_cells(s)[J]`.
 """
 @inline face_pairs(x, dim, color...) = FacePairs(interior_faces(x, dim, color...), unit_vector(x, dim))
 
@@ -108,6 +123,11 @@ end
     next === nothing && return nothing
     IL, state = next
     return (IL, IL + p.step), state
+end
+# In a launched kernel, which has no loop: the pair at launch index `J`.
+Base.@propagate_inbounds function Base.getindex(p::FacePairs, J...)
+    IL = p.lower[J...]
+    return IL, IL + p.step
 end
 Base.IteratorSize(::Type{<:FacePairs{R}}) where {R} = Base.IteratorSize(R)
 Base.length(p::FacePairs) = length(p.lower)
