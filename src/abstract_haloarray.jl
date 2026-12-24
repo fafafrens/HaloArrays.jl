@@ -87,11 +87,6 @@ See also [`interior_view`](@ref).
     return ntuple(i -> (hw[i] + 1):(size(parent(halo), i) - hw[i]), Val(ndims(halo)))
 end
 
-# Padded-storage index (ghosts included) → owned/interior-local index (1-based,
-# ghost-free): the inverse of the `+halo` shift `interior_range` encodes.
-@inline storage_to_owned_index(I::CartesianIndex{N}, hw::NTuple{N,Int}) where {N} =
-    ntuple(d -> I[d] - hw[d], Val(N))
-
 """
     interior_size(halo[, i])
 
@@ -488,7 +483,7 @@ end
 # for ten fields). A field tuple gets one static call per field, written out by a
 # generated method (for any number of fields).
 function foreach_field!(f!::F, mha::AbstractHaloCollection) where {F}
-    _foreach_unrolled(f!, _fields(mha))
+    _static_map(f!, _fields(mha))
     return nothing
 end
 # Several collections in step: `f!` gets the tuple of their fields at one position.
@@ -496,7 +491,6 @@ function foreach_field!(f!::F, mha::AbstractHaloCollection, others::Vararg{Abstr
     _static_map(_AsTuple(f!), _fields(mha), map(_fields, others)...)
     return nothing
 end
-@inline _foreach_unrolled(f!::F, fields::Tuple) where {F} = (_static_map(f!, fields); nothing)
 
 # ---- walks over the fields --------------------------------------------------
 # A field tuple is heterogeneous (boundary conditions and element types are

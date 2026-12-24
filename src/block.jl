@@ -67,12 +67,9 @@ Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
 
 FaceRanges(b::HaloBlock) = FaceRanges(_cells(b))
 
-interior_cells(b::HaloBlock) = interior_cells(_cells(b))
-interior_cells(b::HaloBlock, color::Integer) = interior_cells(_cells(b), color)
-interior_faces(b::HaloBlock, dim::Int) = interior_faces(FaceRanges(b), dim)
-interior_faces(b::HaloBlock, ::Dim{D}) where {D} = interior_faces(b, D)
-interior_faces(b::HaloBlock, dim::Int, color::Integer) = interior_faces(FaceRanges(b), dim, color)
-interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_faces(b, D, color)
+# (`color...` is no colour or one)
+interior_cells(b::HaloBlock, color::Integer...) = interior_cells(_cells(b), color...)
+interior_faces(b::HaloBlock, dim::Union{Int,Dim}, color::Integer...) = interior_faces(FaceRanges(b), dim, color...)
 
 # The interior of a single-array block as one array: for work that is not cell
 # by cell (a broadcast, a BLAS call, a reduction of Base).
@@ -91,10 +88,7 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 
 # The number of spatial dimensions is in the type of the block's ranges.
 @inline _spatial_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = N
-@inline _block_ndims(b::HaloBlock) = Val(_spatial_ndims(b))
-@inline unit_vector(b::HaloBlock) = unit_vector(_block_ndims(b))
-@inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(_block_ndims(b), dim)
-@inline unit_vector(b::HaloBlock, ::Dim{D}) where {D} = unit_vector(b, D)
+@inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(Val(_spatial_ndims(b)), dim)
 
 """
     global_index(b::HaloBlock, I) -> CartesianIndex
@@ -213,10 +207,8 @@ Base.eltype(::Type{<:CellGeometry{Sys,F}}) where {Sys,F} = eltype(F)
 # The geometry of a block answers the loop questions of the block it lies on,
 # so a kernel that only needs the geometry does not unwrap it.
 const _GeometryBlock = CellGeometry{<:CoordinateSystem,<:HaloBlock}
-@inline interior_cells(g::_GeometryBlock) = interior_cells(parent(g))
-@inline interior_cells(g::_GeometryBlock, color::Integer) = interior_cells(parent(g), color)
-@inline interior_faces(g::_GeometryBlock, dim::Union{Int,Dim}) = interior_faces(parent(g), dim)
-@inline interior_faces(g::_GeometryBlock, dim::Union{Int,Dim}, color::Integer) = interior_faces(parent(g), dim, color)
+@inline interior_cells(g::_GeometryBlock, color::Integer...) = interior_cells(parent(g), color...)
+@inline interior_faces(g::_GeometryBlock, dim::Union{Int,Dim}, color::Integer...) = interior_faces(parent(g), dim, color...)
 @inline unit_vector(g::_GeometryBlock) = unit_vector(parent(g))
 @inline unit_vector(g::_GeometryBlock, dim::Int) = unit_vector(parent(g), dim)
 @inline unit_vector(g::_GeometryBlock, dim::Dim) = unit_vector(parent(g), dim)

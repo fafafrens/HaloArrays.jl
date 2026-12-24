@@ -36,12 +36,13 @@ function Base.show(io::IO, t::CartesianTopology)
           is_active(t) ? "" : ", inactive", ")")
 end
 
+@inline Base.ndims(::CartesianTopology{N}) where {N} = N
+
 """
     is_active(cart::CartesianTopology)
 
 Return `true` if the topology is active on this process.
 """
-@inline Base.ndims(::CartesianTopology{N}) where {N} = N
 is_active(cart::CartesianTopology) = cart.active
 
 """

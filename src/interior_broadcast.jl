@@ -129,7 +129,7 @@ Broadcast.materialize!(dest::AbstractSingleHaloArray, bc::Broadcasted) = _broadc
 # `u .> v`, `u .+ 1im` give Float32, Bool, ComplexF64 arrays); a function whose
 # result type inference cannot pin down gives the inferred union or `Any`, as
 # a comprehension would. The same expression serves every container kind.
-@inline Base.copy(bc::Broadcasted{<:HaloArrayStyle}) =
+@inline Base.copy(bc::Broadcasted{<:_HaloStyle}) =
     copyto!(similar(bc, Broadcast.combine_eltypes(bc.f, bc.args)), bc)
 
 # ------------------------------------------------------------------------------

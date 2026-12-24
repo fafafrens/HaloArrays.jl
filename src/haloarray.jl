@@ -280,14 +280,12 @@ end
     return CartesianIndex(Base.setindex(first_cell, first_cell[D] + shift, D))
 end
 
-function global_to_storage_index(halo::HaloArray{T,N}, global_idx::NTuple{N,<:Integer}) where {T,N}
-    owned_dims   = interior_size(halo)
-    coords       = halo.topology.cart_coords
-    h            = _storage_halo_width(halo)
-    owner_coords = ntuple(i -> (global_idx[i]-1) ÷ owned_dims[i], Val(N))
-    owner_coords != coords && return nothing
-    interior_idx = ntuple(i -> global_idx[i] - coords[i]*owned_dims[i], Val(N))
-    ntuple(i -> interior_idx[i] + h[i], Val(N))
+# Storage index of a global index, or `nothing` when this block does not own
+# the cell: the inverse of `interior_to_global_index`, plus the halo shift.
+function global_to_storage_index(halo::AbstractSingleHaloArray{T,N}, global_idx::NTuple{N,<:Integer}) where {T,N}
+    owned_idx = global_idx .- _block_origin(halo) .+ 1
+    all(i -> 1 <= owned_idx[i] <= interior_size(halo, i), 1:N) || return nothing
+    return owned_idx .+ _storage_halo_width(halo)
 end
 
 # A distributed HaloArray reports its GLOBAL shape (`size`/`axes`/`length`) for

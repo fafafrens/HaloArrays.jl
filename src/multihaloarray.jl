@@ -257,15 +257,11 @@ Base.propertynames(mha::MultiHaloArray) = keys(getfield(mha, :arrays))
 # Helpers for the uniform-BC shorthand (fields + boundary_condition)
 # ============================================================
 
-function _make_boundary_conditions(fields::NTuple{M,Symbol}, bc) where {M}
-    return NamedTuple{fields}(ntuple(_ -> bc, Val(M)))
-end
-
 function _resolve_bcs(
         fields::Union{NTuple{<:Any,Symbol},Nothing},
         bc,
         boundary_conditions::Union{NamedTuple,Nothing})
-    fields !== nothing && return _make_boundary_conditions(fields, bc)
+    fields !== nothing && return NamedTuple{fields}(map(_ -> bc, fields))
     boundary_conditions !== nothing && return boundary_conditions
     throw(ArgumentError(
         "provide either `fields` (with `boundary_condition`) or `boundary_conditions`"))

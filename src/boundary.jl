@@ -370,10 +370,7 @@ boundary_condition!(::AbstractSingleHaloArray, ::Side, ::Dim, ::NoBoundaryCondit
 # Collection delegators
 # ============================================================
 
-function boundary_condition!(c::AbstractHaloCollection)
-    foreach_field!(boundary_condition!, c)
-    return c
-end
+boundary_condition!(c::AbstractHaloCollection) = (foreach_field!(boundary_condition!, c); c)
 
 # ============================================================
 # Coupled boundary conditions

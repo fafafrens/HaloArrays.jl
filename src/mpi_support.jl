@@ -150,16 +150,12 @@ function HaloArray{T,N,arraytype,Halo}(::UndefInitializer,
         data, topology, comm_state, recv_bufs, send_bufs, bc, loop)
 end
 
-function Base.similar(halo::HaloArray{T,N,A,H,Axes,B,BC,Topo,CS},
-        ::Type{AA}, dims::Dims{M}) where {T,N,A,H,Axes,B,BC,Topo,CS,AA,M}
-    grid       = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
-    M == N || throw(DimensionMismatch("HaloArray similar dims must have $N dimensions"))
+# The global size is shared out over the ranks.
+function _owned_dims(halo::HaloArray{T,N}, dims::Dims{N}) where {T,N}
+    grid = is_active(halo) ? halo.topology.dims : ntuple(_ -> 1, Val(N))
     all(iszero, dims .% grid) ||
         throw(DimensionMismatch("HaloArray global similar dims $dims are not divisible by topology dims $grid"))
-    owned_dims = dims .÷ grid                                    # the global size is shared out over the ranks
-    fullsize   = ntuple(i -> owned_dims[i] + 2*_storage_halo_width(halo, i), Val(N))
-    data       = similar(parent(halo), AA, fullsize)
-    _like(halo, data, halo.boundary_condition)
+    return dims .÷ grid
 end
 
 
@@ -249,10 +245,7 @@ end
 # All return `halo`, like every other backend's mutating driver.
 
 function halo_exchange!(halo::HaloArray{T,N}) where {T,N}
-    _check_idle(halo)
-    _foreach_face(_pack_face!, halo, Val(N))
-    _device_synchronize(parent(halo))
-    _foreach_face(_post_face!, halo, Val(N))
+    start_halo_exchange!(halo)
     GC.@preserve halo begin
         MPI.Waitall(halo.comm_state.recv_reqs)
         _foreach_face(_unpack_face!, halo, Val(N))

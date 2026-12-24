@@ -161,13 +161,15 @@ initial data: `interior_view(u) .= ...`. See also [`interior_range`](@ref).
 """
 @inline interior_view(halo::AbstractSingleHaloArray) = @views halo.data[interior_range(halo)...]
 
-function Base.similar(halo::LocalHaloArray{T,N,A,Halo,Axes,BCondition}, ::Type{AA},
-        dims::Dims{M}) where {T,N,A,Halo,Axes,BCondition,AA,M}
-    M == N || throw(DimensionMismatch("LocalHaloArray similar dims must have $N dimensions"))
-    fullsize = ntuple(i -> Int(dims[i]) + 2 * _storage_halo_width(halo, i), Val(N))
+# `similar` with a (global) size: the same layout and boundary conditions on a
+# block of the size this process owns of it.
+function Base.similar(halo::AbstractSingleHaloArray{T,N}, ::Type{AA}, dims::Dims{M}) where {T,N,AA,M}
+    M == N || throw(DimensionMismatch("similar dims of this halo array must have $N dimensions"))
+    fullsize = _owned_dims(halo, dims) .+ 2 .* _storage_halo_width(halo)
     data = similar(parent(halo), AA, fullsize)
     return _like(halo, data, halo.boundary_condition)
 end
+_owned_dims(::LocalHaloArray, dims::Dims) = dims
 # Another array with the layout of `halo` (halo widths, field axes) on the given
 # storage; the boundary conditions are per storage dimension, as stored.
 function _like(halo::LocalHaloArray{T,N,A,Halo,Axes}, data::AbstractArray{S,N}, bc, loop=halo.loop) where {T,N,A,Halo,Axes,S}
@@ -177,8 +179,6 @@ function _like(halo::LocalHaloArray{T,N,A,Halo,Axes}, data::AbstractArray{S,N}, 
     return LocalHaloArray{S,N,typeof(data),Halo,Axes,typeof(bc),typeof(loop)}(data, bc, loop)
 end
 
-global_to_storage_index(halo::LocalHaloArray, global_idx::NTuple{N,<:Integer}) where {N} =
-    all(i -> 1 <= global_idx[i] <= interior_size(halo, i), 1:N) ? ntuple(i -> global_idx[i] + _storage_halo_width(halo, i), Val(N)) : nothing
 Base.size(halo::LocalHaloArray) = interior_size(halo)   # one block: the whole grid
 
 # Scalar indexing by GLOBAL index on the single-block kinds. The explicit
