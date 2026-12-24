@@ -23,7 +23,7 @@ src/boundary.jl              boundary conditions as per-cell rules bc(u, k)
 src/halo_exchange.jl         synchronize_halo!, halo_exchange!, split start/finish
 src/cell_ranges.jl, face_ranges.jl                    CellRanges, FaceRanges
 src/block.jl                 HaloBlock, foreach_block, mapreduce_block: one kernel per block
-src/cell_kernel_windows.jl, face_kernel_windows.jl    windows/checkerboards for kernels
+src/cell_kernel_windows.jl    CellWindow: one colour / linear indices in launched kernels
 src/interior_broadcast*.jl   broadcast over the interior
 src/reduction.jl             global reductions (no `dims=`)
 src/vector_space.jl          BLAS-1 (broadcasts), dot/norm, dots!

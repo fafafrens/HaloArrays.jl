@@ -11,8 +11,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Ranges in launched kernels: `face_pairs(s, dim[, color])[J]` is the pair of
   cells at launch index `J` (and `interior_cells(s)[J]` the cell), so a GPU
   kernel uses the same objects as a CPU loop; launch over their `size`.
-  `cell_index(w, J)` on a `LinearCellWindow` gives the Cartesian index of the
-  cell whose linear index is `cell_linear_index(w, J)`.
+  `cell_index(w, J)` on the cell window gives the Cartesian index of the cell
+  whose linear index is `cell_linear_index(w, J)`.
 - Threads on one block of storage: `LocalHaloArray(...; chunks=n,
   thread_backend=ThreadsBackend())`, and the same two keywords on the MPI
   `HaloArray` (threads inside a rank). `foreach_block`, `mapreduce_block`, the
@@ -60,8 +60,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     with `cell_strides(w)`, `cell_coordinates(w, J)`, `global_cell_index(w, J)`.
   - One guard, `is_cell_inbounds(w, J)`, which takes the **launch** index (the
     old `is_cell_index_inbounds(region, I)` took the storage cell).
-  - Gone with them: windows built from bare `CellRanges` or raw index ranges,
-    the positional and `Dim` forms of `compressed_dim` (keyword only).
+  - Gone with them: windows built from `CellRanges` without the storage or
+    from raw index ranges, and `compressed_dim` as a positional argument (it
+    is a keyword: a number, or a `Dim(d)` to keep the window type inferred).
   Measured on Metal (2-D and 3-D, red-black sweep and plain stencil): the
   Cartesian path of the one window and a range in the kernel run at the speed
   of the removed types.
@@ -149,8 +150,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   functions or tested a type inside one body are one method per kind of
   array. `CellRanges` (a single array, a collection), the HDF5 writer (a rank
   writes its block, a serial array its whole interior; the file is opened by
-  one process or by the ranks of a communicator), the storage of
-  `linear_cell_window(u)`, the normalization of `boundary_condition=`, and the
+  one process or by the ranks of a communicator), the storage of the cell
+  window of an array, the normalization of `boundary_condition=`, and the
   device synchronization of the KernelAbstractions extension. Removed
   duplicates: `_geometry_field_source`, `_interior_extent`, four `_spatial_*`
   forwarders.
