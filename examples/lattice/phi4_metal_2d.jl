@@ -57,17 +57,15 @@ end
         phi,
         rand_proposal,
         rand_accept,
-        region::CellCheckerboard{2},
+        region::CellWindow{2},
         params::Phi4Params{Float32},
     )
     # J is the compact launch index.
     # I is the physical storage index inside the halo-padded parent array.
     J = @index(Global, NTuple)
-    I = cell_index(region, J)
 
-    if is_cell_index_inbounds(region, I)
-        i = I[1]
-        j = I[2]
+    if is_cell_inbounds(region, J)
+        i, j = cell_index(region, J)
 
         @inbounds begin
             old = phi[i, j]
@@ -124,8 +122,7 @@ struct RandomBuffers{A}
 end
 
 function make_random_buffers(phi)
-    ranges = CellRanges(phi)
-    region0 = interior_cell_window(ranges, 0; compressed_dim = 2)
+    region0 = interior_cell_window(phi, 0; compressed_dim = 2)
 
     proposal = Metal.zeros(Float32, region0.size...)
     accept = Metal.zeros(Float32, region0.size...)

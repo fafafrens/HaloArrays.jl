@@ -292,7 +292,8 @@ the backend per workload via the `thread_backend=` keyword of the array.
 ## Metal Colored Cells
 
 Benchmarks a 2D Metal red-black cell stencil using a naive full launch with a
-parity branch versus `CellCheckerboard` compressed launches. The optional
+parity branch versus the compressed launches of a coloured `CellWindow`
+(`interior_cell_window(ranges, data, color; compressed_dim)`). The optional
 manual kernels are hardcoded reference implementations used to check that the
 generic helper path compiles to comparable code.
 
@@ -309,7 +310,7 @@ Useful options: `--sizes=…`, `--steps=50`, `--samples=10`, `--warmups=3`,
 Reference (M4 Max GPU; median µs per step, speedup vs the naive full
 launch with a parity branch):
 
-| size | naive | `CellCheckerboard` dim 1 | dim 2 | manual kernels |
+| size | naive | coloured `CellWindow` dim 1 | dim 2 | manual kernels |
 |---|---|---|---|---|
 | 128² | 26.1 | 20.4 (1.3×) | 19.6 (1.3×) | 0.75× |
 | 256² | 23.2 | 12.2 (1.9×) | 12.0 (1.9×) | 1.1× |
@@ -323,8 +324,9 @@ well ahead of them. Two runs agree to 2 % at every size.
 ## GPU Linear Cell Window
 
 `gpu_linear_cell_window.jl` times the two ways of addressing a halo array from a
-GPU stencil kernel, in 2D, 3D and 4D: Cartesian (`cell_index`, neighbours at
-`I ± eμ`) and linear-index (`linear_cell_window`, neighbours at `i ± sμ`), for
+GPU stencil kernel with one `CellWindow`, in 2D, 3D and 4D: Cartesian
+(`cell_index`, neighbours at `I ± eμ`) and linear-index (`cell_linear_index`,
+neighbours at `i ± sμ`), for
 a checkerboard-coloured in-place sweep and for a full out-of-place pass. Both
 variants do the same arithmetic in the same order and the script checks that
 the results are bit-identical. Metal (`--project=examples`) or CUDA:

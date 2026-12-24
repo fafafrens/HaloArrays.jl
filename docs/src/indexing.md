@@ -171,32 +171,31 @@ of the `halo`-wide bands next to one wall. Like any view they carry their own
 
 ## Launch
 
-A GPU kernel receives a work-item index from `@index(Global, NTuple)`, numbered
-from 1 over the launch range. The window types turn it into a storage index:
+A GPU kernel receives a work-item index from `@index(Global, Cartesian)` (or
+`NTuple`), numbered from 1 over the launch range. The ranges of a block turn it
+into a storage index by plain indexing:
 
 ```julia
-@kernel function laplacian!(du, u, region::CellWindow{2}, inv_dx2)
-    J = @index(Global, NTuple)
-    I = cell_index(region, J)                 # storage cell of this work item; a CellWindow launch is exact
-    @inbounds du[I...] = (u[I[1]+1, I[2]] - 2u[I...] + u[I[1]-1, I[2]]) * inv_dx2
+@kernel function laplacian!(du, u, cells, e, inv_dx2)
+    I = cells[@index(Global, Cartesian)]      # storage cell of this work item
+    @inbounds du[I] = (u[I + e] - 2u[I] + u[I - e]) * inv_dx2
 end
 foreach_block(du, u) do d, s
-    region = interior_cell_window(s)
-    laplacian!(backend, (16, 16))(d, s, region, inv_dx2; ndrange=region.size)
+    cells = interior_cells(s)
+    laplacian!(backend, (16, 16))(d, s, cells, unit_vector(s, 1), inv_dx2; ndrange=size(cells))
 end
 ```
 
-[`CellWindow`](@ref) covers every interior cell; [`CellCheckerboard`](@ref)
-covers one colour with the launch compressed by two along one axis, which is
-why kernels check [`is_cell_index_inbounds`](@ref). [`FaceWindow`](@ref) and
-[`FaceCheckerboard`](@ref) do the same for faces. The ranges, the colours and
-every window are described in [Cell and face loops](loops.md).
-
-For nearest-neighbour stencils, [`linear_cell_window`](@ref) gives a
-[`LinearCellWindow`](@ref) addressed by storage **linear** index:
-[`cell_linear_index`](@ref)`(w, J)` converts the launch index once per cell and
-[`cell_strides`](@ref)`(w)` are the neighbour offsets, `x[i + s[d]]` and
-`x[i - s[d]]`. The index type is `Int32` by default.
+`face_pairs(s, d[, color])[J]` gives the two cells of a face in the same way.
+One colour of the cells, and the **linear** storage index of a cell, come from
+the [`CellWindow`](@ref) of the block, [`interior_cell_window`](@ref)`(s[, color])`:
+[`cell_index`](@ref)`(w, J)` is the Cartesian storage index,
+[`cell_linear_index`](@ref)`(w, J)` the linear one, with the neighbours at
+`x[i ± s[d]]` for `s = `[`cell_strides`](@ref)`(w)`. A coloured launch is
+compressed by two along one axis, which is why its kernels check
+[`is_cell_inbounds`](@ref)`(w, J)`. The index type is `Int32` by default. The
+ranges, the colours and the window are described in
+[Cell and face loops](loops.md).
 
 ## Face coordinates in a boundary rule
 
@@ -239,8 +238,8 @@ the global spatial index and returning one value per field.
 | interior → global | [`interior_to_global_index`](@ref)`(u, I)` |
 | global → interior | `I .- first .+ 1` with `first = interior_to_global_index(u, (1, …, 1))`; `eachindex(u)` lists the global indices this block owns |
 | global → storage | `u[I]` does it for one owned cell; in a loop compute `offset = first .- 1 .- halo_width(u)` once and index `parent(u)` at `I .- offset` |
-| launch → storage | [`cell_index`](@ref)`(region, J)`, [`cell_linear_index`](@ref)`(window, J)`, [`cell_coordinates`](@ref)`(window, J)` |
-| launch → global | [`global_cell_index`](@ref)`(region, J)`, inside a kernel |
+| launch → storage | `interior_cells(s)[J]`, `face_pairs(s, d)[J]`, [`cell_index`](@ref)`(w, J)`, [`cell_linear_index`](@ref)`(w, J)`, [`cell_coordinates`](@ref)`(w, J)` |
+| launch → global | [`global_cell_index`](@ref)`(w, J)`, inside a kernel |
 | ghost cell → global | [`global_index`](@ref)`(u)` inside a rule |
 
 ## What scalar indexing accepts

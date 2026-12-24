@@ -22,12 +22,12 @@ end
 
 @kernel function compressed_colored_cell_kernel!(
         u,
-        region::CellCheckerboard{2},
+        region::CellWindow{2},
 )
-    I = cell_index(region, @index(Global, NTuple))
+    J = @index(Global, NTuple)
 
-    if is_cell_index_inbounds(region, I)
-        i, j = I
+    if is_cell_inbounds(region, J)
+        i, j = cell_index(region, J)
         u[i, j] = 0.25f0 * (u[i - 1, j] + u[i + 1, j] + u[i, j - 1] + u[i, j + 1])
     end
 end
@@ -98,18 +98,18 @@ function benchmark_gpu_sweeps!(kernel_calls, backend, steps, samples, warmups)
 end
 
 function time_naive!(kernel!, backend, u, ranges; steps, warmups, samples)
-    region = interior_cell_window(ranges)
-    first_i, first_j = Tuple(region.first)
+    cells = interior_cells(ranges)
+    first_i, first_j = Tuple(first(cells))
 
     return benchmark_gpu_sweeps!(backend, steps, samples, warmups) do
-        kernel!(u, first_i, first_j, 0; ndrange=region.size)
-        kernel!(u, first_i, first_j, 1; ndrange=region.size)
+        kernel!(u, first_i, first_j, 0; ndrange=size(cells))
+        kernel!(u, first_i, first_j, 1; ndrange=size(cells))
     end
 end
 
 function time_compressed!(kernel!, backend, u, ranges, dim; steps, warmups, samples)
-    region0 = interior_cell_window(ranges, 0, Dim(dim))
-    region1 = interior_cell_window(ranges, 1, Dim(dim))
+    region0 = interior_cell_window(ranges, u, 0; compressed_dim=dim)
+    region1 = interior_cell_window(ranges, u, 1; compressed_dim=dim)
 
     return benchmark_gpu_sweeps!(backend, steps, samples, warmups) do
         kernel!(u, region0; ndrange=region0.size)
@@ -118,9 +118,9 @@ function time_compressed!(kernel!, backend, u, ranges, dim; steps, warmups, samp
 end
 
 function time_manual!(kernel!, backend, u, ranges, dim; steps, warmups, samples)
-    region = interior_cell_window(ranges)
-    first_i, first_j = Tuple(region.first)
-    full_i, full_j = region.size
+    cells = interior_cells(ranges)
+    first_i, first_j = Tuple(first(cells))
+    full_i, full_j = size(cells)
     launch_size = dim == 1 ? (cld(full_i, 2), full_j) : (full_i, cld(full_j, 2))
     full_compressed = dim == 1 ? full_i : full_j
 

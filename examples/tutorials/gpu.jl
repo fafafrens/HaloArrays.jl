@@ -16,8 +16,8 @@
 #   1. Moving a HaloArray to the GPU
 #   2. Writing a KernelAbstractions kernel on halo storage
 #   3. CellWindow — mapping launch indices to storage
-#   4. CellCheckerboard — checkerboard sweeps
-#   5. FaceWindow — finite-volume flux kernels
+#   4. CellWindow of one colour — checkerboard sweeps
+#   5. face_pairs — finite-volume flux kernels
 #   6. Heat equation on the GPU (2-D)
 # ============================================================
 
@@ -130,7 +130,9 @@ println("max |Δu|  : ", maximum(abs, du_cpu))   # near 0 for constant field
 #       as it is.
 #   4.  Inside kernel: I = cell_index(region, J)
 #                      where J = @index(Global, NTuple)
-#   5.  is_cell_index_inbounds(region, I) guards boundary threads.
+#   5.  is_cell_inbounds(region, J) says whether the launch index J is a
+#       cell at all: always true for all cells, needed for one colour
+#       (section 4).
 
 println()
 println("=" ^ 60)
@@ -139,8 +141,8 @@ println("=" ^ 60)
 
 @kernel function fill_index_kernel!(data, region::CellWindow{2})
     J = @index(Global, NTuple)
-    I = cell_index(region, J)
-    if is_cell_index_inbounds(region, I)
+    if is_cell_inbounds(region, J)
+        I = cell_index(region, J)
         @inbounds data[I[1], I[2]] = Float32(I[1] * 100 + I[2])
     end
 end
@@ -149,7 +151,7 @@ kernel2! = fill_index_kernel!(backend, (16, 16))
 foreach_block(u_gpu) do s
     region = interior_cell_window(s)
     println("launch size (interior)  : ", region.size)
-    println("first interior cell     : ", region.first)   # storage coords, = (halo+1, halo+1)
+    println("first interior cell     : ", cell_index(region, CartesianIndex(1, 1)))   # storage coords, = (halo+1, halo+1)
     kernel2!(s, region; ndrange=region.size)
 end
 KA.synchronize(backend)
@@ -158,7 +160,7 @@ corner_val = Array(parent(u_gpu))[halo+1, halo+1]
 println("storage[2,2] (J=1,1) : ", corner_val)   # I=(2,2) → 2*100+2 = 202.0
 
 # ============================================================
-# 4. CellCheckerboard — CHECKERBOARD SWEEPS
+# 4. CellWindow OF ONE COLOUR — CHECKERBOARD SWEEPS
 # ============================================================
 #
 # For in-place Gauss-Seidel or Metropolis updates where a cell
@@ -167,20 +169,22 @@ println("storage[2,2] (J=1,1) : ", corner_val)   # I=(2,2) → 2*100+2 = 202.0
 # Cells of the same color are independent and can be updated in
 # one parallel kernel launch.
 #
-# interior_cell_window(ranges, color; compressed_dim)
-#   compressed_dim — the spatial dimension along which the launch
-#                    grid is compressed.  Choosing the fastest-
-#                    varying memory dimension gives coalesced access.
+# interior_cell_window(s, color; compressed_dim)
+#   The same CellWindow type, for one colour: the launch is compressed
+#   by two along compressed_dim (a free choice of spatial dimension).
+#   With an odd number of cells along it the launch reaches one cell
+#   past the interior on half of the rows: the kernel checks
+#   is_cell_inbounds(region, J).
 
 println()
 println("=" ^ 60)
-println("Section 4 — CellCheckerboard (checkerboard)")
+println("Section 4 — CellWindow of one colour (checkerboard)")
 println("=" ^ 60)
 
-@kernel function checkerboard_kernel!(data, region::CellCheckerboard{2})
+@kernel function checkerboard_kernel!(data, region::CellWindow{2})
     J = @index(Global, NTuple)
-    I = cell_index(region, J)
-    if is_cell_index_inbounds(region, I)
+    if is_cell_inbounds(region, J)
+        I = cell_index(region, J)
         # Read 4 neighbours (already updated opposite-color cells
         # are safe because they are not in this launch)
         @inbounds begin
@@ -207,41 +211,36 @@ end
 KA.synchronize(backend)        # once, after both colors
 
 # ============================================================
-# 5. FaceWindow — FINITE-VOLUME FLUX KERNELS
+# 5. face_pairs — FINITE-VOLUME FLUX KERNELS
 # ============================================================
 #
-# Finite-volume loops iterate over faces.  FaceWindow maps
-# a compact 1-D (per face type) launch index to a storage index.
+# Finite-volume loops iterate over faces.  The faces of a block are
+# plain ranges, so they go into a kernel as they are:
 #
-# One region per dimension:
-#   interior_face_window(s, dim[, color]) — every face touching the interior
-#       (the two boundary faces + the internal faces); pass a color (0/1) for the
-#       race-free checkerboard used by parallel scatter.
+#   pairs = face_pairs(s, dim[, color]) — every face touching the interior
+#       along dim (the two boundary faces + the internal faces), as the two
+#       cells on either side; pass a color (0/1) for the race-free
+#       checkerboard used by parallel scatter.
 #
-# Inside the kernel use cell_index(region, J) to get IL (lower cell).
-# The upper cell is IL shifted by region.offset (face_pair(region, J) returns
-# both); scatter each face's flux onto both.
+# Launch over size(pairs); inside the kernel
+#   IL, IR = pairs[@index(Global, Cartesian)]
+# are the cells below and above the face; scatter the flux onto both.
 # Two faces of the same color share no cell, so one launch per color is
-# race-free; an uncolored FaceWindow is for kernels that write one cell only.
+# race-free; uncolored pairs are for kernels that write one cell only.
 
 println()
 println("=" ^ 60)
-println("Section 5 — FaceWindow")
+println("Section 5 — face_pairs")
 println("=" ^ 60)
 
-@kernel function flux_accumulate_kernel!(du, u, region::FaceCheckerboard{2}, inv_dx)
-    J  = @index(Global, NTuple)
-    IL = cell_index(region, J)
-    if is_cell_index_inbounds(region, IL)
-        IR = IL .+ Tuple(region.offset)    # J is a tuple here, so IL is one too
-        @inbounds begin
-            ul = u[IL[1], IL[2]]
-            ur = u[IR[1], IR[2]]
-            flux = 0.5f0 * (ul + ur) * inv_dx   # simple central flux
-            # the face contributes to both adjacent cells
-            du[IL[1], IL[2]] -= flux
-            du[IR[1], IR[2]] += flux
-        end
+@kernel function flux_accumulate_kernel!(du, u, pairs, inv_dx)
+    J = @index(Global, Cartesian)
+    @inbounds begin
+        IL, IR = pairs[J]
+        flux = 0.5f0 * (u[IL] + u[IR]) * inv_dx   # simple central flux
+        # the face contributes to both adjacent cells
+        du[IL] -= flux
+        du[IR] += flux
     end
 end
 
@@ -253,12 +252,12 @@ synchronize_halo!(u_gpu)
 fill!(du_gpu, 0.0f0)
 flux_k! = flux_accumulate_kernel!(backend, (16, 16))
 foreach_block(du_gpu, u_gpu) do d, s
-    println("dim=1  face launch size      : ", interior_face_window(s, dim).size)
-    println("dim=1  checkerboard color 0  : ", interior_face_window(s, dim, 0).size)
-    println("dim=1  checkerboard color 1  : ", interior_face_window(s, dim, 1).size)
+    println("dim=1  face launch size      : ", size(face_pairs(s, dim)))
+    println("dim=1  checkerboard color 0  : ", size(face_pairs(s, dim, 0)))
+    println("dim=1  checkerboard color 1  : ", size(face_pairs(s, dim, 1)))
     for color in 0:1
-        region_f = interior_face_window(s, dim, color)
-        flux_k!(d, s, region_f, Float32(nx); ndrange=region_f.size)
+        pairs = face_pairs(s, dim, color)
+        flux_k!(d, s, pairs, Float32(nx); ndrange=size(pairs))
     end
 end
 KA.synchronize(backend)
@@ -279,8 +278,8 @@ println("=" ^ 60)
 
 @kernel function heat_rhs_kernel!(du, u, region::CellWindow{2}, inv_dx2, inv_dy2)
     J = @index(Global, NTuple)
-    I = cell_index(region, J)
-    if is_cell_index_inbounds(region, I)
+    if is_cell_inbounds(region, J)
+        I = cell_index(region, J)
         @inbounds du[I[1], I[2]] =
             (u[I[1]+1, I[2]] - 2*u[I[1], I[2]] + u[I[1]-1, I[2]]) * inv_dx2 +
             (u[I[1], I[2]+1] - 2*u[I[1], I[2]] + u[I[1], I[2]-1]) * inv_dy2
@@ -289,8 +288,8 @@ end
 
 @kernel function euler_update_kernel!(u_next, u, du, region::CellWindow{2}, dt)
     J = @index(Global, NTuple)
-    I = cell_index(region, J)
-    if is_cell_index_inbounds(region, I)
+    if is_cell_inbounds(region, J)
+        I = cell_index(region, J)
         @inbounds u_next[I[1], I[2]] = u[I[1], I[2]] + dt * du[I[1], I[2]]
     end
 end

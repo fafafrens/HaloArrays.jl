@@ -361,7 +361,7 @@ and every rank holds all the components of its cells.
 What works on the grid works here. [`cell_geometry`](@ref)`(u, axes)` takes one
 axis per grid dimension and its fields are plain arrays on the grid of `u`, so
 `foreach_block(du, u, g)` hands the kernel the geometry of the block as usual.
-[`linear_cell_window`](@ref)`(s)` addresses a cell by the linear index of its
+[`interior_cell_window`](@ref)`(s)` addresses a cell by the linear index of its
 first entry, with the strides of the grid: `sitevector(s, i + sμ)` reads the
 neighbour cell, `siteview(d, i) .= v` writes one. Build the window from the
 array or the block, which know the field axes. One thing is refused: such an
@@ -637,21 +637,21 @@ block (`cell_volume(gb, I)`).
 
 ## Kernel regions
 
-The loop regions of a block are also available as compact launch metadata for
-GPU / KernelAbstractions kernels (`interior_cell_window(s[, color])`,
-`interior_face_window(s, d[, color])`): [`FaceWindow`](@ref) /
-[`FaceCheckerboard`](@ref) for faces, and [`CellWindow`](@ref) /
-[`CellCheckerboard`](@ref) for cells (with [`cell_index`](@ref) and
-[`is_cell_index_inbounds`](@ref) to map a launch index to a storage cell). See
+In a GPU / KernelAbstractions kernel, which is launched once per work item, the
+loop regions of a block are indexed with the launch index: `interior_cells(s)[J]`
+is the cell and `face_pairs(s, d[, color])[J]` the two cells of a face. One
+colour of the cells in a single launch, and the **linear** storage index of a
+cell, come from the [`CellWindow`](@ref) of the block,
+[`interior_cell_window`](@ref)`(s[, color])`: [`cell_index`](@ref) and
+[`cell_linear_index`](@ref) map a launch index to the cell,
+[`is_cell_inbounds`](@ref) guards a coloured launch. See
 `examples/tutorials/gpu.jl`.
 
-For stencil kernels, [`linear_cell_window`](@ref)`(s)` gives the same cell regions
-as a [`LinearCellWindow`](@ref) addressed by storage **linear** index:
-[`cell_linear_index`](@ref) converts the launch index once per cell and
-[`cell_strides`](@ref) are the neighbour offsets (`x[i + sμ]`, `x[i - sμ]`), so
-the kernel does not redo the Cartesian→linear conversion for every neighbour
-read — 1.4–2× faster on Metal for nearest-neighbour stencils in 4D. The index
-type is `Int32` by default (`index_type=Int` for storages above 2³¹ elements).
+With the linear index a stencil reads its neighbours at `x[i + sμ]`, `x[i - sμ]`
+for the [`cell_strides`](@ref) `sμ`, so the kernel does not redo the
+Cartesian→linear conversion for every neighbour read: 1.4–2× faster on Metal
+for nearest-neighbour stencils in 4D. The index type is `Int32` by default
+(`index_type=Int` for storages above 2³¹ elements).
 
 With a GPU array package loaded (the extension triggers on KernelAbstractions
 and GPUArraysCore, which CUDA, Metal, AMDGPU and oneAPI all load) the ghost

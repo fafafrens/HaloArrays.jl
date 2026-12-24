@@ -113,9 +113,9 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             fr, fp = FaceRanges(u), FaceRanges(plain)
             @test all(d -> interior_faces(fr, d) == interior_faces(fp, d), 1:2)
             @test all(d -> collect(face_pairs(fr, d)) == collect(face_pairs(fp, d)), 1:2)
-            @test interior_cell_window(r).size == (8, 6) && interior_cell_window(r, 1).color == 1
+            @test interior_cell_window(u).size == (8, 6) && interior_cell_window(u, 1) isa CellWindow{2,1,Int32}
             @test_throws ArgumentError unit_vector(u, 3)                # 3 is not a grid dimension
-            @test_throws ArgumentError linear_cell_window(r, parent(u)) # the storage has field axes: say so, or pass the array
+            @test_throws ArgumentError interior_cell_window(r, parent(u)) # the storage has field axes: say so, or pass the array
         end
 
         # on a block: the same, with the global position of a cell, and one
@@ -251,15 +251,15 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         function linear!(d, s, windows)
             foreach_block(d, s) do db, sb
                 for w in windows(sb), J in CartesianIndices(w.size)
-                    is_cell_linear_index_inbounds(w, J) || continue
+                    is_cell_inbounds(w, J) || continue
                     i = cell_linear_index(w, J)
                     @inbounds siteview(db, i) .= stencil(sb, i, cell_strides(w))
                 end
             end
             return d
         end
-        full(s) = (linear_cell_window(s),)
-        colours(s) = (linear_cell_window(s, 0), linear_cell_window(s, 1, Dim(2); index_type=Int))
+        full(s) = (interior_cell_window(s),)
+        colours(s) = (interior_cell_window(s, 0), interior_cell_window(s, 1; compressed_dim=2, index_type=Int))
         layouts = ((; leading_axes=3), (; trailing_axes=3), (; leading_axes=(2, 3)),
                    (; leading_axes=2, trailing_axes=3), (; leading_axes=2, trailing_axes=(2, 2)))
         @testset "$kw" for kw in layouts
@@ -269,8 +269,9 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             reference = gather_haloarray(cartesian!(similar(u), u))
             @test gather_haloarray(linear!(similar(u), u, full)) == reference
             @test gather_haloarray(linear!(similar(u), u, colours)) == reference
-            w = linear_cell_window(u)
-            @test w isa LinearCellWindow{2,0,Int32} && w.size == (12, 10) && w == linear_cell_window(CellRanges(u), parent(u); field_axes=field_axes(u))
+            w = interior_cell_window(u)
+            @test w isa CellWindow{2,0,Int32} && w.size == (12, 10) && w == interior_cell_window(CellRanges(u), parent(u); field_axes=field_axes(u))
+            @test all(J -> cell_index(w, J) == interior_cells(CellRanges(u))[J], CartesianIndices(w.size))
             first_cell = first(interior_cells(CellRanges(u)))
             site = HaloArrays._site_storage(u)
             @test (@inferred sitevector(site, cell_linear_index(w, (1, 1)))) === sitevector(u, first_cell)

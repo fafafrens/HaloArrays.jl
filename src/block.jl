@@ -26,7 +26,7 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | `eltype(b)` | the element type of the cells (the common type of the fields of a collection) |
 | `field_axes(b)` | the lengths of the field axes of the array, `(leading, trailing)`; a component is then `b[m, I]` or `b[I, m]` |
 | `parent(b)` | the storage itself |
-| `interior_cell_window(b[, color])`, `interior_face_window(b, dim[, color])`, `linear_cell_window(b[, color])` | launch regions for GPU kernels: [`CellWindow`](@ref), [`CellCheckerboard`](@ref), [`FaceWindow`](@ref), [`FaceCheckerboard`](@ref), [`LinearCellWindow`](@ref) |
+| `interior_cell_window(b[, color])` | the [`CellWindow`](@ref) of the block, for a launched (GPU) kernel; the ranges above are indexed there, `face_pairs(b, dim)[J]` |
 | `CellRanges(b)`, `FaceRanges(b)` | the ranges themselves |
 
 Blocks of the arrays passed to one `foreach_block` call share their ranges, so
@@ -83,12 +83,9 @@ interior_faces(b::HaloBlock, ::Dim{D}, color::Integer) where {D} = interior_face
 @inline _leading_dims(b::HaloBlock) = Val(length(field_axes(b)[1]))
 @inline interior_view(b::HaloBlock{<:AbstractArray}) = view(_storage(b), _interior_range(b)...)
 
-# Kernel windows and checkerboards of the block: the same launch metadata the
-# ranges give, so one object hands out every kind of loop region.
-@inline interior_cell_window(b::HaloBlock, args...; kwargs...) = interior_cell_window(_cells(b), args...; kwargs...)
-@inline interior_face_window(b::HaloBlock, args...) = interior_face_window(FaceRanges(b), args...)
-@inline linear_cell_window(b::HaloBlock, args...; kwargs...) =
-    linear_cell_window(_cells(b), _first_array(_storage(b)), args...; field_axes=field_axes(b), kwargs...)
+# The cell window of the block, for a launched kernel.
+@inline interior_cell_window(b::HaloBlock, color::Integer...; kwargs...) =
+    interior_cell_window(_cells(b), _first_array(_storage(b)), color...; field_axes=field_axes(b), kwargs...)
 @inline _first_array(a::DenseArray) = a
 @inline _first_array(fields::_FieldStorages) = _first_array(first(fields))
 

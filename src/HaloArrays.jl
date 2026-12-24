@@ -15,7 +15,6 @@ include("multihaloarray.jl")
 include("field_access.jl")
 include("cell_ranges.jl")
 include("face_ranges.jl")
-include("face_kernel_windows.jl")
 include("cell_kernel_windows.jl")
 include("interior_broadcast.jl")
 include("interior_broadcast_marray.jl")
@@ -83,22 +82,14 @@ export interior_view,
     sitevector,
     FaceRanges,
     CellRanges,
-    FaceWindow,
-    FaceCheckerboard,
     CellWindow,
-    CellCheckerboard,
     interior_faces,
     face_pairs,
-    face_pair,
-    interior_face_window,
     interior_cells,
     interior_cell_window,
     cell_index,
-    is_cell_index_inbounds,
-    LinearCellWindow,
-    linear_cell_window,
+    is_cell_inbounds,
     cell_linear_index,
-    is_cell_linear_index_inbounds,
     cell_strides,
     cell_coordinates,
     global_cell_index,

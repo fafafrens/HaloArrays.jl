@@ -149,7 +149,7 @@ On storage and on a block `I` may also be a linear storage index, as
 [`cell_linear_index`](@ref) returns it, for both `sitevector` and `siteview`:
 one offset per cell serves every field, and a neighbour is at `i ± stride`
 ([`cell_strides`](@ref)). This is the form for a GPU kernel over a
-[`LinearCellWindow`](@ref); with a `CartesianIndex` each field computes its
+[`CellWindow`](@ref); with a `CartesianIndex` each field computes its
 own offset.
 
 ```julia
@@ -198,7 +198,7 @@ _leaf_storage(storage) = _throw_nested_site()               # the storage of a s
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
 # linear form computes one offset per site instead of one per field, which is
-# what a GPU kernel over a `LinearCellWindow` wants.
+# what a GPU kernel over a `CellWindow` wants.
 const _SiteIndex = Union{CartesianIndex,Integer}
 
 @inline siteview(storage::_BlockStorage, I::_SiteIndex) = _arrays_siteview(_site_arrays(storage), I)

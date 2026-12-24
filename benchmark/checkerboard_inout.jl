@@ -78,18 +78,18 @@ if HAS_METAL
     @eval begin
         const KA = KernelAbstractions
 
-        @kernel function gpu_inplace!(u, region::CellCheckerboard{2})
-            I = cell_index(region, @index(Global, NTuple))
-            if is_cell_index_inbounds(region, I)
-                i, j = I
+        @kernel function gpu_inplace!(u, region::CellWindow{2})
+            J = @index(Global, NTuple)
+            if is_cell_inbounds(region, J)
+                i, j = cell_index(region, J)
                 @inbounds u[i, j] = 0.25f0 * (u[i-1, j] + u[i+1, j] + u[i, j-1] + u[i, j+1])
             end
         end
 
-        @kernel function gpu_outplace!(un, u, region::CellCheckerboard{2})
-            I = cell_index(region, @index(Global, NTuple))
-            if is_cell_index_inbounds(region, I)
-                i, j = I
+        @kernel function gpu_outplace!(un, u, region::CellWindow{2})
+            J = @index(Global, NTuple)
+            if is_cell_inbounds(region, J)
+                i, j = cell_index(region, J)
                 @inbounds un[i, j] = 0.25f0 * (u[i-1, j] + u[i+1, j] + u[i, j-1] + u[i, j+1])
             end
         end
@@ -137,13 +137,12 @@ function run_metal(rows, n; steps, samples, warmups)
     seed = rand(Float32, n + 2, n + 2)
     u = Metal.MtlArray(seed); un = Metal.MtlArray(copy(seed))
     halo = LocalHaloArray(u, 1, :repeating)
-    ranges = CellRanges(halo)
     backend = KA.get_backend(u)
     sync! = () -> KA.synchronize(backend)
 
-    cb0 = interior_cell_window(ranges, 0, Dim(2))
-    cb1 = interior_cell_window(ranges, 1, Dim(2))
-    full = interior_cell_window(ranges)
+    cb0 = interior_cell_window(halo, 0; compressed_dim = 2)
+    cb1 = interior_cell_window(halo, 1; compressed_dim = 2)
+    full = interior_cell_window(halo)
     ki = gpu_inplace!(backend); ko = gpu_outplace!(backend); kj = gpu_jacobi!(backend)
 
     ti = time_median(() -> (ki(u, cb0; ndrange = cb0.size); ki(u, cb1; ndrange = cb1.size)), sync!; steps, samples, warmups)
