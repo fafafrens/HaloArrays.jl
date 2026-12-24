@@ -135,6 +135,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   files `test_local_threaded_reduction.jl` and `test_hdf5_local_threaded.jl`
   are `test_local_reduction.jl` and `test_hdf5_local.jl`. No behaviour change;
   a threaded block loop allocates about 250 B less per call.
+- Internal: the checkerboard ranges are built from one rule, "the indices of
+  one parity in a range", for cells and for faces alike; `FaceRanges` holds
+  the `CellRanges` it follows from and `CellRanges` no longer stores the parity
+  of its offset beside the offset. Same cells, same faces, same loop types and
+  speed. The fields and type parameters of the two types changed (they are not
+  part of the documented interface: read them through `interior_cells`,
+  `interior_faces`, `unit_vector`).
 
 ### Fixed
 - `==` between a `LocalHaloArray` and a `ThreadedHaloArray`, and between two

@@ -1,5 +1,5 @@
-@inline function _check_face_dim(halo, dim::Int)
-    spatial_ndims = _spatial_ndims(halo)
+@inline function _check_face_dim(x, dim::Int)
+    spatial_ndims = _spatial_ndims(x)
     1 <= dim <= spatial_ndims ||
         throw(ArgumentError("dim must be a spatial dimension in 1:$spatial_ndims, got $dim"))
     return nothing
@@ -20,11 +20,6 @@ end
 # `first_face[dim]` (one below the first owned cell for a whole block).
 @inline _face_range(owned::NTuple{N,AbstractUnitRange}, dim::Int, first_face::NTuple{N,Int}) where {N} =
     ntuple(d -> d == dim ? (first_face[d]:last(owned[d])) : (first(owned[d]):last(owned[d])), Val(N))
-
-# The faces of every dimension, as stored by FaceRanges. A dimension without
-# ghosts has no face loop (`interior_faces` refuses it); its entry is empty.
-@inline _face_ranges(owned::NTuple{N,AbstractUnitRange}, halo::NTuple{N,Int}, first_face::NTuple{N,Int}) where {N} =
-    ntuple(dim -> CartesianIndices(halo[dim] >= 1 ? _face_range(owned, dim, first_face) : map(_ -> 1:0, owned)), Val(N))
 
 """
     FaceRanges(halo)
@@ -56,13 +51,10 @@ for IL in interior_faces(ranges, dim)
 end
 ```
 """
-struct FaceRanges{F,D,Halo}
-    faces::F          # per-direction: every face touching the interior (lower-index cells)
-    unit_vector::D
-    halo::Halo
+struct FaceRanges{C<:CellRanges}
+    cells::C          # the faces follow from the cells
 end
-
-# The constructors are in cell_ranges.jl: the faces follow from the cells.
+FaceRanges(u::AbstractHaloArray) = FaceRanges(CellRanges(u))
 
 """
     interior_faces(ranges, dim)
@@ -75,8 +67,9 @@ Pair each `IL` with `IL + unit_vector(ranges, dim)`. With a `color` (`0`/`1`)
 argument, returns one race-free checkerboard color (for parallel scatter).
 """
 function interior_faces(ranges::FaceRanges, dim::Int)
-    _require_face_ghosts(ranges.halo, dim)
-    return ranges.faces[dim]
+    cells = ranges.cells
+    _require_face_ghosts(cells.halo, dim)
+    return CartesianIndices(_face_range(cells.owned_cells.indices, dim, cells.first_face))
 end
 interior_faces(ranges::FaceRanges, ::Dim{D}) where {D} = interior_faces(ranges, D)
 """
@@ -131,46 +124,24 @@ lower-face index `IL` to reach the cell across the face,
 `IL + unit_vector(x, dim)`, or use it as a stencil offset,
 `u[I + unit_vector(u, dim)]`.
 """
-unit_vector(ranges::FaceRanges) = ranges.unit_vector
-unit_vector(ranges::FaceRanges, dim::Int) = ranges.unit_vector[dim]
+unit_vector(ranges::FaceRanges) = unit_vector(Val(ndims(ranges.cells.owned_cells)))
+unit_vector(ranges::FaceRanges, dim::Int) = unit_vector(ranges)[dim]
 unit_vector(ranges::FaceRanges, ::Dim{D}) where {D} = unit_vector(ranges, D)
 
 @inline unit_vector(::Val{N}) where {N} = map(CartesianIndex, versors(Val(N)))
 @inline unit_vector(::Val{N}, dim::Int) where {N} = CartesianIndex(versors(Val(N))[dim])
 
-@inline function unit_vector(halo, dim::Int)
-    _check_face_dim(halo, dim)
-    return unit_vector(Val(_spatial_ndims(halo)), dim)
+@inline function unit_vector(x, dim::Int)
+    _check_face_dim(x, dim)
+    return unit_vector(Val(_spatial_ndims(x)), dim)
 end
-@inline unit_vector(halo, ::Dim{D}) where {D} = unit_vector(halo, D)
-@inline unit_vector(halo::AbstractSingleHaloArray) = unit_vector(Val(_spatial_ndims(halo)))
+@inline unit_vector(x, ::Dim{D}) where {D} = unit_vector(x, D)
+@inline unit_vector(u::AbstractSingleHaloArray) = unit_vector(Val(_spatial_ndims(u)))
 
-# Shared by face- and cell-range/region loops (defined here as face_ranges.jl is
-# included first). _spatial_ndims / _spatial_interior_range dispatch the spatial
-# dimensionality and interior range over single arrays and collections.
-@inline function _check_loop_color(color::Integer)
-    (color == 0 || color == 1) ||
-        throw(ArgumentError("color must be 0 or 1, got $color"))
-    return Int(color)
-end
-
-@inline _loop_strided_range(first_index::Int, len::Int, stride::Int) =
-    first_index:stride:(first_index + stride * (len - 1))
-
-@inline function _colored_face(indices::CartesianIndices{N}, dim::Int, color::Integer) where {N}
-    checked_color = _check_loop_color(color)
-    first_tuple = Tuple(first(indices))
-    region_size = size(indices)
-    delta = mod(checked_color - mod(first_tuple[dim], 2), 2)
-    colored_size_dim = region_size[dim] <= delta ? 0 : cld(region_size[dim] - delta, 2)
-
-    return CartesianIndices(ntuple(Val(N)) do d
-        len = d == dim ? colored_size_dim : region_size[d]
-        stride = d == dim ? 2 : 1
-        start = first_tuple[d] + (d == dim ? delta : 0)
-        _loop_strided_range(start, len, stride)
-    end)
-end
+# One colour of the faces along `dim`: the parity of the lower cell along `dim`.
+@inline _colored_face(faces::CartesianIndices{N}, dim::Int, color::Integer) where {N} =
+    CartesianIndices(ntuple(d -> d == dim ? _parity_range(faces.indices[d], _check_loop_color(color)) :
+                                            (first(faces.indices[d]):1:last(faces.indices[d])), Val(N)))
 
 interior_faces(ranges::FaceRanges, dim::Int, color::Integer) =
     _colored_face(interior_faces(ranges, dim), dim, color)

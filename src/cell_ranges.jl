@@ -1,6 +1,3 @@
-# _loop_strided_range / _check_loop_color are shared with face_ranges.jl
-# (defined there, included first).
-
 """
     CellRanges(halo)
 
@@ -16,15 +13,14 @@ them after selecting an individual field.
 struct CellRanges{A,Halo,G}
     owned_cells::A
     halo::Halo
-    parity_offset::Int   # storage↔global sum-parity offset for this rank
     global_offset::G     # global index minus storage coordinate, per dimension, for this rank
     first_face::G        # lower cell of the first face of this block, per dimension
 end
 # A whole block owns the face below its first cell (it scatters into a ghost).
 # A chunk of a block does not along the dimension it is cut: that face belongs
 # to the chunk below, so the chunks together visit every face once.
-CellRanges(indices::CartesianIndices, halo, parity_offset, global_offset) =
-    CellRanges(indices, halo, parity_offset, global_offset, map(r -> first(r) - 1, indices.indices))
+CellRanges(indices::CartesianIndices, halo, global_offset) =
+    CellRanges(indices, halo, global_offset, map(r -> first(r) - 1, indices.indices))
 
 # Chunk `b` of `n` of a range: contiguous, in order, together the whole range.
 @inline _chunk_rows(rows::AbstractUnitRange, b::Integer, n::Integer) =
@@ -37,12 +33,9 @@ CellRanges(indices::CartesianIndices, halo, parity_offset, global_offset) =
     rows = _chunk_rows(last(ranges), b, n)
     owned = CartesianIndices((Base.front(ranges)..., rows))
     first_face = (Base.front(cells.first_face)..., b == 1 ? last(cells.first_face) : first(rows))
-    return CellRanges(owned, cells.halo, cells.parity_offset, cells.global_offset, first_face)
+    return CellRanges(owned, cells.halo, cells.global_offset, first_face)
 end
 
-# A cell's color is its GLOBAL parity `mod(sum(global_index), 2)`, kept consistent
-# across rank seams by `parity_offset` — the one bit by which this block's
-# storage parity differs from global.
 # The cells of a collection are those of its fields, which share the grid.
 CellRanges(c::AbstractHaloCollection) = CellRanges(_geometry_field(c))
 # A single array: its owned cells on the grid (field axes left out) and where
@@ -51,17 +44,8 @@ function CellRanges(u::AbstractSingleHaloArray)
     indices = CartesianIndices(_spatial_interior_range(u))
     origin = _grid_part(_block_origin(u), field_axes(u))
     global_offset = map(-, origin, Tuple(first(indices)))
-    parity_offset = mod(sum(global_offset), 2)
-    return CellRanges(indices, halo_width(u), parity_offset, global_offset)
+    return CellRanges(indices, halo_width(u), global_offset)
 end
-
-# The faces follow from the cells: along `dim` the lower cells run from one
-# before the first owned cell (`first_face`) to the last one.
-function FaceRanges(cells::CellRanges)
-    owned = cells.owned_cells.indices
-    return FaceRanges(_face_ranges(owned, cells.halo, cells.first_face), unit_vector(Val(length(owned))), cells.halo)
-end
-FaceRanges(u::AbstractHaloArray) = FaceRanges(CellRanges(u))
 
 """
     interior_cells(ranges)
@@ -70,35 +54,30 @@ Return the interior-cell Cartesian index range.
 """
 interior_cells(ranges::CellRanges) = ranges.owned_cells
 
-@inline function _cell_color_mask(::Val{N}, color::Int, subrange_id::Int) where {N}
-    prefix_bits = ntuple(d -> d == N ? 0 : ((subrange_id - 1) >>> (d - 1)) & 1, Val(N))
-    last_bit = mod(color - sum(prefix_bits), 2)
-    return ntuple(d -> d == N ? last_bit : prefix_bits[d], Val(N))
+# ---- colours ------------------------------------------------------------
+
+@inline function _check_loop_color(color::Integer)
+    (color == 0 || color == 1) ||
+        throw(ArgumentError("color must be 0 or 1, got $color"))
+    return Int(color)
 end
 
-# Branch-free checkerboard in STORAGE coordinates; the caller shifts the color by
-# `parity_offset` (see `interior_cells`) so the result lands on global parity.
-@inline function _colored_cell_subrange(indices::CartesianIndices{N},
-                                        mask::NTuple{N,Int}) where {N}
-    first_tuple = Tuple(first(indices))
-    region_size = size(indices)
+# The indices of parity `p` in a range.
+@inline _parity_range(r::AbstractUnitRange, p::Integer) = (first(r) + mod(p - first(r), 2)):2:last(r)
 
-    return CartesianIndices(ntuple(Val(N)) do d
-        delta = mod(mask[d] - mod(first_tuple[d], 2), 2)
-        len = region_size[d] <= delta ? 0 : cld(region_size[d] - delta, 2)
-        start = first_tuple[d] + delta
-        _loop_strided_range(start, len, 2)
-    end)
-end
+# The cells of a box whose coordinates sum to the parity `p`: with the first
+# coordinate even the others must sum to `p`, with it odd to `p - 1`. In `N`
+# dimensions that is `2^(N-1)` strided boxes.
+@inline _parity_boxes(r::Tuple{AbstractUnitRange}, p::Integer) = ((_parity_range(r[1], p),),)
+@inline _parity_boxes(r::Tuple, p::Integer) =
+    (_with_first(_parity_range(r[1], 0), _parity_boxes(Base.tail(r), p))...,
+     _with_first(_parity_range(r[1], 1), _parity_boxes(Base.tail(r), p - 1))...)
+@inline _with_first(x, boxes::Tuple) = map(box -> (x, box...), boxes)
 
-@inline function _colored_cell_ranges(indices::CartesianIndices{N},
-                                      color::Integer) where {N}
-    checked_color = _check_loop_color(color)
-    return ntuple(Val(2^(N - 1))) do subrange_id
-        mask = _cell_color_mask(Val(N), checked_color, subrange_id)
-        _colored_cell_subrange(indices, mask)
-    end
-end
+# A cell's colour is its GLOBAL parity `mod(sum(global_index), 2)`: the same
+# across chunks and ranks. In storage coordinates that is the colour shifted
+# by the parity of the block's offset.
+@inline _storage_parity(ranges::CellRanges) = mod(sum(ranges.global_offset), 2)
 
 """
     interior_cells(ranges, color)
@@ -108,8 +87,5 @@ of the interior cells. Colors are `0` and `1`, chosen by the cell's **global**
 parity `mod(sum(global_index), 2)`, so the coloring is consistent across
 chunk and rank boundaries.
 """
-function interior_cells(ranges::CellRanges, color::Integer)
-    # shift the requested color by this block's storage↔global parity offset
-    storage_color = mod(_check_loop_color(color) - ranges.parity_offset, 2)
-    return _colored_cell_ranges(interior_cells(ranges), storage_color)
-end
+interior_cells(ranges::CellRanges, color::Integer) =
+    map(CartesianIndices, _parity_boxes(ranges.owned_cells.indices, _check_loop_color(color) - _storage_parity(ranges)))
