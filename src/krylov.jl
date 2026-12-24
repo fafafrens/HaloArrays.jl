@@ -61,6 +61,10 @@ precond!(::Nothing, v) = v
 threshold(bnorm, abstol, reltol) = max(abstol, reltol * max(bnorm, eps(typeof(bnorm))))
 converged(res, thr) = res ≤ thr
 
+# A pivot of a QR factorisation that rounding cannot tell from zero, given the
+# norm of its column: that column depends on the earlier ones.
+negligible(pivot, column_norm) = abs(pivot) ≤ 10 * eps(typeof(column_norm)) * column_norm
+
 # r = b - A x, with `tmp` for the product.
 function residual!(r, A, x, b, tmp)
     mul!(tmp, A, x)
@@ -149,6 +153,9 @@ Givens rotations, so the residual norm `‖b - Ax‖` is known without forming t
 residual. No preconditioning: that needs an SPD preconditioner and the
 preconditioned Lanczos process. One operator product, one inner product and
 one norm per iteration.
+
+A singular `A` with `b` outside its range has no solution: the iteration stops
+at the breakdown and returns the last iterate, not converged.
 """
 function minres!(x, A, b, ws::MINRESWorkspace; abstol, reltol, maxiter)
     (; v, y, r1, r2, w, w1, w2) = ws
@@ -159,7 +166,7 @@ function minres!(x, A, b, ws::MINRESWorkspace; abstol, reltol, maxiter)
     β   = norm(r2)
     res = β
     converged(res, thr) && return Result(0, res, true)
-    fill!(w, 0); fill!(w1, 0); fill!(w2, 0)
+    fill!(w, zero(eltype(w))); fill!(w1, zero(eltype(w1))); fill!(w2, zero(eltype(w2)))
     β_old = zero(T); d̄ = zero(T); ε = zero(T); φ̄ = β
     c = -one(T); s = zero(T)
 
@@ -178,7 +185,8 @@ function minres!(x, A, b, ws::MINRESWorkspace; abstol, reltol, maxiter)
         γ̄  = s * d̄ - c * α
         ε  = s * β
         d̄  = -c * β
-        γ  = max(hypot(γ̄, β), eps(T))
+        γ  = hypot(γ̄, β)
+        negligible(γ, hypot(ε_old, δ, γ)) && return Result(k - 1, res, false) # breakdown: zero pivot, A singular on this Krylov space
         c, s = γ̄ / γ, β / γ
         φ, φ̄ = c * φ̄, s * φ̄
         # new solution direction wₖ and the update along it
@@ -224,7 +232,7 @@ function bicgstab!(x, A, b, ws::BiCGStabWorkspace; Pl = nothing, Pr = nothing, a
     residual!(r, A, x, b, phat)                       # r  = b - A x
     precond!(Pl, r)                                   # r  = Pl⁻¹ r
     copyto!(rhat, r)                                  # r̂  = r₀  (shadow residual)
-    fill!(p, 0); fill!(v, 0)
+    fill!(p, zero(eltype(p))); fill!(v, zero(eltype(v)))
     Tr = real(eltype(b))
     ρ_old = α = ω = one(Tr)
     res = norm(r)
@@ -356,7 +364,8 @@ end
 # Arnoldi step j. On entry `w` is the new operator product; orthogonalise it
 # against V[1:j], form V[j+1], and extend the Givens QR of H so that |g[j+1]|
 # is the residual norm of the current least-squares solution.
-# Returns (residual, happy_breakdown).
+# Returns (residual, breakdown): a happy breakdown (the next basis vector cannot
+# be formed) or a singular column.
 function arnoldi_step!(ws, w, j, orth::Val)
     (; V, H, g, cs, sn) = ws
     T = real(eltype(g))
@@ -375,8 +384,17 @@ function arnoldi_step!(ws, w, j, orth::Val)
     H[j+1, j] = zero(eltype(H))
     g[j+1] = -conj(sn[j]) * g[j]
     g[j]   =  cs[j] * g[j]
-    return abs(g[j+1]), happy
+    singular = is_singular_column(H, j)
+    return column_residual(g, j, singular), happy || singular
 end
+
+# A zero pivot after the rotations (the rotations keep the norm of the column,
+# so it is measured against the entries above it) says that A zⱼ lies in the
+# span of the earlier products: A is singular on this Krylov space. The column
+# cannot lower the residual of the least-squares solution, which stays what it
+# was before the last rotation, the norm of (g[j], g[j+1]).
+is_singular_column(H, j) = negligible(H[j, j], norm(view(H, 1:j, j)))
+column_residual(g, j, singular) = singular ? hypot(g[j], g[j+1]) : abs(g[j+1])
 
 # H[1:k,1:k] y = g[1:k], solved in place into g (upper triangular after the rotations).
 function hessenberg_solve!(H, g, k)
@@ -406,7 +424,7 @@ zbasis(ws::FGMRESWorkspace, Pr) = ws.Z
 # The cycle update from y = g[1:k].
 function correct!(x, ws::GMRESWorkspace, Pr, k)
     (; V, g, w, Ax) = ws
-    fill!(w, 0)
+    fill!(w, zero(eltype(w)))
     for i in 1:k
         w .+= g[i] .* V[i]                            # Σ yᵢ vᵢ
     end
@@ -444,9 +462,11 @@ function restarted_gmres!(x, A, b, ws; Pl, Pr, orth, abstol, reltol, maxiter)
             res, happy = arnoldi_step!(ws, w, j, o)
             (converged(res, thr) || happy) && break
         end
+        singular = is_singular_column(H, k)           # breakdown: the last column is dropped
+        k -= singular
         hessenberg_solve!(H, g, k)                    # y = argmin ‖β e₁ - H̃ y‖
         correct!(x, ws, Pr, k)                        # x += Pr⁻¹ Σ yᵢ vᵢ,  or  x += Σ yᵢ zᵢ
-        converged(res, thr) && break
+        (converged(res, thr) || singular) && break
     end
     return Result(total, res, converged(res, thr))
 end
@@ -466,6 +486,10 @@ preconditioner that changes between steps use [`fgmres!`](@ref).
 products at step `j`), `:cgs2` (classical, twice: two [`dots!`](@ref) calls, so
 two global reductions per step instead of `j`, at twice the local work), or
 `:auto` (`:cgs2` on a distributed `HaloArray`, `:mgs` otherwise).
+
+A singular `A` with `b` outside its range has no solution: the Arnoldi process
+breaks down with a zero pivot, and the iterate that minimises the residual over
+the directions found so far is returned, not converged.
 """
 gmres!(x, A, b, ws::GMRESWorkspace; Pl = nothing, Pr = nothing, orth = :auto, abstol, reltol, maxiter) =
     restarted_gmres!(x, A, b, ws; Pl, Pr, orth, abstol, reltol, maxiter)

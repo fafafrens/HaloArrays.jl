@@ -415,10 +415,11 @@ function Base.map!(f::F, dest::AbstractHaloCollection, src::Vararg{AbstractHaloC
     return dest
 end
 
-function Base.map(f, src::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
-    dest = similar(src[1])
-    map!(f, dest, src...)
-    return dest
+# Out of place: the element type is that of the results, as in Base
+# (`map(x -> x > 0, u)` is a Bool array).
+function Base.map(f, u::AbstractSingleHaloArray, etc::Vararg{AbstractSingleHaloArray,Nsrc}) where {Nsrc}
+    _check_same_geometry(u, etc, "map")
+    return f.(u, etc...)
 end
 
 # ---- AbstractHaloCollection helpers -----------------------------------
@@ -456,13 +457,12 @@ end
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 
 # ---- whole-collection data ops via the field container -------------------
-# _map_fields(g, c): apply g to every field and rebuild the same kind of
-# collection.
+# map_field(f, c): the collection of `f(field)` for every field.
 # _check_same_fields(dest, src): layout compatibility for copyto!.
 
-Base.copy(c::AbstractHaloCollection)    = _map_fields(copy, c)
-Base.similar(c::AbstractHaloCollection) = _map_fields(similar, c)
-Base.similar(c::AbstractHaloCollection, ::Type{T}) where {T} = _map_fields(a -> similar(a, T), c)
+Base.copy(c::AbstractHaloCollection)    = map_field(copy, c)
+Base.similar(c::AbstractHaloCollection) = map_field(similar, c)
+Base.similar(c::AbstractHaloCollection, ::Type{T}) where {T} = map_field(a -> similar(a, T), c)
 
 # Any pair of collections (a Float32 copy of a Float64 state included).
 function Base.copyto!(dest::AbstractHaloCollection, src::AbstractHaloCollection)

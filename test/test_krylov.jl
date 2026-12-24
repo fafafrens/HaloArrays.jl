@@ -58,6 +58,22 @@ LinearAlgebra.mul!(y, D::ScaleOp, x) = (y .= D.d .* x; y)
     ri = cg!(zeros(2), Aind, bi, CGWorkspace(bi); abstol = 0.0, reltol = 1e-10, maxiter = 50)
     @test !ri.converged && ri.iters == 0 && isfinite(ri.residual)
     # A negative-definite pair (A, Pl) is the same iteration as (-A, -Pl): converges.
+
+    # A singular operator with `b` outside its range has no solution: the
+    # iteration stops, not converged, with a finite iterate and the residual of
+    # the best one found (it used to report `converged` with `x = Inf`, or with
+    # `x` untouched).
+    Asing = Diagonal([1.0, 0.0])
+    for (f, mk) in ((minres!, MINRESWorkspace), (gmres!, b -> GMRESWorkspace(b; restart = 2)),
+                    (fgmres!, b -> FGMRESWorkspace(b; restart = 2)))
+        bs = [0.0, 1.0]; x = zeros(2)                 # A b = 0: breakdown at the first step
+        rs = f(x, Asing, bs, mk(bs); abstol = 0.0, reltol = 1e-10, maxiter = 50)
+        @test !rs.converged && rs.residual ≈ 1 && x == zeros(2)
+        bs = [1.0, 1.0]; x = zeros(2)                 # breakdown at the second step
+        rs = f(x, Asing, bs, mk(bs); abstol = 0.0, reltol = 1e-10, maxiter = 50)
+        @test !rs.converged && rs.residual ≈ 1 && all(isfinite, x) && x[1] ≈ 1
+        @test rs.iters ≤ 2
+    end
     xn = zeros(n)
     rn = cg!(xn, -Aspd, -b, CGWorkspace(b); Pl = -Diagonal(diag(Aspd)), abstol = 0.0, reltol = 1e-10, maxiter = 10n)
     @test rn.converged && xn ≈ Aspd \ b
@@ -116,5 +132,12 @@ LinearAlgebra.mul!(y, D::ScaleOp, x) = (y .= D.d .* x; y)
         r = f(x, D, h, ws; tol..., maxiter = 200)
         @test r.converged
         @test x ≈ h ./ d
+    end
+    # the same on a halo array: the zero operator
+    for (f, ws) in ((minres!, MINRESWorkspace(h)), (gmres!, GMRESWorkspace(h; restart = 10)),
+                    (fgmres!, FGMRESWorkspace(h; restart = 10)))
+        x = zero(h)
+        r = f(x, ScaleOp(0.0), h, ws; tol..., maxiter = 200)
+        @test !r.converged && r.residual ≈ norm(h) && all(iszero, x)
     end
 end

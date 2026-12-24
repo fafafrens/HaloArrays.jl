@@ -41,10 +41,12 @@ Broadcast.broadcastable(x::AbstractSingleHaloArray) = x   # used as is, never co
 
 # ---- Shared tree walkers -----------------------------------------------------
 # First operand of type `T` in a broadcast tree: the prototype `similar` builds
-# the destination from.
+# the destination from. A subtree without one (`1 .- a` in `(1 .- a) .* u`, `a` a number)
+# answers `nothing` and the search goes on with the operands after it.
 _find_operand(::Type{T}, bc::Broadcasted) where {T} = _find_operand(T, bc.args)
 _find_operand(::Type{T}, args::Tuple) where {T} =
     _find_operand(T, _find_operand(T, args[1]), Base.tail(args))
+_find_operand(::Type{T}, ::Tuple{}) where {T} = nothing
 _find_operand(::Type{T}, x) where {T} = x
 _find_operand(::Type{T}, x::T, rest) where {T} = x
 _find_operand(::Type{T}, x, rest) where {T} = _find_operand(T, rest)

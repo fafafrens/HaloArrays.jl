@@ -111,18 +111,17 @@ function MultiHaloArray(arrs::NamedTuple)
     return MultiHaloArray{T, S + 1, S, typeof(arrs)}(arrs)
 end
 
-# Rebuild a collection from a new field container (used by _map_fields, adapt).
-@inline _rebuild_collection(arrs::NamedTuple) = MultiHaloArray(arrs)
-
 # ---- methods on the field container -----------------------------------------
 
 @inline _fields(c::MultiHaloArray)      = _field_tuple(getfield(c, :arrays))
 @inline _first_field(c::MultiHaloArray) = first(_fields(c))
 
-@inline _map_fields(g::G, c::MultiHaloArray) where {G} = _rebuild_collection(_static_map(g, getfield(c, :arrays)))
+# The partner of `foreach_field!`: the collection of the results `f(field)`,
+# under the same names.
+@inline map_field(f::F, c::MultiHaloArray) where {F} = MultiHaloArray(_static_map(f, getfield(c, :arrays)))
 @inline _check_same_fields(dest::MultiHaloArray, src::MultiHaloArray) =
     keys(getfield(dest, :arrays)) == keys(getfield(src, :arrays)) ||
-        throw(DimensionMismatch("collection copyto! requires matching field layout"))
+        throw(DimensionMismatch("the collections must have the same fields"))
 
 # ---- indexing: the field axis first, then spatial axes -----------------------
 # The first index selects a leaf field (`_leaf_field`: declaration order, down
@@ -157,7 +156,7 @@ function Base.similar(c::MultiHaloArray{AA,D}, ::Type{T}, dims::Dims{M}) where {
         throw(DimensionMismatch("collection similar dims must have $D dimensions"))
     dims[1] == n_field(c) || _throw_field_count_change()
     spatial = Base.tail(dims)
-    return _map_fields(a -> _similar_field(a, T, spatial), c)
+    return map_field(a -> _similar_field(a, T, spatial), c)
 end
 @inline _similar_field(a::AbstractSingleHaloArray, ::Type{T}, spatial::Dims) where {T} = similar(a, T, spatial)
 @inline _similar_field(c::AbstractHaloCollection, ::Type{T}, spatial::Dims) where {T} =
@@ -170,9 +169,9 @@ end
     map(f, c::MultiHaloArray)
 
 Apply `f` elementwise to every field, returning a [`MultiHaloArray`](@ref) with
-the same field names.
+the same field names. Each field has the element type of its results.
 """
-Base.map(f, c::MultiHaloArray) = map!(f, similar(c), c)
+Base.map(f, c::MultiHaloArray) = map_field(field -> map(f, field), c)
 
 """
     interior_view(c::MultiHaloArray)

@@ -132,3 +132,57 @@ end
     @test parent(fields.arrays.u)[1, 2] == interior_view(u)[1, 1]
     @test parent(fields.arrays.v)[5, 3] == interior_view(v)[3, 2]
 end
+
+@testset "out-of-place broadcast and map: operand order and result type" begin
+    u = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
+    fill_from_global_indices!(I -> I[1] + 10.0 * I[2], u)
+    a, k, t = 0.25, 2.0, 0.5
+    # a scalar sub-expression before the halo array
+    @test interior_view((1 .- a) .* u) == (1 - a) .* interior_view(u)
+    @test interior_view(exp.(-k .* t) .* u) == exp(-k * t) .* interior_view(u)
+    @test interior_view((a .+ 1) .* (2 .* a) .+ u) == (a + 1) * (2a) .+ interior_view(u)
+    @test (1 .- a) .* u isa LocalHaloArray
+    c0 = MultiHaloArray((; p=u, q=copy(u)))
+    @test interior_view(((1 .- a) .* c0).q) == (1 - a) .* interior_view(u)
+    # `map` has the element type of its results
+    positive = map(x -> x > 20, u)
+    @test eltype(positive) == Bool
+    @test interior_view(positive) == (interior_view(u) .> 20)
+    n = LocalHaloArray(Int, (4, 3), 1; boundary_condition=:periodic)
+    fill_from_global_indices!(I -> I[1] - I[2], n)
+    halves = map(x -> x + 0.5, n)
+    @test eltype(halves) == Float64
+    @test interior_view(halves) == interior_view(n) .+ 0.5
+    @test interior_view(map(+, u, n)) == interior_view(u) .+ interior_view(n)
+    wide = LocalHaloArray(Float64, (4, 3), 2; boundary_condition=:periodic)
+    @test_throws DimensionMismatch map(+, u, wide)
+    # a collection: each field keeps its own result type
+    c = MultiHaloArray((; u, n))
+    m = map(x -> 2x, c)
+    @test eltype(m.u) == Float64 && eltype(m.n) == Int
+    @test interior_view(m.n) == 2 .* interior_view(n)
+    @test eltype(map(x -> x > 0, c).n) == Bool
+end
+
+@testset "a reduction over collections with different fields is refused" begin
+    a = LocalHaloArray(Float64, (4, 3), 1; boundary_condition=:periodic)
+    fill!(a, 1.0)
+    three = MultiHaloArray((; x=a, y=copy(a), z=copy(a)))
+    two = MultiHaloArray((; x=a, y=copy(a)))
+    @test mapreduce(+, +, two, two) == 4 * 12
+    @test_throws DimensionMismatch mapreduce(+, +, three, two)
+    @test_throws DimensionMismatch mapreduce(+, +, two, three)
+end
+
+@testset "sum of a collection widens narrow integers like sum of an array" begin
+    a = LocalHaloArray(Int8, (8, 8), 1; boundary_condition=:periodic)
+    fill!(a, Int8(100))
+    c = MultiHaloArray((; a, b=copy(a)))
+    @test sum(a) == 6400
+    @test sum(c) == 12800
+    @test sum(c) isa Int
+    f = LocalHaloArray(Float64, (8, 8), 1; boundary_condition=:periodic)
+    fill!(f, 0.5)
+    @test sum(MultiHaloArray((; a, f))) == 6400 + 32.0
+    @test sum(MultiHaloArray((; inner=c, f))) == 12800 + 32.0
+end
