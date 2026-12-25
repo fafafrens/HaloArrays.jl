@@ -17,7 +17,7 @@ schrodinger/    complex time evolution with a cached matrix-free solve
 ## Setup
 
 Every example runs in the `examples` environment, which has the optional
-packages they load (OrdinaryDiffEq, LinearSolve, StaticArrays, OhMyThreads,
+packages they load (OrdinaryDiffEq, LinearSolve, StaticArrays,
 HDF5, KernelAbstractions, Metal, ...). From the repository root, create it once:
 
 ```bash

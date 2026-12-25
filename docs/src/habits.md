@@ -215,7 +215,8 @@ do work field by field, so on a threaded collection each of them starts the
 thread backend once per field. With small chunks on `ThreadsBackend` that
 start-up cost shows (about 13 µs each); `PolyesterBackend` has none and is the
 backend for small chunks. A state of many components is better one array with a
-dimension of halo width 0, or with static cells, than a collection.
+field axis than a collection (see
+[Choosing a layout for several components](@ref)).
 
 ## Instead of …
 

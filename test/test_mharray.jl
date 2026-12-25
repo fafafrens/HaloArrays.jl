@@ -496,6 +496,6 @@ _ops33_storage(u) = (s = field_storages(u); sum(sitevector(s, CartesianIndex(2, 
     @test_throws ArgumentError states[1](33)
     @test_throws ArgumentError MultiHaloArray((; c=states[1](20), w=states[1](13)))
     @test MultiHaloArray((; c=states[1](20), w=states[1](12))) isa MultiHaloArray
-    @test occursin("halo width 0", sprint(showerror, try states[1](33) catch e; e end))
+    @test occursin("field axis", sprint(showerror, try states[1](33) catch e; e end))
 end
 

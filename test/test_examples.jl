@@ -23,7 +23,7 @@ using HaloArrays
 
 const EXAMPLES_DIR = joinpath(@__DIR__, "..", "examples")
 
-# Need only HaloArrays + StaticArrays / Printf / OhMyThreads / LinearAlgebra /
+# Need only HaloArrays + StaticArrays / Printf / LinearAlgebra /
 # HDF5 / Random — all available in the package test environment.
 const SMOKE_EXAMPLES = [
     "finite_volume/acoustics_characteristic_1d.jl",

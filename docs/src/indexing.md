@@ -126,8 +126,7 @@ storage_size(u)    # (68, 66, 8)
 A dimension of width 0 has no ghost cells. [`synchronize_halo!`](@ref) fills
 nothing along it and its boundary condition is not used, whatever it is, so a
 stencil must not step across it. It is still a dimension of the grid: cell
-loops run over it, `size` and the global index count it, and reductions can
-remove it. A face loop along it is refused, because the two boundary faces of
+loops run over it, and `size` and the global index count it. A face loop along it is refused, because the two boundary faces of
 a face loop write into ghost cells: `interior_faces(ranges, 3)` throws for the
 array above, while the loops along dimensions 1 and 2 run as usual.
 MPI ranks exchange nothing along a dimension of width 0: on a
