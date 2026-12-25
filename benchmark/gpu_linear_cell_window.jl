@@ -1,5 +1,5 @@
 # GPU stencil launches on a halo array, any dimension: the two ways of reading
-# a cell from the same `CellWindow`. Cartesian addressing (`cell_index`,
+# a cell from the same `CellRanges`. Cartesian addressing (`cell_index`,
 # neighbours at `I ± eμ`) vs linear-index addressing (`cell_linear_index`,
 # neighbours at `i ± sμ`). Both variants do the same arithmetic in the same
 # order, so the results are checked to be bit-identical.
@@ -127,10 +127,10 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
     window = interior_cell_window(u)
     f_cart!, f_lin! = full_cartesian!(backend), full_linear!(backend)
     t_fcart = time_sweeps(backend; steps, samples, warmups) do
-        f_cart!(parent(v_cart), parent(u), window, e, ω; ndrange=window.size)
+        f_cart!(parent(v_cart), parent(u), window, e, ω; ndrange=size(window))
     end
     t_flin = time_sweeps(backend; steps, samples, warmups) do
-        f_lin!(parent(v_lin), parent(u), window, ω; ndrange=window.size)
+        f_lin!(parent(v_lin), parent(u), window, ω; ndrange=size(window))
     end
     same_full = Array(interior_view(v_cart)) == Array(interior_view(v_lin))
 

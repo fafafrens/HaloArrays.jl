@@ -641,7 +641,7 @@ In a GPU / KernelAbstractions kernel, which is launched once per work item, the
 loop regions of a block are indexed with the launch index: `interior_cells(s)[J]`
 is the cell and `face_pairs(s, d[, color])[J]` the two cells of a face. One
 colour of the cells in a single launch, and the **linear** storage index of a
-cell, come from the [`CellWindow`](@ref) of the block,
+cell, come from the [`CellRanges`](@ref) of the block,
 [`interior_cell_window`](@ref)`(s[, color])`: [`cell_index`](@ref) and
 [`cell_linear_index`](@ref) map a launch index to the cell,
 [`is_cell_inbounds`](@ref) guards a coloured launch. See

@@ -94,7 +94,7 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
 
     @testset "face loops: along the dimensions that have ghosts" begin
         u = LocalHaloArray(Float64, (6, 5), (2, 0); boundary_condition=:periodic)
-        fr = FaceRanges(u)
+        fr = CellRanges(u)
         @test size(interior_faces(fr, 1)) == (7, 5)
         @test first(interior_faces(fr, 1)) == CartesianIndex(2, 1)
         @test length(interior_faces(fr, 1, 0)) + length(interior_faces(fr, 1, 1)) == 35
@@ -124,14 +124,14 @@ _width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!
         w = interior_cell_window(cr, parent(u))
         @test w === interior_cell_window(u)
         seen = zeros(Int, storage_size(u))
-        for J in CartesianIndices(w.size)
+        for J in CartesianIndices(size(w))
             seen[cell_index(w, J)] += 1
         end
         @test all(==(1), seen[interior_range(u)...]) && sum(seen) == 30
         lin = LinearIndices(parent(u))
-        @test all(J -> cell_linear_index(w, J) == lin[cell_index(w, J)], CartesianIndices(w.size))
+        @test all(J -> cell_linear_index(w, J) == lin[cell_index(w, J)], CartesianIndices(size(w)))
         @test all(J -> Tuple(global_cell_index(w, J)) ==
-                       interior_to_global_index(u, Tuple(cell_index(w, J)) .- halo_width(u)), CartesianIndices(w.size))
+                       interior_to_global_index(u, Tuple(cell_index(w, J)) .- halo_width(u)), CartesianIndices(size(w)))
     end
 
     @testset "collections share the widths of their fields" begin
@@ -227,18 +227,18 @@ end
             # all cells once, then the two colours through each index of the window
             foreach_block(u) do b
                 all_cells = interior_cell_window(b)
-                for J in CartesianIndices(all_cells.size)
+                for J in CartesianIndices(size(all_cells))
                     b[cell_index(all_cells, J)] += 1
                 end
             end
             for color in 0:1
                 foreach_block(u) do b
                     cw = interior_cell_window(b, color)
-                    for J in CartesianIndices(cw.size)
+                    for J in CartesianIndices(size(cw))
                         is_cell_inbounds(cw, J) && (b[cell_index(cw, J)] += 1)
                     end
                     lw = interior_cell_window(b, color; compressed_dim=length(sz))
-                    for J in CartesianIndices(lw.size)
+                    for J in CartesianIndices(size(lw))
                         is_cell_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
                     end
                 end
@@ -248,7 +248,7 @@ end
             fill_from_global_indices!(I -> Float64(sum(I)), u)
             @test mapreduce_block(&, u) do b
                 cw = interior_cell_window(b)
-                all(J -> b[cell_index(cw, J)] == sum(Tuple(global_cell_index(cw, J))), CartesianIndices(cw.size))
+                all(J -> b[cell_index(cw, J)] == sum(Tuple(global_cell_index(cw, J))), CartesianIndices(size(cw)))
             end
             # launched face pairs exist along the dimensions that have ghosts
             synchronize_halo!(u)

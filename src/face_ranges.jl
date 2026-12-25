@@ -22,41 +22,6 @@ end
     ntuple(d -> d == dim ? (first_face[d]:last(owned[d])) : (first(owned[d]):last(owned[d])), Val(N))
 
 """
-    FaceRanges(halo)
-
-Precompute the face index ranges and offsets for conservative flux-divergence
-loops. The stored indices identify the lower-index cell of each face; add
-`unit_vector(ranges, dim)` to reach the upper-index cell. The faces along a
-dimension need halo width ≥ 1 in that dimension (the two boundary faces scatter
-into ghost cells): `interior_faces(ranges, dim)` throws for a dimension of
-width 0.
-
-For a `MultiHaloArray` the ranges are spatial only. Apply
-them after selecting an individual field.
-
-[`interior_faces(ranges, dim)`](@ref interior_faces) gives every face touching the
-interior along `dim` (the two boundary faces plus the internal faces) as one
-iterable; a conservative update scatters each face's flux onto both cells:
-
-```julia
-ranges = FaceRanges(u)
-e      = unit_vector(ranges, dim)
-udata  = parent(u); dudata = parent(du)
-
-for IL in interior_faces(ranges, dim)
-    IR   = IL + e
-    flux = numerical_flux(udata[IL], udata[IR])
-    dudata[IL] -= flux       # ghost write at the two boundary faces is in-bounds & harmless
-    dudata[IR] += flux
-end
-```
-"""
-struct FaceRanges{C<:CellRanges}
-    cells::C          # the faces follow from the cells
-end
-FaceRanges(u::AbstractHaloArray) = FaceRanges(CellRanges(u))
-
-"""
     interior_faces(ranges, dim)
     interior_faces(ranges, dim, color)
 
@@ -66,12 +31,11 @@ faces, and the high-boundary `interior | ghost` face — one contiguous iterable
 Pair each `IL` with `IL + unit_vector(ranges, dim)`. With a `color` (`0`/`1`)
 argument, returns one race-free checkerboard color (for parallel scatter).
 """
-function interior_faces(ranges::FaceRanges, dim::Int)
-    cells = ranges.cells
+function interior_faces(cells::CellRanges, dim::Int)
     _require_face_ghosts(cells.halo, dim)
-    return CartesianIndices(_face_range(cells.owned_cells.indices, dim, cells.first_face))
+    return CartesianIndices(_face_range(_owned_cells(cells).indices, dim, map(Int, cells.first_face)))
 end
-interior_faces(ranges::FaceRanges, ::Dim{D}, color::Integer...) where {D} = interior_faces(ranges, D, color...)
+interior_faces(ranges::CellRanges, ::Dim{D}, color::Integer...) where {D} = interior_faces(ranges, D, color...)
 """
     face_pairs(x, dim)
     face_pairs(x, dim, color)
@@ -81,7 +45,7 @@ below and the cell above each face, with `IR = IL + unit_vector(x, dim)`. The
 faces and their order are those of [`interior_faces`](@ref), which gives `IL`
 alone; `color` selects one checkerboard colour in the same way. `x` is a block
 of a block loop (a [`HaloBlock`](@ref) or the geometry of one) or a
-[`FaceRanges`](@ref); `dim` is a number or a [`Dim`](@ref).
+[`CellRanges`](@ref); `dim` is a number or a [`Dim`](@ref).
 
 ```julia
 foreach_block(dstate, state) do d, s
@@ -138,14 +102,14 @@ Base.eltype(::Type{<:FacePairs{R,E}}) where {R,E} = Tuple{E,E}
     unit_vector(x[, dim])
 
 The `CartesianIndex` unit step along dimension `dim` (with no `dim`, the tuple
-of unit steps for every dimension). `x` can be a `FaceRanges`, a halo array, or
+of unit steps for every dimension). `x` can be a `CellRanges`, a halo array, or
 a `Val(N)` dimension count; `dim` may be an `Int` or a `Dim{D}`. Add it to a
 lower-face index `IL` to reach the cell across the face,
 `IL + unit_vector(x, dim)`, or use it as a stencil offset,
 `u[I + unit_vector(u, dim)]`.
 """
-unit_vector(ranges::FaceRanges) = unit_vector(Val(ndims(ranges.cells.owned_cells)))
-unit_vector(ranges::FaceRanges, dim::Int) = unit_vector(ranges)[dim]
+unit_vector(::CellRanges{N}) where {N} = unit_vector(Val(N))
+unit_vector(ranges::CellRanges, dim::Int) = unit_vector(ranges)[dim]
 
 @inline unit_vector(::Val{N}) where {N} = map(CartesianIndex, versors(Val(N)))
 @inline unit_vector(::Val{N}, dim::Int) where {N} = CartesianIndex(versors(Val(N))[dim])
@@ -162,6 +126,6 @@ end
     CartesianIndices(ntuple(d -> d == dim ? _parity_range(faces.indices[d], _check_loop_color(color)) :
                                             (first(faces.indices[d]):1:last(faces.indices[d])), Val(N)))
 
-interior_faces(ranges::FaceRanges, dim::Int, color::Integer) =
+interior_faces(ranges::CellRanges, dim::Int, color::Integer) =
     _colored_face(interior_faces(ranges, dim), dim, color)
 

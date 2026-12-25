@@ -1,5 +1,5 @@
 # ============================================================
-# The cell window: the cells of a block for a launched (GPU) kernel
+# The cells of a block in a launched (GPU) kernel
 #
 # A kernel is launched once per launch index `J` and has no loop. For all cells
 # or all faces the ranges of the block are enough: `interior_cells(s)[J]`,
@@ -15,38 +15,9 @@
 #   type of the window (Int32 by default). Measured on Metal, 48⁴,
 #   nearest-neighbour stencils: 1.4× (force kernel) to 2.1× (coloured Metropolis).
 #
-# One window does both.
+# `interior_cell_window` sets the ranges of a block up for both: it is the same
+# `CellRanges`, with a colour, an index type and the layout of one storage array.
 # ============================================================
-
-"""
-    CellWindow{N,C,T}
-
-The cells of a block for a kernel that is launched once per cell (GPU,
-KernelAbstractions): all interior cells (`C == 0`) or one checkerboard colour,
-whose launch is compressed by two along dimension `C`. Build it with
-[`interior_cell_window`](@ref) and launch over `w.size`.
-
-For a launch index `J`:
-
-| call | gives |
-|---|---|
-| [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index: `s[I]`, `sitevector(s, I)`, geometry |
-| [`cell_linear_index`](@ref)`(w, J)` | the cell as a linear storage index; neighbours at `i ± s` with [`cell_strides`](@ref)`(w)` |
-| [`global_cell_index`](@ref)`(w, J)` | the position of the cell in the whole domain |
-| [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all (a compressed launch can overshoot by one) |
-
-`T` is the index type of the linear arithmetic (`Int32` by default, native on
-GPUs).
-"""
-struct CellWindow{N,C,T<:Integer}
-    first::T                   # storage linear index of the first interior cell
-    strides::NTuple{N,T}       # storage strides of the grid dimensions
-    size::NTuple{N,Int}        # launch size (compressed by two along C for a colour)
-    first_coords::NTuple{N,T}  # storage coordinates of the first interior cell
-    extent::T                  # interior extent along C (zero when C == 0)
-    color::T                   # storage parity of the colour (zero when C == 0)
-    global_offset::NTuple{N,T} # global index minus storage coordinate, per dimension, modulo T
-end
 
 # ---- construction -------------------------------------------------------
 
@@ -68,8 +39,8 @@ end
 
 # The index type must also hold the global index of every cell of the window
 # (`global_cell_index`): the last one is the largest.
-function _check_global_index_type(::Type{T}, ranges::CellRanges) where {T}
-    last_global = Tuple(last(ranges.owned_cells)) .+ ranges.global_offset
+function _check_global_index_type(::Type{T}, ranges::_LoopRanges) where {T}
+    last_global = Tuple(last(_owned_cells(ranges))) .+ ranges.global_offset
     all(<=(typemax(T)), last_global) || throw(ArgumentError(
         "the global cell index $(last_global) of this block does not fit index_type=$T; pass index_type=Int"))
     return nothing
@@ -80,8 +51,8 @@ end
 # the leading axes are ahead of them in the storage and multiply in.
 _field_axis_count((leading, trailing)) = length(leading) + length(trailing)
 
-function _check_storage_ndims(ranges::CellRanges, data, axes)
-    grid = ndims(ranges.owned_cells)
+function _check_storage_ndims(::CellRanges{N}, data, axes) where {N}
+    grid = N
     ndims(data) == grid + _field_axis_count(axes) || throw(ArgumentError(
         "interior_cell_window: the ranges have $grid grid dimensions and the storage $(ndims(data)); " *
         "for an array with field axes build the window from the array or the block, " *
@@ -96,37 +67,30 @@ end
 
 # The compressed dimension as a `Val`: it is in the type of the window. A number
 # is known at run time only; a `Dim(d)` keeps the window type inferred.
-@inline _compressed(cells::CartesianIndices, compressed_dim::Integer) = Val(_check_compressed_dim(cells, Int(compressed_dim)))
-@inline _compressed(cells::CartesianIndices, ::Dim{D}) where {D} = Val(_check_compressed_dim(cells, D))
-@inline function _check_compressed_dim(::CartesianIndices{N}, dim::Int) where {N}
+@inline _compressed(cells::CellRanges, compressed_dim::Integer) = Val(_check_compressed_dim(cells, Int(compressed_dim)))
+@inline _compressed(cells::CellRanges, ::Dim{D}) where {D} = Val(_check_compressed_dim(cells, D))
+@inline function _check_compressed_dim(::CellRanges{N}, dim::Int) where {N}
     1 <= dim <= N ||
         throw(ArgumentError("compressed_dim must be a spatial dimension in 1:$N, got $dim"))
     return dim
 end
 
-# The launch along the compressed dimension `C`: half the cells, rounded up.
-@inline _launch_size(full::NTuple{N,Int}, ::Val{C}) where {N,C} = ntuple(d -> d == C ? cld(full[d], 2) : full[d], Val(N))
-@inline _compressed_extent(full::Tuple, ::Val{0}) = 0
-@inline _compressed_extent(full::Tuple, ::Val{C}) where {C} = full[C]
-
 # `storage_color` is the parity, in storage coordinates, of the cells to visit.
-function _cell_window(compressed::Val{C}, storage_color::Integer, ranges::CellRanges, data::AbstractArray,
-                      axes, ::Type{T}) where {C,T<:Integer}
+# The result is the same ranges in the index type `T`, with the colour and the
+# layout of `data`.
+function _cell_window(::Val{C}, storage_color::Integer, ranges::_LoopRanges{N}, data::AbstractArray,
+                      axes, ::Type{T}) where {C,N,T<:Integer}
     _check_storage_ndims(ranges, data, axes)
     _check_linear_index_type(T, data)
     _check_global_index_type(T, ranges)
-    cells = ranges.owned_cells
-    N = ndims(cells)
-    return CellWindow{N,C,T}(T(_first_entry(data, first(cells), axes)),
-                             _grid_strides(T, data, axes, Val(N)),
-                             _launch_size(size(cells), compressed),
-                             map(T, Tuple(first(cells))),
-                             T(_compressed_extent(size(cells), compressed)),
-                             T(storage_color),
-                             # negative on the first block (minus the halo width), which an
-                             # unsigned type cannot hold: stored modulo `T`, and added back
-                             # with the same wrapping arithmetic
-                             map(o -> o % T, ranges.global_offset))
+    layout = (first=T(_first_entry(data, first(_owned_cells(ranges)), axes)), strides=_grid_strides(T, data, axes, Val(N)))
+    return CellRanges{N,C,T,typeof(ranges.halo),typeof(layout)}(
+        map(T, ranges.first), ranges.extent, ranges.halo,
+        # negative on the first block (minus the halo width), which an unsigned
+        # type cannot hold: stored modulo `T`, and added back with the same
+        # wrapping arithmetic
+        map(o -> o % T, ranges.global_offset),
+        map(T, ranges.first_face), T(storage_color), layout)
 end
 
 """
@@ -134,12 +98,25 @@ end
     interior_cell_window(x, color; compressed_dim=1, index_type=Int32)
     interior_cell_window(ranges, data[, color]; field_axes=((), ()), kwargs...)
 
-The [`CellWindow`](@ref) of the interior cells of `x`, a block of a block loop
-or a single-block halo array: all cells, or one checkerboard `color` (`0`/`1`,
-the **global** parity of the cell, as in [`interior_cells`](@ref)). A coloured
+The [`CellRanges`](@ref) of `x`, a block of a block loop or a single-block halo
+array, set up for a kernel that is launched once per cell (GPU,
+KernelAbstractions): all cells, or one checkerboard `color` (`0`/`1`, the
+**global** parity of the cell, as in [`interior_cells`](@ref)). A coloured
 launch is compressed by two along `compressed_dim` (a free choice: a number, or
-a [`Dim`](@ref), which keeps the type of the window inferred) and its
-kernel checks [`is_cell_inbounds`](@ref).
+a [`Dim`](@ref), which keeps the type of the ranges inferred) and its
+kernel checks [`is_cell_inbounds`](@ref). Launch over `size(w)`.
+
+For a launch index `J`:
+
+| call | gives |
+|---|---|
+| [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index: `s[I]`, `sitevector(s, I)`, geometry |
+| [`cell_linear_index`](@ref)`(w, J)` | the cell as a linear storage index; neighbours at `i ± s` with [`cell_strides`](@ref)`(w)` |
+| [`global_cell_index`](@ref)`(w, J)` | the position of the cell in the whole domain |
+| [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all (a compressed launch can overshoot by one) |
+
+`index_type` is the type of that arithmetic (`Int32` by default, native on
+GPUs).
 
 `index_type` must hold `length` of the storage and the global index of the
 block's last cell (an `ArgumentError` otherwise); it may be unsigned.
@@ -163,18 +140,18 @@ w = interior_cell_window(s, color)            # host, once per colour
         x[i] = ...
     end
 end
-update!(backend)(parent(s), w, m2; ndrange=w.size)
+update!(backend)(parent(s), w, m2; ndrange=size(w))
 ```
 """
-function interior_cell_window(ranges::CellRanges, data::AbstractArray;
+function interior_cell_window(ranges::_LoopRanges, data::AbstractArray;
                               index_type::Type{T}=Int32, field_axes=_no_field_axes) where {T<:Integer}
     return _cell_window(Val(0), 0, ranges, data, field_axes, T)
 end
 
-function interior_cell_window(ranges::CellRanges, data::AbstractArray, color::Integer;
+function interior_cell_window(ranges::_LoopRanges, data::AbstractArray, color::Integer;
                               compressed_dim=1, index_type::Type{T}=Int32,
                               field_axes=_no_field_axes) where {T<:Integer}
-    compressed = _compressed(ranges.owned_cells, compressed_dim)
+    compressed = _compressed(ranges, compressed_dim)
     storage_color = mod(_check_loop_color(color) - _storage_parity(ranges), 2)
     return _cell_window(compressed, storage_color, ranges, data, field_axes, T)
 end
@@ -184,14 +161,19 @@ end
 
 # ---- from a launch index to a cell ---------------------------------------
 
+# The launch: one item per cell, or, for a colour, half the cells along the
+# compressed dimension `C`, rounded up.
+Base.size(w::CellRanges{N,0}) where {N} = w.extent
+Base.size(w::CellRanges{N,C}) where {N,C} = ntuple(d -> d == C ? cld(w.extent[d], 2) : w.extent[d], Val(N))
+
 """
     cell_strides(w)
 
-Storage strides of a [`CellWindow`](@ref): the linear offsets of the nearest
+Storage strides of the ranges of [`interior_cell_window`](@ref): the linear offsets of the nearest
 neighbours, `x[i + sμ]` / `x[i - sμ]` (the linear-index counterpart of
 [`unit_vector`](@ref)).
 """
-@inline cell_strides(w::CellWindow) = w.strides
+@inline cell_strides(w::CellRanges) = w.layout.strides
 
 # `foldl`, not `sum`: `sum` promotes Int32 to Int.
 @inline _dot_tuple(a::NTuple{N,<:Integer}, b::NTuple{N,<:Integer}) where {N} =
@@ -199,13 +181,13 @@ neighbours, `x[i + sμ]` / `x[i - sμ]` (the linear-index counterpart of
 
 # The cell of launch index `J`, as offsets from the first cell in the window's
 # index type. All cells: one step per launch index.
-@inline _cell_offset(::CellWindow{N,0,T}, J::NTuple{N,<:Integer}) where {N,T} =
+@inline _cell_offset(::CellRanges{N,0,T}, J::NTuple{N,<:Integer}) where {N,T} =
     ntuple(d -> T(J[d]) - one(T), Val(N))
 # One colour: two steps per launch index along `C`, then a shift of 0 or 1
 # along `C` so that the coordinates sum to the colour.
-@inline function _cell_offset(w::CellWindow{N,C,T}, J::NTuple{N,<:Integer}) where {N,C,T}
+@inline function _cell_offset(w::CellRanges{N,C,T}, J::NTuple{N,<:Integer}) where {N,C,T}
     off = ntuple(d -> (T(J[d]) - one(T)) * (d == C ? T(2) : one(T)), Val(N))
-    delta = (w.color - foldl(+, w.first_coords) - foldl(+, off)) & one(T)
+    delta = (w.color - foldl(+, w.first) - foldl(+, off)) & one(T)
     return ntuple(d -> off[d] + (d == C ? delta : zero(T)), Val(N))
 end
 
@@ -213,28 +195,28 @@ end
     cell_linear_index(w, J)
 
 Storage **linear** index of the cell at launch index `J` (a tuple or a
-`CartesianIndex`) of a [`CellWindow`](@ref), in the window's index type. Read
+`CartesianIndex`) of the ranges of [`interior_cell_window`](@ref), in the window's index type. Read
 the neighbours at `i ± s` with `s` in [`cell_strides`](@ref)`(w)`.
 """
-@inline cell_linear_index(w::CellWindow{N}, J::NTuple{N,<:Integer}) where {N} =
-    w.first + _dot_tuple(_cell_offset(w, J), w.strides)
-@inline cell_linear_index(w::CellWindow{N}, J::CartesianIndex{N}) where {N} = cell_linear_index(w, Tuple(J))
+@inline cell_linear_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
+    w.layout.first + _dot_tuple(_cell_offset(w, J), w.layout.strides)
+@inline cell_linear_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = cell_linear_index(w, Tuple(J))
 
 """
     cell_coordinates(w, J)
 
-Storage coordinates of the cell at launch index `J` of a [`CellWindow`](@ref),
+Storage coordinates of the cell at launch index `J` of the ranges of [`interior_cell_window`](@ref),
 as a tuple in the window's index type: [`cell_index`](@ref) without the
 conversion to `Int`, for kernels that work in 32-bit integers throughout.
 """
-@inline cell_coordinates(w::CellWindow{N}, J::NTuple{N,<:Integer}) where {N} = map(+, w.first_coords, _cell_offset(w, J))
-@inline cell_coordinates(w::CellWindow{N}, J::CartesianIndex{N}) where {N} = cell_coordinates(w, Tuple(J))
+@inline cell_coordinates(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} = map(+, w.first, _cell_offset(w, J))
+@inline cell_coordinates(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = cell_coordinates(w, Tuple(J))
 
 """
     cell_index(w, J)
 
-Cartesian storage index of the cell at launch index `J` of a
-[`CellWindow`](@ref): a `CartesianIndex` for a `CartesianIndex`, a tuple for a
+Cartesian storage index of the cell at launch index `J` of the ranges of
+[`interior_cell_window`](@ref): a `CartesianIndex` for a `CartesianIndex`, a tuple for a
 tuple. It is what `s[I]`, `sitevector(s, I)`, `unit_vector` offsets and the
 geometry take.
 
@@ -248,25 +230,25 @@ geometry take.
 end
 ```
 """
-@inline cell_index(w::CellWindow{N}, J::NTuple{N,<:Integer}) where {N} = map(Int, cell_coordinates(w, J))
-@inline cell_index(w::CellWindow{N}, J::CartesianIndex{N}) where {N} = CartesianIndex(cell_index(w, Tuple(J)))
+@inline cell_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} = map(Int, cell_coordinates(w, J))
+@inline cell_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = CartesianIndex(cell_index(w, Tuple(J)))
 
 """
     is_cell_inbounds(w, J)
 
-Whether the launch index `J` of a [`CellWindow`](@ref) is a cell of the block.
+Whether the launch index `J` of the ranges of [`interior_cell_window`](@ref) is a cell of the block.
 Always `true` for all cells. A coloured launch is compressed by two and rounded
 up, so with an odd number of cells along the compressed dimension it reaches one
 cell past the interior on half of the rows: guard the kernel body with it.
 """
-@inline is_cell_inbounds(::CellWindow{N,0}, ::NTuple{N,<:Integer}) where {N} = true
-@inline is_cell_inbounds(w::CellWindow{N,C}, J::NTuple{N,<:Integer}) where {N,C} = _cell_offset(w, J)[C] < w.extent
-@inline is_cell_inbounds(w::CellWindow{N}, J::CartesianIndex{N}) where {N} = is_cell_inbounds(w, Tuple(J))
+@inline is_cell_inbounds(::CellRanges{N,0}, ::NTuple{N,<:Integer}) where {N} = true
+@inline is_cell_inbounds(w::CellRanges{N,C,T}, J::NTuple{N,<:Integer}) where {N,C,T} = _cell_offset(w, J)[C] < T(w.extent[C])
+@inline is_cell_inbounds(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = is_cell_inbounds(w, Tuple(J))
 
 """
     global_cell_index(w, J)
 
-**Global** index of the cell at launch index `J` of a [`CellWindow`](@ref): its
+**Global** index of the cell at launch index `J` of the ranges of [`interior_cell_window`](@ref): its
 position in the whole domain, 1-based, the same on every MPI rank (the value of
 [`interior_to_global_index`](@ref) for that cell), as a tuple in the window's
 index type.
@@ -291,6 +273,6 @@ end
 For a coloured window check [`is_cell_inbounds`](@ref) first, as for the cell
 itself.
 """
-@inline global_cell_index(w::CellWindow{N}, J::NTuple{N,<:Integer}) where {N} =
+@inline global_cell_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
     map(+, cell_coordinates(w, J), w.global_offset)
-@inline global_cell_index(w::CellWindow{N}, J::CartesianIndex{N}) where {N} = global_cell_index(w, Tuple(J))
+@inline global_cell_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = global_cell_index(w, Tuple(J))

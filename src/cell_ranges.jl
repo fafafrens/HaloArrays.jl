@@ -1,26 +1,50 @@
 """
     CellRanges(halo)
 
-Precompute Cartesian index ranges for interior-cell loops.
+The cells of one block: which storage indices it owns, where they sit in the
+whole domain, and where its faces start. It is the one description of a block's
+cells, for loops and for launched kernels; functions take it and give the piece
+they need.
+
+| call | gives |
+|---|---|
+| `interior_cells(ranges)` | all interior cells, a `CartesianIndices` |
+| `interior_cells(ranges, color)` | one checkerboard colour, a tuple of strided boxes |
+| `interior_faces(ranges, dim[, color])`, `face_pairs(ranges, dim[, color])` | the faces along `dim` |
+| `unit_vector(ranges[, dim])` | the step from a cell to its neighbour |
+| [`interior_cell_window`](@ref)`(ranges, data[, color])` | the same ranges set up for a launched kernel: `cell_index`, `cell_linear_index`, ... |
 
 For a `MultiHaloArray` the ranges are spatial only. Apply
 them after selecting an individual field.
 
-- `interior_cells(ranges)`: all interior cells.
-- `interior_cells(ranges, color)`: branch-free checkerboard
-  subranges for nearest-neighbor in-place updates.
+The type parameters are the number of grid dimensions `N`, the dimension `C`
+along which a coloured launch is compressed (`0`: all cells) and the index type
+`T` of the arithmetic in a launched kernel (`Int` until
+[`interior_cell_window`](@ref) picks one).
 """
-struct CellRanges{A,Halo,G}
-    owned_cells::A
+struct CellRanges{N,C,T<:Integer,Halo,L}
+    first::NTuple{N,T}           # storage coordinates of the first owned cell
+    extent::NTuple{N,Int}        # owned cells per dimension
     halo::Halo
-    global_offset::G     # global index minus storage coordinate, per dimension, for this rank
-    first_face::G        # lower cell of the first face of this block, per dimension
+    global_offset::NTuple{N,T}   # global index minus storage coordinate, per dimension, for this rank (modulo `T`)
+    first_face::NTuple{N,T}      # lower cell of the first face of this block, per dimension
+    color::T                     # the storage parity of the cells of a coloured launch (`C != 0`)
+    layout::L                    # `nothing`, or `(first, strides)` of one storage array: linear indices in a kernel
 end
+# The ranges of a loop: all cells, no storage layout.
+const _LoopRanges{N,Halo} = CellRanges{N,0,Int,Halo,Nothing}
+
 # A whole block owns the face below its first cell (it scatters into a ghost).
 # A chunk of a block does not along the dimension it is cut: that face belongs
 # to the chunk below, so the chunks together visit every face once.
 CellRanges(indices::CartesianIndices, halo, global_offset) =
     CellRanges(indices, halo, global_offset, map(r -> first(r) - 1, indices.indices))
+CellRanges(indices::CartesianIndices{N}, halo, global_offset, first_face) where {N} =
+    CellRanges{N,0,Int,typeof(halo),Nothing}(Tuple(first(indices)), size(indices), halo, global_offset, first_face, 0, nothing)
+
+# The owned cells as one box, whatever the ranges are set up for.
+@inline _owned_cells(r::CellRanges{N}) where {N} =
+    CartesianIndices(ntuple(d -> Int(r.first[d]):(Int(r.first[d]) + r.extent[d] - 1), Val(N)))
 
 # Chunk `b` of `n` of a range: contiguous, in order, together the whole range.
 @inline _chunk_rows(rows::AbstractUnitRange, b::Integer, n::Integer) =
@@ -28,8 +52,8 @@ CellRanges(indices::CartesianIndices, halo, global_offset) =
 
 # Chunk `b` of `n` of the cells of a block, cut along the LAST grid dimension:
 # contiguous in storage, and the inner loops keep their length.
-@inline function _cell_chunk(cells::CellRanges, b::Integer, n::Integer)
-    ranges = cells.owned_cells.indices
+@inline function _cell_chunk(cells::_LoopRanges, b::Integer, n::Integer)
+    ranges = _owned_cells(cells).indices
     rows = _chunk_rows(last(ranges), b, n)
     owned = CartesianIndices((Base.front(ranges)..., rows))
     first_face = (Base.front(cells.first_face)..., b == 1 ? last(cells.first_face) : first(rows))
@@ -50,9 +74,12 @@ end
 """
     interior_cells(ranges)
 
-Return the interior-cell Cartesian index range.
+Return the interior-cell Cartesian index range. Ranges set up for one colour
+([`interior_cell_window`](@ref) with a colour) give the strided boxes of that
+colour, as `interior_cells(ranges, color)` does.
 """
-interior_cells(ranges::CellRanges) = ranges.owned_cells
+interior_cells(ranges::CellRanges{N,0}) where {N} = _owned_cells(ranges)
+interior_cells(ranges::CellRanges) = map(CartesianIndices, _parity_boxes(_owned_cells(ranges).indices, Int(ranges.color)))
 
 # ---- colours ------------------------------------------------------------
 
@@ -77,7 +104,7 @@ end
 # A cell's colour is its GLOBAL parity `mod(sum(global_index), 2)`: the same
 # across chunks and ranks. In storage coordinates that is the colour shifted
 # by the parity of the block's offset.
-@inline _storage_parity(ranges::CellRanges) = mod(sum(ranges.global_offset), 2)
+@inline _storage_parity(ranges::_LoopRanges) = mod(sum(ranges.global_offset), 2)
 
 """
     interior_cells(ranges, color)
@@ -87,5 +114,5 @@ of the interior cells. Colors are `0` and `1`, chosen by the cell's **global**
 parity `mod(sum(global_index), 2)`, so the coloring is consistent across
 chunk and rank boundaries.
 """
-interior_cells(ranges::CellRanges, color::Integer) =
-    map(CartesianIndices, _parity_boxes(ranges.owned_cells.indices, _check_loop_color(color) - _storage_parity(ranges)))
+interior_cells(ranges::_LoopRanges, color::Integer) =
+    map(CartesianIndices, _parity_boxes(_owned_cells(ranges).indices, _check_loop_color(color) - _storage_parity(ranges)))

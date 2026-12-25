@@ -46,16 +46,15 @@ end
     # the drivers a thread backend implements are internal
     @test isdefined(HaloArrays, :foreach_chunk) && isdefined(HaloArrays, :mapreduce_chunk)
     @test isdisjoint(names(HaloArrays), (:foreach_chunk, :mapreduce_chunk))
-    # one window type for launched kernels: the face windows, the Cartesian
-    # checkerboard and the separate linear window are gone
+    # one description of the cells of a block, for loops, faces and launched kernels
     window_names = (Symbol("Face", "Window"), Symbol("Face", "Checkerboard"), Symbol("Cell", "Checkerboard"),
-                    Symbol("Linear", "CellWindow"), Symbol("linear_", "cell_window"), Symbol("interior_face", "_window"),
+                    Symbol("Linear", "CellWindow"), Symbol("Cell", "Window"), Symbol("Face", "Ranges"), Symbol("linear_", "cell_window"), Symbol("interior_face", "_window"),
                     :face_pair, :is_cell_index_inbounds, :is_cell_linear_index_inbounds)
     @test !any(name -> isdefined(HaloArrays, name), window_names)
-    @test issubset((:CellWindow, :interior_cell_window, :cell_index, :cell_linear_index, :cell_strides,
+    @test issubset((:CellRanges, :interior_cell_window, :cell_index, :cell_linear_index, :cell_strides,
                     :cell_coordinates, :global_cell_index, :is_cell_inbounds, :face_pairs, :interior_faces,
                     :interior_cells), names(HaloArrays))
-    @test fieldnames(CellWindow) == (:first, :strides, :size, :first_coords, :extent, :color, :global_offset)
+    @test fieldnames(CellRanges) == (:first, :extent, :halo, :global_offset, :first_face, :color, :layout)
     @test_throws MethodError interior_cell_window(CellRanges(ha))   # by hand: the ranges and the storage
     # no tile argument is left on the per-array queries
     @test_throws MethodError CellRanges(ha, 1)

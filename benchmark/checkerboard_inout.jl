@@ -78,7 +78,7 @@ if HAS_METAL
     @eval begin
         const KA = KernelAbstractions
 
-        @kernel function gpu_inplace!(u, region::CellWindow{2})
+        @kernel function gpu_inplace!(u, region::CellRanges{2})
             J = @index(Global, NTuple)
             if is_cell_inbounds(region, J)
                 i, j = cell_index(region, J)
@@ -86,7 +86,7 @@ if HAS_METAL
             end
         end
 
-        @kernel function gpu_outplace!(un, u, region::CellWindow{2})
+        @kernel function gpu_outplace!(un, u, region::CellRanges{2})
             J = @index(Global, NTuple)
             if is_cell_inbounds(region, J)
                 i, j = cell_index(region, J)
@@ -94,7 +94,7 @@ if HAS_METAL
             end
         end
 
-        @kernel function gpu_jacobi!(un, u, region::CellWindow{2})
+        @kernel function gpu_jacobi!(un, u, region::CellRanges{2})
             i, j = cell_index(region, @index(Global, NTuple))
             @inbounds un[i, j] = 0.25f0 * (u[i-1, j] + u[i+1, j] + u[i, j-1] + u[i, j+1])
         end
@@ -145,9 +145,9 @@ function run_metal(rows, n; steps, samples, warmups)
     full = interior_cell_window(halo)
     ki = gpu_inplace!(backend); ko = gpu_outplace!(backend); kj = gpu_jacobi!(backend)
 
-    ti = time_median(() -> (ki(u, cb0; ndrange = cb0.size); ki(u, cb1; ndrange = cb1.size)), sync!; steps, samples, warmups)
-    to = time_median(() -> (ko(un, u, cb0; ndrange = cb0.size); ko(un, u, cb1; ndrange = cb1.size)), sync!; steps, samples, warmups)
-    tj = time_median(() -> kj(un, u, full; ndrange = full.size), sync!; steps, samples, warmups)
+    ti = time_median(() -> (ki(u, cb0; ndrange = size(cb0)); ki(u, cb1; ndrange = size(cb1))), sync!; steps, samples, warmups)
+    to = time_median(() -> (ko(un, u, cb0; ndrange = size(cb0)); ko(un, u, cb1; ndrange = size(cb1))), sync!; steps, samples, warmups)
+    tj = time_median(() -> kj(un, u, full; ndrange = size(full)), sync!; steps, samples, warmups)
     @printf("GPU  %5d²  inplace %6.0f | outplace %6.0f (%.2fx) | jacobi-1launch %6.0f (%.2fx)  Mcell/s\n",
         n, mcell(n, ti), mcell(n, to), ti / to, mcell(n, tj), ti / tj)
     meta = Dict{String,Any}("size" => "$(n)x$(n)", "backend" => "metal")

@@ -26,8 +26,8 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | `eltype(b)` | the element type of the cells (the common type of the fields of a collection) |
 | `field_axes(b)` | the lengths of the field axes of the array, `(leading, trailing)`; a component is then `b[m, I]` or `b[I, m]` |
 | `parent(b)` | the storage itself |
-| `interior_cell_window(b[, color])` | the [`CellWindow`](@ref) of the block, for a launched (GPU) kernel; the ranges above are indexed there, `face_pairs(b, dim)[J]` |
-| `CellRanges(b)`, `FaceRanges(b)` | the ranges themselves |
+| `interior_cell_window(b[, color])` | the ranges of the block set up for a launched (GPU) kernel; the ranges above are indexed there, `face_pairs(b, dim)[J]` |
+| `CellRanges(b)` | the ranges themselves |
 
 Blocks of the arrays passed to one `foreach_block` call share their ranges, so
 an index taken from one block addresses the same cell in the others.
@@ -65,16 +65,14 @@ _storage_eltype(::Type{F}) where {F<:_FieldStorages} = promote_type(map(_storage
 @generated _block_eltype(::Type{S}) where {S} = _storage_eltype(S)
 Base.eltype(::Type{<:HaloBlock{S}}) where {S} = _block_eltype(S)
 
-FaceRanges(b::HaloBlock) = FaceRanges(_cells(b))
-
 # (`color...` is no colour or one)
 interior_cells(b::HaloBlock, color::Integer...) = interior_cells(_cells(b), color...)
-interior_faces(b::HaloBlock, dim::Union{Int,Dim}, color::Integer...) = interior_faces(FaceRanges(b), dim, color...)
+interior_faces(b::HaloBlock, dim::Union{Int,Dim}, color::Integer...) = interior_faces(_cells(b), dim, color...)
 
 # The interior of a single-array block as one array: for work that is not cell
 # by cell (a broadcast, a BLAS call, a reduction of Base).
 # (per storage dimension: the whole of a field axis, the owned cells of the grid)
-@inline _interior_range(b::HaloBlock) = _with_field_axes(_cells(b).owned_cells.indices, map(l -> map(Base.OneTo, l), field_axes(b)))
+@inline _interior_range(b::HaloBlock) = _with_field_axes(_owned_cells(_cells(b)).indices, map(l -> map(Base.OneTo, l), field_axes(b)))
 @inline _with_field_axes(spatial::Tuple, (leading, trailing)::Tuple{Tuple,Tuple}) = (leading..., spatial..., trailing...)
 # How many leading field axes the storage has, as a constant of the block type.
 @inline _leading_dims(b::HaloBlock) = Val(length(field_axes(b)[1]))
@@ -87,7 +85,7 @@ interior_faces(b::HaloBlock, dim::Union{Int,Dim}, color::Integer...) = interior_
 @inline _first_array(fields::_FieldStorages) = _first_array(first(fields))
 
 # The number of spatial dimensions is in the type of the block's ranges.
-@inline _spatial_ndims(::HaloBlock{S,<:CellRanges{<:CartesianIndices{N}}}) where {S,N} = N
+@inline _spatial_ndims(::HaloBlock{S,<:CellRanges{N}}) where {S,N} = N
 @inline unit_vector(b::HaloBlock, dim::Int) = unit_vector(Val(_spatial_ndims(b)), dim)
 
 """

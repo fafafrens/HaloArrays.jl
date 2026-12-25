@@ -80,7 +80,7 @@ end
 # ─── Metropolis update ───────────────────────────────────────────────────────
 
 @inline function su2_counter_2d(
-        region::CellWindow{2},
+        region::CellRanges{2},
         J::NTuple{2, <:Integer},
         nx::UInt64,
         sweep::UInt32,
@@ -117,7 +117,7 @@ end
 # direction, `eμ` and `eν` the steps to the neighbouring cells.
 @kernel function su2_metropolis_kernel!(
         Uμ, Uν,
-        region::CellWindow{2},
+        region::CellRanges{2},
         eμ::CartesianIndex{2}, eν::CartesianIndex{2},
         params::SU2WilsonParams{Float32},
         nx::UInt64,
@@ -168,7 +168,7 @@ function su2_wilson_sweep!(
         foreach_block(U) do s
             links = (s.x, s.y)                                    # blocks, indexed by direction
             region = interior_cell_window(s, color; compressed_dim = 2)
-            any(iszero, region.size) || kernel!(
+            any(iszero, size(region)) || kernel!(
                 links[μ], links[ν],
                 region,
                 unit_vector(s, μ), unit_vector(s, ν),
@@ -178,7 +178,7 @@ function su2_wilson_sweep!(
                 UInt32(sweep),
                 UInt32(color),
                 UInt32(μ);
-                ndrange = region.size,
+                ndrange = size(region),
             )
         end
     end

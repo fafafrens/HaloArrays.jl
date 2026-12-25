@@ -57,7 +57,7 @@ end
         phi,
         rand_proposal,
         rand_accept,
-        region::CellWindow{2},
+        region::CellRanges{2},
         params::Phi4Params{Float32},
     )
     # J is the compact launch index.
@@ -124,8 +124,8 @@ end
 function make_random_buffers(phi)
     region0 = interior_cell_window(phi, 0; compressed_dim = 2)
 
-    proposal = Metal.zeros(Float32, region0.size...)
-    accept = Metal.zeros(Float32, region0.size...)
+    proposal = Metal.zeros(Float32, size(region0)...)
+    accept = Metal.zeros(Float32, size(region0)...)
 
     return RandomBuffers(proposal, accept)
 end
@@ -161,7 +161,7 @@ function phi4_sweep!(kernel!, backend, phi, params, buffers::RandomBuffers)
                 buffers.accept,
                 region,
                 params;
-                ndrange = region.size,
+                ndrange = size(region),
             )
         end
     end

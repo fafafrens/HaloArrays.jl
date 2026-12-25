@@ -347,8 +347,9 @@ end
 
 Two things a range cannot give a kernel: one colour of the cells in a single
 launch, and the linear storage index of a cell. Both come from the
-[`CellWindow`](@ref) of the block, [`interior_cell_window`](@ref)`(s[, color])`:
-an isbits struct with the launch `size` to pass as `ndrange`. For a launch
+[`CellRanges`](@ref) of the block set up for a kernel, [`interior_cell_window`](@ref)`(s[, color])`:
+the same isbits struct a loop uses, with a colour, an index type and the layout
+of the storage; pass `size(w)` as `ndrange`. For a launch
 index `J` from `@index(Global, NTuple)` or `@index(Global, Cartesian)`:
 
 | call | gives |
@@ -381,7 +382,7 @@ end
 for color in (0, 1)
     foreach_block(u, rhs) do s, f
         w = interior_cell_window(s, color)
-        red_black!(backend, (16, 16))(s, w, unit_vector(s), h2, f; ndrange=w.size)
+        red_black!(backend, (16, 16))(s, w, unit_vector(s), h2, f; ndrange=size(w))
     end
     synchronize_halo!(u)
 end
@@ -416,7 +417,7 @@ nearest-neighbour stencils in 4-D.
 end
 foreach_block(u) do s
     w = interior_cell_window(s, color)
-    update!(backend)(parent(s), w, m2; ndrange=w.size)    # the kernel indexes the plain array
+    update!(backend)(parent(s), w, m2; ndrange=size(w))    # the kernel indexes the plain array
 end
 ```
 
@@ -475,8 +476,8 @@ the calls and the `alloca`s.
 
 A block is two things you can also take yourself: the storage, `parent(u)`
 (for a collection [`field_storages`](@ref)`(state)`, the named tuple of the
-arrays of its fields), and its ranges, [`CellRanges`](@ref)`(u)` and [`FaceRanges`](@ref)`(u)`.
-`parent(s)`, `CellRanges(s)` and `FaceRanges(s)` return them from a block.
+arrays of its fields), and its ranges, [`CellRanges`](@ref)`(u)`.
+`parent(s)` and `CellRanges(s)` return them from a block.
 Every helper of this page takes the ranges where it takes a block
 (`interior_cells(cr)`, `interior_faces(fr, d)`, `face_pairs(fr, d)`,
 `interior_cell_window(cr, parent(u))`), and the site accessors take the storage

@@ -61,14 +61,14 @@ _mpi_width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_h
         # all cells once, then the two colours through each index of the window
         foreach_block(u) do b
             all_cells = interior_cell_window(b)
-            @test all(J -> b[cell_index(all_cells, J)] == f(Tuple(global_cell_index(all_cells, J))), CartesianIndices(all_cells.size))
+            @test all(J -> b[cell_index(all_cells, J)] == f(Tuple(global_cell_index(all_cells, J))), CartesianIndices(size(all_cells)))
             for color in 0:1
                 cw = interior_cell_window(b, color)
-                for J in CartesianIndices(cw.size)
+                for J in CartesianIndices(size(cw))
                     is_cell_inbounds(cw, J) && (b[cell_index(cw, J)] += 1)
                 end
                 lw = interior_cell_window(b, color; compressed_dim=N)
-                for J in CartesianIndices(lw.size)
+                for J in CartesianIndices(size(lw))
                     is_cell_inbounds(lw, Tuple(J)) && (b[cell_linear_index(lw, Tuple(J))] += 1)
                 end
             end

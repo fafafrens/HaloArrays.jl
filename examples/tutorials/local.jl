@@ -124,7 +124,7 @@ du_explicit = centred_difference_explicit!(similar(u), u)
 println("centred difference (explicit form) : ", collect(interior_view(du_explicit)))
 
 # The ranges themselves.  CellRanges names the cell-centred loops (all cells,
-# or one checkerboard colour for Gauss-Seidel sweeps); FaceRanges names the
+# or one checkerboard colour for Gauss-Seidel sweeps); CellRanges names the
 # finite-volume flux loops: interior_faces lists the lower cell of every face
 # of the block, boundary faces included.  A block gives the same ranges:
 # interior_cells(b, color), interior_faces(b, dim).
@@ -133,7 +133,7 @@ println("interior cells  : ", collect(interior_cells(cr)))
 println("checkerboard : ", collect.(interior_cells(cr, 0)),
         " / ", collect.(interior_cells(cr, 1)))
 
-fr = FaceRanges(u)
+fr = CellRanges(u)
 println("interior faces (boundary + internal): ", collect(interior_faces(fr, 1)))
 
 # ============================================================

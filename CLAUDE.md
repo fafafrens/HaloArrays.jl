@@ -21,9 +21,9 @@ src/multihaloarray.jl        MultiHaloArray   (named fields), the one collection
 src/field_access.jl          siteview / sitevector / field_storages
 src/boundary.jl              boundary conditions as per-cell rules bc(u, k)
 src/halo_exchange.jl         synchronize_halo!, halo_exchange!, split start/finish
-src/cell_ranges.jl, face_ranges.jl                    CellRanges, FaceRanges
+src/cell_ranges.jl, face_ranges.jl                    CellRanges: the cells and faces of a block
 src/block.jl                 HaloBlock, foreach_block, mapreduce_block: one kernel per block
-src/cell_kernel_windows.jl    CellWindow: one colour / linear indices in launched kernels
+src/cell_kernel_windows.jl    the same ranges in launched kernels: one colour, linear indices
 src/interior_broadcast*.jl   broadcast over the interior
 src/reduction.jl             global reductions (no `dims=`)
 src/vector_space.jl          BLAS-1 (broadcasts), dot/norm, dots!
@@ -192,7 +192,7 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | `storage_size(u)`, `parent(u)` | padded backing array |
 | `interior_range(u)` | owned cells in storage coordinates |
 | `halo_width(u)` (tuple), `halo_width(u, d)`, `unit_vector(u, d)` | stencil offsets |
-| `parent(u)`, `CellRanges(u)`, `FaceRanges(u)` | storage and ranges of the block, by hand |
+| `parent(u)`, `CellRanges(u)` | storage and ranges of the block, by hand |
 | `fill_from_global_indices!(f, u)` | initialise from a function of the global index |
 | `interior_to_global_index` | conversion |
 | `field_storages(s)`, `siteview`, `sitevector` | multi-field access at a cell: `sitevector(block, I)` in a kernel, `sitevector(u, I)` on the state |
@@ -228,10 +228,10 @@ Finite volume: `for (IL, IR) in face_pairs(s, dim)`, reading and scattering
 all fields with `sitevector(s, IL)` / `siteview(d, IL) .-= F`. GPU and coloured
 sweeps: in a launched kernel the ranges are indexed with the launch index
 (`interior_cells(s)[J]`, `face_pairs(s, dim, color)[J]`); one colour of the cells
-and linear indices come from the one `CellWindow`, `interior_cell_window(s[, color])`,
+and linear indices come from the one `CellRanges`, `interior_cell_window(s[, color])`,
 with `cell_index`, `cell_linear_index`, `cell_strides`, `is_cell_inbounds(w, J)`
 (see `docs/src/loops.md`).
-By hand, without chunks: `parent(u)`, `CellRanges(u)`, `FaceRanges(u)`; new code does not start there.
+By hand, without chunks: `parent(u)`, `CellRanges(u)`; new code does not start there.
 Geometry: `cell_geometry`, `Cartesian`/`Polar`/`Cylindrical`/`Spherical`,
 `UniformAxis`/`EdgeAxis`, `cell_center`, `cell_volume`, `face_area`.
 

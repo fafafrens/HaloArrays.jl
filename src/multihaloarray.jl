@@ -198,7 +198,7 @@ use [`field_storages`](@ref).
 The raw padded backing array of every field — `parent` pushed down to the
 leaves — as a `NamedTuple` under the field names. Index these
 with **storage** indices (ghost-inclusive), e.g. over [`interior_range`](@ref)
-or a [`FaceRanges`](@ref) sweep. Contrast `parent` (the field container) and
+or a [`CellRanges`](@ref) sweep. Contrast `parent` (the field container) and
 [`interior_view`](@ref) (ghost-free views). A nested collection gives nested
 containers, one level per collection, down to the leaf storages.
 A single array gives its `parent`. This is the storage a block holds:

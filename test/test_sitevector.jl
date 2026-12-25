@@ -131,7 +131,7 @@ end
         @test sitevector(field_storages(c), I) === sitevector(c, I)
 
         # A linear storage index addresses the same site (the form for a
-        # linear-index `CellWindow` kernel: one offset per cell, neighbours at i ± stride).
+        # linear-index `CellRanges` kernel: one offset per cell, neighbours at i ± stride).
         s1 = s
         lin = LinearIndices(s1.a)
         for Ic in interior_cells(CellRanges(t))
@@ -192,7 +192,7 @@ end
     @testset "static writes into a site: one store per field, any field count" begin
         # A face scatter in the natural form, on the halo arrays themselves.
         function scatter!(du, u, a)
-            fr = FaceRanges(u)
+            fr = CellRanges(u)
             e = unit_vector(fr, 1)
             @inbounds for IL in interior_faces(fr, 1)
                 IR = IL + e
@@ -222,7 +222,7 @@ end
             foreach(f -> fill!(parent(f), 0.0), eachfield(dx)); foreach(f -> fill!(parent(f), 0.0), eachfield(dt))
             scatter!(dx, x, 0.5); scatter_block!(dt, x, 0.5)
             # reference: per-field loops on the padded arrays
-            fr = FaceRanges(x); e = unit_vector(fr, 1)
+            fr = CellRanges(x); e = unit_vector(fr, 1)
             for (f, df) in zip(eachfield(x), eachfield(dx))
                 ref = zero(parent(f))
                 for IL in interior_faces(fr, 1)
