@@ -4,6 +4,8 @@ using HaloArrays
 using LinearAlgebra
 using StaticArrays
 
+_width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))   # measured behind a function: `u` is inferred
+
 # A different halo width per dimension, and width 0, on a LocalHaloArray.
 # The reference is an array as wide as the widest dimension everywhere: the
 # cells the two arrays share must agree after a halo refresh.
@@ -35,7 +37,7 @@ using StaticArrays
         end
         @test interior_view(u) == interior_view(r) == [f(Tuple(I)) for I in CartesianIndices(sz)]   # the refresh leaves the interior alone
         @test u[ntuple(_ -> 2, N)...] == f(ntuple(_ -> 2, N))
-        @test (@allocated synchronize_halo!(u)) == 0
+        @test _width_sync_allocations(u) == 0
 
         v = similar(u); v .= 2 .* u .+ 1
         @test halo_width(v) === w && sum(v) ≈ 2sum(u) + length(u)
@@ -157,7 +159,6 @@ end
 
 # Measured behind a function: at test scope `u` has no inferred type here (the
 # cases differ in dimension), and Julia 1.10 counts the dynamic call.
-_width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))
 
 # The same in chunks. The reference is the same array in one chunk: the two
 # have the same storage, so a refresh must leave them equal ghosts and all.
@@ -302,7 +303,7 @@ end
             count(d -> !(w[d] < I[d] <= w[d] + size(u, d)), 1:3) <= 1 || return true
             parent(u)[I] == parent(r)[I]
         end
-        @test (@allocated synchronize_halo!(u)) == 0
+        @test _width_sync_allocations(u) == 0
         @test sum(u) ≈ sum(r) && gather_haloarray(u) == interior_view(r)
     end
 end

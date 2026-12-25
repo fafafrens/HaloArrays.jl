@@ -4,6 +4,8 @@ using StaticArrays
 
 # The rule contract: a boundary condition is `bc(u, k)` for one ghost cell.
 
+_rule_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))   # measured behind a function: `u` is inferred
+
 struct DirichletRule{T} <: AbstractBoundaryCondition
     value::T
 end
@@ -180,7 +182,6 @@ end
         u = LocalHaloArray(Float64, (16, 16), 2;
                 boundary_condition = ((Mirror(-1), Extrapolation(2)), (DirichletRule(1.0), (u, k) -> u(0) + k)))
         interior_view(u) .= 1.0
-        synchronize_halo!(u)
-        @test (@allocated synchronize_halo!(u)) == 0
+        @test _rule_sync_allocations(u) == 0
     end
 end

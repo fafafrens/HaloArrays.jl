@@ -213,3 +213,87 @@ end
     s = MultiHaloArray(LocalHaloArray, Float32, (8, 8), 1; fields=(:a, :b), boundary_condition=:periodic, chunks=2)
     @test all(f -> HaloArrays._block_count(f) == 1, HaloArrays.eachfield(adapt(JLArray, s)))
 end
+
+# Kernels a user writes on the blocks of `foreach_block`, launched on device
+# storage (JLArrays) and compared with the same loops on the host.
+@kernel function _ka_update!(d, s, cells)
+    I = cells[@index(Global, Cartesian)]
+    @inbounds siteview(d, I) .= 2 .* sitevector(s, I) .+ 1
+end
+@kernel function _ka_scatter!(d, s, pairs)
+    IL, IR = pairs[@index(Global, Cartesian)]
+    F = sitevector(s, IR) - sitevector(s, IL)
+    @inbounds siteview(d, IL) .-= F
+    @inbounds siteview(d, IR) .+= F
+end
+@kernel function _ka_red_black!(s, w, e)
+    J = @index(Global, Cartesian)
+    if is_cell_inbounds(w, J)
+        I = cell_index(w, J)
+        @inbounds s[I] = 0.25f0 * (s[I + e[1]] + s[I - e[1]] + s[I + e[2]] + s[I - e[2]])
+    end
+end
+@kernel function _ka_red_black_linear!(x, w)
+    J = @index(Global, NTuple)
+    if is_cell_inbounds(w, J)
+        i = cell_linear_index(w, J)
+        st = cell_strides(w)
+        @inbounds x[i] = 0.25f0 * (x[i + st[1]] + x[i - st[1]] + x[i + st[2]] + x[i - st[2]])
+    end
+end
+
+@testset "KernelAbstractions: kernels launched on the blocks of a device array" begin
+    init(I) = (Float32(I[1] + 10I[2]), Float32(sin(I[1]) * I[2]), 1.0f0)
+    host = MultiHaloArray(LocalHaloArray, Float32, (9, 8), 1; fields=(:a, :b, :c), boundary_condition=:periodic)
+    fill_from_global_indices!(init, host); synchronize_halo!(host)
+    dev = adapt(JLArray, host)
+    backend = KA.get_backend(parent(dev.a))
+    same(x, y) = all(k -> Array(interior_view(x[k])) ≈ interior_view(y[k]), 1:3)
+
+    # every cell: the range of the block indexed with the launch index
+    dhost, ddev = similar(host), similar(dev)
+    foreach_block(dhost, host) do d, s
+        for I in interior_cells(s)
+            siteview(d, I) .= 2 .* sitevector(s, I) .+ 1
+        end
+    end
+    foreach_block(ddev, dev) do d, s
+        cells = interior_cells(s)
+        _ka_update!(backend)(d, s, cells; ndrange=size(cells))
+    end
+    @test same(ddev, dhost)
+
+    # a face scatter by colour: `face_pairs(s, dim, color)[J]`
+    fill!(dhost, 0); fill!(ddev, 0)
+    for dim in 1:2, color in 0:1
+        foreach_block(dhost, host) do d, s
+            for (IL, IR) in face_pairs(s, dim, color)
+                F = sitevector(s, IR) - sitevector(s, IL)
+                siteview(d, IL) .-= F
+                siteview(d, IR) .+= F
+            end
+        end
+        foreach_block(ddev, dev) do d, s
+            pairs = face_pairs(s, dim, color)
+            _ka_scatter!(backend)(d, s, pairs; ndrange=size(pairs))
+        end
+    end
+    @test same(ddev, dhost)
+
+    # one colour of the cells in one launch: the window, Cartesian and linear index
+    for linear in (false, true), color in 0:1
+        a, g = copy(host.a), copy(dev.a)
+        foreach_block(a) do s
+            e = unit_vector(s)
+            for cells in interior_cells(s, color), I in cells
+                s[I] = 0.25f0 * (s[I + e[1]] + s[I - e[1]] + s[I + e[2]] + s[I - e[2]])
+            end
+        end
+        foreach_block(g) do s
+            w = interior_cell_window(s, color)
+            linear ? _ka_red_black_linear!(backend)(parent(s), w; ndrange=w.size) :
+                     _ka_red_black!(backend)(s, w, unit_vector(s); ndrange=w.size)
+        end
+        @test Array(parent(g)) ≈ parent(a)
+    end
+end

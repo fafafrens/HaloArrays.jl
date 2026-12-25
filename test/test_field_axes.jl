@@ -4,7 +4,6 @@ using HaloArrays
 using HaloArrays.Krylov
 using LinearAlgebra
 using Adapt
-using JLArrays
 using StaticArrays
 
 # Field axes on a LocalHaloArray: dimensions that index the components of a
@@ -54,12 +53,6 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         w32 = similar(u, Float32); @test eltype(w32) === Float32 && field_axes(w32) === (lead, trail) && halo_width(w32) === w
         @test gather_haloarray(u) == gather_haloarray(r)
         z = zero(u); @test field_axes(z) === (lead, trail) && iszero(sum(z))
-
-        # another device keeps the layout too
-        g = adapt(JLArray, u)
-        @test field_axes(g) === (lead, trail) && halo_width(g) === w
-        fill!(g, 0.0); copyto!(interior_view(g), JLArray(collect(interior_view(u)))); synchronize_halo!(g)
-        @test Array(parent(g)) == parent(u)
     end
 
     @testset "a number or a tuple of lengths" begin

@@ -1,6 +1,7 @@
 using HDF5
 using Test
 using HaloArrays
+using StaticArrays
 
 _h5(name) = joinpath(tempdir(), "haloarrays_$(name)_$(getpid()).h5")
 _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
@@ -130,6 +131,34 @@ _read(path, dset) = h5open(path, "r") do fid; read(fid[dset]); end
         append_haloarray!(path, "u", u)
         A = _read(path, "u")
         @test size(A) == (2, 6, 5) && A[2, :, :] == interior_view(u) && 2 .* A[1, :, :] == interior_view(u)
+        rm(path; force=true)
+    end
+
+    @testset "field axes: the dataset has the layout of the array" begin
+        path = _h5("field_axes"); rm(path; force=true)
+        for (name, axes, shape) in (("lead", (; leading_axes=3), (3, 6, 5)), ("trail", (; trailing_axes=2), (6, 5, 2)),
+                                    ("both", (; leading_axes=3, trailing_axes=2), (3, 6, 5, 2)))
+            u = LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:periodic, axes...)
+            fill_from_global_indices!(I -> Float64(sum(I .* (1, 10, 100, 1000)[1:length(I)])), u)
+            append_haloarray!(path, name, u)
+            u .= 2 .* u
+            append_haloarray!(path, name, u)
+            A = _read(path, name)
+            @test size(A) == (2, shape...)
+            @test selectdim(A, 1, 2) == interior_view(u) && 2 .* selectdim(A, 1, 1) == interior_view(u)
+        end
+        rm(path; force=true)
+    end
+
+    @testset "static cells: one compound value per cell" begin
+        path = _h5("static_cells"); rm(path; force=true)
+        u = LocalHaloArray(SVector{3,Float64}, (6, 5), 1; boundary_condition=:periodic)
+        fill_from_global_indices!(I -> SVector(1.0 * I[1], 2.0 * I[2], 3.0), u)
+        append_haloarray!(path, "u", u)
+        append_haloarray!(path, "u", u)
+        A = _read(path, "u")
+        @test size(A) == (2, 6, 5)
+        @test all(I -> SVector(values(A[2, I].data)...) == interior_view(u)[I], CartesianIndices((6, 5)))
         rm(path; force=true)
     end
 end

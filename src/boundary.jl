@@ -405,12 +405,15 @@ writing a coupled boundary condition that reads/writes every field.
     is_physical_boundary(field, Side(s), Dim(d)) -> Bool
     is_physical_boundary(state::AbstractHaloCollection, Side(s), Dim(d)) -> Bool
 
-Whether the `(side, dim)` face is a real domain edge (no MPI neighbour) rather
-than an interior rank face. Always `true` for [`LocalHaloArray`](@ref). For a
-collection, delegates to its first field. Use it to apply a physical boundary
-condition only where one belongs.
+Whether the `(side, dim)` face is an edge of the domain: not a face shared
+with another rank and not a periodic face, whose ghosts are the cells of the
+opposite side. For a collection, delegates to its first field. Use it to apply
+a physical boundary condition only where one belongs.
 """
-@inline is_physical_boundary(::LocalHaloArray, ::Side, ::Dim) = true
+@inline is_physical_boundary(halo::LocalHaloArray, ::Side{S}, ::Dim{D}) where {S,D} =
+    _is_domain_edge(halo.boundary_condition[D][S])
+@inline _is_domain_edge(::Periodic) = false
+@inline _is_domain_edge(bc) = true
 @inline is_physical_boundary(halo::HaloArray, s::Side, d::Dim) = !_has_neighbor(halo, s, d)
 @inline is_physical_boundary(state::AbstractHaloCollection, s::Side, d::Dim) =
     is_physical_boundary(first(eachfield(state)), s, d)
@@ -440,7 +443,8 @@ end
 ```
 
 The **two-argument** driver dispatches your method on every *physical* boundary
-([`is_physical_boundary`](@ref)) — under MPI it skips interior rank faces.
+([`is_physical_boundary`](@ref)): it skips periodic faces and, under MPI,
+the faces shared with another rank.
 The spatial dimension is taken from the collection's type
 (`AbstractHaloCollection{T,N,S}`), so the loop unrolls and the call is
 allocation-free. Mark the coupled edges [`NoBoundaryCondition`](@ref) so
