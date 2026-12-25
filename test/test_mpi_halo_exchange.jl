@@ -602,3 +602,39 @@ end
     @test parent(ha)[1] == 2.0 && parent(ha)[end] == 2.0
     @test_throws ArgumentError finish_halo_exchange!(ha)     # finished: nothing in progress
 end
+
+# The coupled-condition driver fills the faces at the edge of the domain and
+# leaves alone the faces shared with another rank and the periodic ones.
+struct _MPISwapBC <: AbstractCoupledBoundaryCondition end
+function HaloArrays.apply_coupled_bc!(::_MPISwapBC, state, s::Side, d::Dim)
+    a, b = eachfield(state)
+    ghost_view(a, s, d) .= edge_view(b, s, d)
+    ghost_view(b, s, d) .= edge_view(a, s, d)
+    return nothing
+end
+
+@testset "a coupled condition fills the domain edges only" begin
+    comm = MPI.COMM_WORLD
+    topology = CartesianTopology(comm, (0, 1); periodic=(false, true))     # the ranks are cut along x
+    nx, ny = 4, 3
+    state = MultiHaloArray(HaloArray, Float64, (nx, ny), 1, topology; fields=(:a, :b),
+                           boundary_condition=((:noboundary, :noboundary), (:periodic, :periodic)))
+    fill_from_global_indices!(I -> (Float64(I[1] + 10I[2]), 100.0 + I[1] + 10I[2]), state)
+    synchronize_halo!(state)
+    a, b = eachfield(state)
+    a_before = copy(parent(a))
+    apply_coupled_bc!(_MPISwapBC(), state)
+
+    rows = 2:ny+1
+    first_rank = topology.cart_coords[1] == 0
+    last_rank = topology.cart_coords[1] == topology.dims[1] - 1
+    @test is_physical_boundary(state, Side(1), Dim(1)) == first_rank
+    @test is_physical_boundary(state, Side(2), Dim(1)) == last_rank
+    @test !is_physical_boundary(state, Side(1), Dim(2)) && !is_physical_boundary(state, Side(2), Dim(2))
+    # low and high x: swapped from the other field at the edge of the domain, the neighbour's cells elsewhere
+    @test parent(a)[1, rows] == (first_rank ? parent(b)[2, rows] : a_before[1, rows])
+    @test parent(a)[nx + 2, rows] == (last_rank ? parent(b)[nx + 1, rows] : a_before[nx + 2, rows])
+    first_rank || @test parent(a)[1, rows] == parent(a)[2, rows] .- 1       # the cells of the rank below
+    # the periodic ghosts and the interior are untouched
+    @test parent(a)[2:nx+1, :] == a_before[2:nx+1, :]
+end

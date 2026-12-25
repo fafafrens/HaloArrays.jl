@@ -5,6 +5,8 @@ using LinearAlgebra
 using StaticArrays
 using HDF5
 
+_mpi_width_sync_allocations(u) = (synchronize_halo!(u); @allocated synchronize_halo!(u))   # measured behind a function: `u` is inferred
+
 # A different halo width per dimension, and width 0, on a HaloArray. Every
 # rank builds the LocalHaloArray of the whole domain with the same widths and
 # conditions: its own block must hold the same interior and the same face
@@ -37,7 +39,7 @@ using HDF5
             p[I] == parent(r)[(Tuple(I) .+ shift)...]
         end
         @test same
-        @test (@allocated synchronize_halo!(u)) == 0
+        @test _mpi_width_sync_allocations(u) == 0
 
         @test sum(u) ≈ sum(r) && norm(u) ≈ norm(r)
         v = similar(u); v .= 2 .* u .+ 1
@@ -94,7 +96,7 @@ using HDF5
         end
 
         # HDF5 time series of the interior
-        path = joinpath(tempdir(), "haloarrays_mpi_widths_$(N)d_$(join(w)).h5")
+        path = MPI.bcast(tempname() * ".h5", 0, comm)             # one name for all ranks, new at every run
         is_root(u) && rm(path; force=true)
         MPI.Barrier(comm)
         append_haloarray!(path, "u", u)

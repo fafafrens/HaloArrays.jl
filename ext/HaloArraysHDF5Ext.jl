@@ -34,7 +34,8 @@ const _Parent = Union{HDF5.File,HDF5.Group}
 _assert_appendable(obj, ::Type, global_dims, name::String) = throw(ArgumentError(
     "HDF5: \"$name\" already exists as $(typeof(obj)), not an appendable dataset."))
 function _assert_appendable(obj::HDF5.Dataset, ::Type{T}, global_dims, name::String) where {T}
-    eltype(obj) === T || throw(ArgumentError(
+    # compared as HDF5 types: a struct cell (an `SVector`) is read back as a NamedTuple
+    HDF5.datatype(obj) == HDF5.datatype(T) || throw(ArgumentError(
         "HDF5: existing dataset \"$name\" has eltype $(eltype(obj)), expected $T."))
     dims = size(obj)
     (length(dims) == length(global_dims) + 1 && dims[2:end] == global_dims) ||

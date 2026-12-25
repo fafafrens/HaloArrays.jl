@@ -128,4 +128,17 @@ MPI.Initialized() || MPI.Init()
         copyto!(gy, gx)
         @test Array(interior_view(gy)) ≈ fill(7.0, 5)
     end
+
+    @testset "field axes keep their layout on a device" begin
+        bcs = ((Reflecting(), Repeating()), (:periodic, :periodic))
+        for (w, lead, trail) in (((1, 1), (4,), ()), ((2, 1), (), (3,)), ((1, 0), (2,), (3,)))
+            u = LocalHaloArray(Float64, (6, 5), w; boundary_condition=bcs, leading_axes=lead, trailing_axes=trail)
+            fill_from_global_indices!(I -> Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I))), u)
+            synchronize_halo!(u)
+            g = adapt(JLArray, u)
+            @test field_axes(g) === (lead, trail) && halo_width(g) === w
+            fill!(g, 0.0); copyto!(interior_view(g), JLArray(collect(interior_view(u)))); synchronize_halo!(g)
+            @test Array(parent(g)) == parent(u)
+        end
+    end
 end

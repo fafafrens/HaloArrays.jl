@@ -155,8 +155,7 @@ end
     # allocation-free
     u = LocalHaloArray(Float64, (8,), 2; boundary_condition = ((Extrapolation(2), Extrapolation(1)),))
     interior_view(u) .= 1:8
-    synchronize_halo!(u)
-    @test @allocated(synchronize_halo!(u)) == 0
+    @test _sync_allocations(u) == 0
 end
 
 @testset "an empty block has nothing to fill (zero-extent interior)" begin

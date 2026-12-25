@@ -8,6 +8,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `append_haloarray!` refused the second step of an array with static cells
+  (`SVector` elements): HDF5 reads such a dataset back with a `NamedTuple`
+  element type, which was compared with the element type of the array. The
+  HDF5 types are compared.
+- `apply_coupled_bc!(bc, state)` on a `LocalHaloArray` collection also ran on
+  periodic faces and overwrote the ghosts the halo refresh had filled; on an
+  MPI array it skipped them. A periodic face is not an edge of the domain on
+  either: `is_physical_boundary` is `false` there, and the driver leaves it
+  alone. The per-face form `apply_coupled_bc!(bc, state, side, dim)` is
+  unchanged.
 - Out-of-place broadcast with a scalar sub-expression before the halo array
   (`(1 .- a) .* u`, `exp.(-k .* t) .* u` with numbers `a`, `k`, `t`) threw a
   `BoundsError`, on an array and on a collection. `u .* (1 .- a)` and every

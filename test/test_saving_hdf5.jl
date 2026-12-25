@@ -3,7 +3,8 @@ using HDF5
 using Test
 using HaloArrays
 
-_h5(name, comm) = joinpath(tempdir(), "haloarrays_$(name)_$(MPI.Comm_size(comm)).h5")
+# one name for all ranks, new at every run (two runs at once do not collide)
+_h5(name, comm) = MPI.bcast(tempname() * "_$(name).h5", 0, comm)
 function _rm_on_root(path, comm)
     MPI.Comm_rank(comm) == 0 && rm(path; force=true)
     MPI.Barrier(comm)

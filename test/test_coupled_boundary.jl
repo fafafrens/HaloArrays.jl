@@ -1,4 +1,5 @@
 using Test
+using MPI
 using HaloArrays
 
 # A deliberately *coupled* test BC: each field's ghost is filled from the OTHER
@@ -44,31 +45,43 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
         @test interior_view(a) == Float64.(1:nx)
     end
 
-    @testset "driver fires all boundary" begin
-        ny = 4
-        # x = :noboundary (coupled), y = :periodic (handled per field by sync)
-        state = MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:a, :b),
-            boundary_condition=((:noboundary, :noboundary), (:periodic, :periodic)))
+    # x is coupled (:noboundary), y is periodic and belongs to the halo refresh:
+    # the driver fills the two x faces and leaves the periodic ghosts alone, on
+    # one block, on chunks and on an MPI array (one rank here).
+    ny = 4
+    coupled_x = ((:noboundary, :noboundary), (:periodic, :periodic))
+    topology = CartesianTopology(MPI.COMM_WORLD, (0, 0); periodic=(false, true))
+    @testset "the driver fills the coupled faces only: $name" for (name, make) in (
+            "one block" => () -> MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:a, :b),
+                boundary_condition=coupled_x),
+            "chunks" => () -> MultiHaloArray(LocalHaloArray, Float64, (nx, ny), 1; fields=(:a, :b),
+                boundary_condition=coupled_x, chunks=2, thread_backend=ThreadsBackend()),
+            "MPI array" => () -> MultiHaloArray(HaloArray, Float64, (nx, ny), 1, topology; fields=(:a, :b),
+                boundary_condition=coupled_x),
+        )
+        state = make()
         a, b = eachfield(state)
-        for I in CartesianIndices((nx, ny))
-            a[Tuple(I)...] = I[1] + 10 * I[2]
-            b[Tuple(I)...] = 100 + I[1] + 10 * I[2]
-        end
+        fill_from_global_indices!(I -> (Float64(I[1] + 10I[2]), 100.0 + I[1] + 10I[2]), state)
 
         synchronize_halo!(state)             # fills y ghosts (periodic); leaves x alone
-        ay_before = copy(parent(a))          # snapshot to check the coupled call leaves y
-        apply_coupled_bc!(SwapBC(), state)   # should touch ONLY the x faces
+        a_before, b_before = copy(parent(a)), copy(parent(b))
+        @test all(iszero, a_before[1, 2:ny+1]) && all(iszero, a_before[nx+2, 2:ny+1])
+        apply_coupled_bc!(SwapBC(), state)
 
-
+        rows = 2:ny+1
         # x ghosts were swapped from the other field
-        @test parent(a)[1, 1 + 1]      == parent(b)[1 + 1, 1 + 1]
-        @test parent(b)[nx + 2, 1 + 1] == parent(a)[nx + 1, 1 + 1]
-        # the coupled BC did not modify the y-ghost columns
+        @test parent(a)[1, rows] == parent(b)[2, rows] && parent(b)[1, rows] == parent(a)[2, rows]
+        @test parent(a)[nx + 2, rows] == parent(b)[nx + 1, rows] && parent(b)[nx + 2, rows] == parent(a)[nx + 1, rows]
+        # the periodic ghosts and the interior are untouched
+        @test parent(a)[2:nx+1, :] == a_before[2:nx+1, :] && parent(b)[2:nx+1, :] == b_before[2:nx+1, :]
+        @test parent(a)[2:nx+1, 1] == parent(a)[2:nx+1, ny + 1]
+        @test !is_physical_boundary(state, Side(1), Dim(2)) && is_physical_boundary(state, Side(2), Dim(1))
     end
 
     @testset "helpers + unimplemented error" begin
         u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:noboundary)
-        @test is_physical_boundary(u, Side(1), Dim(1))   # local edges are always physical
+        @test is_physical_boundary(u, Side(1), Dim(1))
+        @test !is_physical_boundary(LocalHaloArray(Float64, (4,), 1; boundary_condition=:periodic), Side(1), Dim(1))
         @test_throws MethodError ghost_view(u, Side(1), Dim(1), nothing)   # a side and a dimension: no tile argument
         @test_throws MethodError edge_view(u, Side(1), Dim(1), nothing)
 
