@@ -312,3 +312,21 @@ end
     add!(serial, M)
     @test (@allocated add!(serial, M)) == 0
 end
+
+@testset "an operand that is a shifted view of the destination's storage" begin
+    shifted!(u) = (u .= view(parent(u), 2:17, 1:16) .+ 1; u)       # the cells one row below, ghosts included
+    make(chunks) = (u = LocalHaloArray(Float64, (16, 16), 1; boundary_condition=:periodic, chunks);
+                    fill_from_global_indices!(I -> I[1] + 100.0 * I[2], u); u)
+    reference = interior_view(shifted!(make(1)))
+    for chunks in (2, 4, 16), backend in (SerialBackend(), ThreadsBackend())
+        u = LocalHaloArray(Float64, (16, 16), 1; boundary_condition=:periodic, chunks, thread_backend=backend)
+        fill_from_global_indices!(I -> I[1] + 100.0 * I[2], u)
+        @test interior_view(shifted!(u)) == reference
+    end
+end
+
+@testset "similar refuses more chunks than rows, like the constructor" begin
+    u = LocalHaloArray(Float64, (16, 16), 1; boundary_condition=:periodic, chunks=8)
+    @test_throws ArgumentError similar(u, Float64, (16, 4))
+    @test maximum(fill!(similar(u, Float64, (16, 8)), 1.0)) == 1.0
+end

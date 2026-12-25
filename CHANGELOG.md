@@ -28,6 +28,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   overflowed), unlike `sum` of an array, and did one reduction across ranks
   per field. It is the widened sum over the fields, combined across ranks
   once.
+- `finish_halo_exchange!` on a `HaloArray` without a `start_halo_exchange!`
+  before it unpacked the buffers of the previous exchange into the ghosts. It
+  throws an `ArgumentError`.
+- A broadcast on an array with chunks whose operand is a view of the
+  destination's own storage, shifted against it, gave values that depended on
+  the chunks: a chunk read rows another had already written. Such an operand
+  is copied first, as Base does for one array.
+- `similar(u, T, dims)` accepted more chunks than rows of cells along the last
+  grid dimension, which the constructor refuses (a reduction then threw on
+  the empty chunk).
+- `mapreduce_block` with an array as result and an own operator returned a
+  number on MPI where MPI.jl cannot register an operator (ARM, PowerPC), the
+  arrays of the ranks being folded entry by entry, and threw elsewhere. The
+  operator now combines the whole arrays of the ranks on every architecture.
 
 ### Changed
 
