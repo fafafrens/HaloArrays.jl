@@ -101,14 +101,21 @@ launch over their size.
 
 ```julia
 @kernel function scatter!(d, @Const(u), pairs)
-    IL, IR = pairs[@index(Global, Cartesian)]
-    F = u[IR] - u[IL]
-    d[IL] -= F
-    d[IR] += F
+    @inbounds begin
+        IL, IR = pairs[@index(Global, Cartesian)]
+        F = u[IR] - u[IL]
+        d[IL] -= F
+        d[IR] += F
+    end
 end
 pairs = face_pairs(s, dim, color)
 scatter!(backend)(parent(d), parent(s), pairs; ndrange = size(pairs))
 ```
+
+Write the lookup under `@inbounds`, as above: a launch index within
+`size(pairs)` is always a face, and the bounds check of `pairs[J]` costs a
+coloured face scatter on a GPU up to a third of its time (Metal, 1024² and
+128³: 1.5× slower with the check).
 
 The cells of a block work the same way: `interior_cells(s)[J]`.
 """
