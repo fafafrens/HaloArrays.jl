@@ -95,8 +95,7 @@ end
 const MAX_FIELDS = 32
 _check_field_limit(n) = n <= MAX_FIELDS || throw(ArgumentError(
     "a MultiHaloArray holds at most $MAX_FIELDS arrays, and this one would hold $n. A state of many " *
-    "components is one array: with a component dimension of halo width 0, " *
-    "`LocalHaloArray(T, ($n, nx, ny), (0, 1, 1))`, or with static cells, `LocalHaloArray(SVector{$n,T}, (nx, ny), 1)`."))
+    "components is one array with a field axis: `LocalHaloArray(T, (nx, ny), 1; leading_axes=$n)`."))
 
 # One field axis over all leaves, then the spatial axes: D == S + 1, whatever
 # the nesting.

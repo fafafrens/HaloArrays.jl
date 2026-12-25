@@ -568,8 +568,8 @@ cost paid per threaded call, which matters when each call does little work
 (`fill!`, broadcasts, Krylov dot products):
 
 - `ThreadsBackend` runs at most one group of chunks per thread, spawns all but
-  the first as Base tasks and works on the first itself: about 1 µs per call
-  and ~6 allocations per spawned task. It nests inside other threaded code.
+  the first as Base tasks and works on the first itself: about 13 to 15 µs
+  and 1 to 1.5 kB per call. It nests inside other threaded code.
 - `PolyesterBackend` hands the work to persistent worker threads through
   preallocated per-thread buffers: a few hundred nanoseconds per call and
   (near) zero allocations, but a `@batch` region must not run inside another

@@ -45,6 +45,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Manual: the fixed cost of `ThreadsBackend` is given as 13 to 15 µs per call
+  everywhere (the guide said about 1 µs); many components go on a field axis
+  everywhere, also in the error for a collection of more than 32 arrays; a
+  dimension of halo width 0 is no longer said to be removable by a reduction.
+  `OhMyThreads` is no longer a test dependency.
 - Internal, no behaviour change: jobs that were written twice are written
   once. The exchange and boundary delegators of a collection, the
   `interior_cells` / `interior_faces` / `unit_vector` forwarders of a block

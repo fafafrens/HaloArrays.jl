@@ -40,7 +40,6 @@ LinearAlgebra = "1"
 LinearSolve = "5"
 MPI = "0.20"
 MPIPreferences = "0.1.12"
-OhMyThreads = "0.8"
 OrdinaryDiffEq = "6, 7"
 Polyester = "0.7"
 Printf = "1"
@@ -58,7 +57,6 @@ JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 KrylovKit = "0b1a1467-8014-51b9-945f-bf0ae24f4b77"
 LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
-OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 OrdinaryDiffEq = "1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"
 Polyester = "f517fe37-dbe3-4b94-8317-1923a5111588"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
@@ -66,4 +64,4 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test", "OrdinaryDiffEq", "DiffEqBase", "LinearSolve", "KrylovKit", "Printf", "OhMyThreads", "Polyester", "Random", "Aqua", "JLArrays", "HDF5", "KernelAbstractions", "GPUArraysCore"]
+test = ["Test", "OrdinaryDiffEq", "DiffEqBase", "LinearSolve", "KrylovKit", "Printf", "Polyester", "Random", "Aqua", "JLArrays", "HDF5", "KernelAbstractions", "GPUArraysCore"]
