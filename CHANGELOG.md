@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.1] — 2026-12-25
+
 ### Fixed
 
 - `append_haloarray!` refused the second step of an array with static cells
