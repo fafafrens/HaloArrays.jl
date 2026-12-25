@@ -310,11 +310,15 @@ Base.:+(a::_MPICell, b::_MPICell) = _MPICell(a.x + b.x)
 const _MPIOperator = Union{typeof(+),typeof(*),typeof(min),typeof(max),typeof(&),typeof(|),typeof(xor)}
 const _USER_MPI_OPERATORS = !(Sys.ARCH in (:aarch64, :ppc64le, :powerpc64le) ||
                               startswith(lowercase(String(Sys.ARCH)), "arm"))
-@inline _has_mpi_operator(::_MPIOperator) = Val(true)
-@inline _has_mpi_operator(op) = Val(_USER_MPI_OPERATORS)
+@inline _has_mpi_operator(::_MPIOperator, x) = Val(true)
+@inline _has_mpi_operator(op, x) = Val(_USER_MPI_OPERATORS)
+# An array goes to MPI entry by entry, which is what a built-in operator means;
+# an own operator combines whole arrays, so it is never handed to MPI.
+@inline _has_mpi_operator(::_MPIOperator, x::Array) = Val(true)
+@inline _has_mpi_operator(op, x::Array) = Val(false)
 
 @inline _allreduce(x, op, comm; iscommutative) =
-    _allreduce(_has_mpi_operator(op), x, op, comm; iscommutative)
+    _allreduce(_has_mpi_operator(op, x), x, op, comm; iscommutative)
 @inline _allreduce(::Val{true}, x, op, comm; iscommutative) =
     MPI.Allreduce(x, MPI.Op(op, typeof(x); iscommutative), comm)
 # No operator to hand to MPI: every rank receives the partial results of all

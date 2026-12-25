@@ -39,8 +39,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   grid dimension, which the constructor refuses (a reduction then threw on
   the empty chunk).
 - `mapreduce_block` with an array as result and an own operator returned a
-  number on MPI where MPI.jl cannot register an operator (ARM, PowerPC): the
-  arrays of the ranks were folded entry by entry.
+  number on MPI where MPI.jl cannot register an operator (ARM, PowerPC), the
+  arrays of the ranks being folded entry by entry, and threw elsewhere. The
+  operator now combines the whole arrays of the ranks on every architecture.
 
 ### Changed
 
