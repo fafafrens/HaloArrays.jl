@@ -8,6 +8,23 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** one struct describes the cells of a block. `CellRanges` now
+  also gives the faces and is what a launched kernel takes; `FaceRanges` and
+  `CellWindow` are removed.
+  - `FaceRanges(u)` becomes `CellRanges(u)`: `interior_faces(ranges, dim[, color])`,
+    `face_pairs(ranges, dim[, color])` and `unit_vector(ranges[, dim])` take
+    the cell ranges. On a block nothing changes.
+  - `interior_cell_window(x[, color])` returns the `CellRanges` of the block
+    set up for a kernel (colour, index type, layout of the storage).
+    `cell_index`, `cell_linear_index`, `cell_strides`, `cell_coordinates`,
+    `global_cell_index` and `is_cell_inbounds` take it as before. The launch
+    size is `size(w)` (was the field `w.size`); a kernel argument annotated
+    `::CellWindow{2}` becomes `::CellRanges{2}`.
+  - `interior_cells(w)` of ranges set up for one colour gives the strided
+    boxes of that colour, so the same object serves a CPU loop and a launch.
+  - The fields of `CellRanges` changed (`first`, `extent`, `halo`,
+    `global_offset`, `first_face`, `color`, `layout`); `owned_cells` is
+    `interior_cells(ranges)`.
 - Manual and `face_pairs` docstring: the lookup of a range at a launch index
   (`face_pairs(s, dim, color)[J]`, `interior_cells(s)[J]`) is written under
   `@inbounds` in the kernel examples. With the bounds check a coloured face

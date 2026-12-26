@@ -103,10 +103,10 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             @test r.halo === (1, 2) && r.global_offset === rp.global_offset
             @test interior_cells(r, 0) == interior_cells(rp, 0) && interior_cells(r, 1) == interior_cells(rp, 1)
             @test unit_vector(u, 2) === CartesianIndex(0, 1) && unit_vector(u) === unit_vector(plain)
-            fr, fp = FaceRanges(u), FaceRanges(plain)
+            fr, fp = CellRanges(u), CellRanges(plain)
             @test all(d -> interior_faces(fr, d) == interior_faces(fp, d), 1:2)
             @test all(d -> collect(face_pairs(fr, d)) == collect(face_pairs(fp, d)), 1:2)
-            @test interior_cell_window(u).size == (8, 6) && interior_cell_window(u, 1) isa CellWindow{2,1,Int32}
+            @test size(interior_cell_window(u)) == (8, 6) && interior_cell_window(u, 1) isa CellRanges{2,1,Int32}
             @test_throws ArgumentError unit_vector(u, 3)                # 3 is not a grid dimension
             @test_throws ArgumentError interior_cell_window(r, parent(u)) # the storage has field axes: say so, or pass the array
         end
@@ -243,7 +243,7 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         end
         function linear!(d, s, windows)
             foreach_block(d, s) do db, sb
-                for w in windows(sb), J in CartesianIndices(w.size)
+                for w in windows(sb), J in CartesianIndices(size(w))
                     is_cell_inbounds(w, J) || continue
                     i = cell_linear_index(w, J)
                     @inbounds siteview(db, i) .= stencil(sb, i, cell_strides(w))
@@ -263,8 +263,8 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
             @test gather_haloarray(linear!(similar(u), u, full)) == reference
             @test gather_haloarray(linear!(similar(u), u, colours)) == reference
             w = interior_cell_window(u)
-            @test w isa CellWindow{2,0,Int32} && w.size == (12, 10) && w == interior_cell_window(CellRanges(u), parent(u); field_axes=field_axes(u))
-            @test all(J -> cell_index(w, J) == interior_cells(CellRanges(u))[J], CartesianIndices(w.size))
+            @test w isa CellRanges{2,0,Int32} && size(w) == (12, 10) && w == interior_cell_window(CellRanges(u), parent(u); field_axes=field_axes(u))
+            @test all(J -> cell_index(w, J) == interior_cells(CellRanges(u))[J], CartesianIndices(size(w)))
             first_cell = first(interior_cells(CellRanges(u)))
             site = HaloArrays._site_storage(u)
             @test (@inferred sitevector(site, cell_linear_index(w, (1, 1)))) === sitevector(u, first_cell)

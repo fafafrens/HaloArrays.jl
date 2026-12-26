@@ -22,7 +22,7 @@ end
 
 @kernel function compressed_colored_cell_kernel!(
         u,
-        region::CellWindow{2},
+        region::CellRanges{2},
 )
     J = @index(Global, NTuple)
 
@@ -112,8 +112,8 @@ function time_compressed!(kernel!, backend, u, ranges, dim; steps, warmups, samp
     region1 = interior_cell_window(ranges, u, 1; compressed_dim=dim)
 
     return benchmark_gpu_sweeps!(backend, steps, samples, warmups) do
-        kernel!(u, region0; ndrange=region0.size)
-        kernel!(u, region1; ndrange=region1.size)
+        kernel!(u, region0; ndrange=size(region0))
+        kernel!(u, region1; ndrange=size(region1))
     end
 end
 

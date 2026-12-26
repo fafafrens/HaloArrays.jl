@@ -291,8 +291,8 @@ end
         end
         foreach_block(g) do s
             w = interior_cell_window(s, color)
-            linear ? _ka_red_black_linear!(backend)(parent(s), w; ndrange=w.size) :
-                     _ka_red_black!(backend)(s, w, unit_vector(s); ndrange=w.size)
+            linear ? _ka_red_black_linear!(backend)(parent(s), w; ndrange=size(w)) :
+                     _ka_red_black!(backend)(s, w, unit_vector(s); ndrange=size(w))
         end
         @test Array(parent(g)) ≈ parent(a)
     end

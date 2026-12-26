@@ -15,8 +15,8 @@
 # Sections:
 #   1. Moving a HaloArray to the GPU
 #   2. Writing a KernelAbstractions kernel on halo storage
-#   3. CellWindow — mapping launch indices to storage
-#   4. CellWindow of one colour — checkerboard sweeps
+#   3. CellRanges — mapping launch indices to storage
+#   4. CellRanges of one colour — checkerboard sweeps
 #   5. face_pairs — finite-volume flux kernels
 #   6. Heat equation on the GPU (2-D)
 # ============================================================
@@ -114,11 +114,11 @@ du_cpu = Array(interior_view(du_gpu))
 println("max |Δu|  : ", maximum(abs, du_cpu))   # near 0 for constant field
 
 # ============================================================
-# 3. CellWindow — MAPPING LAUNCH INDICES TO STORAGE
+# 3. CellRanges — MAPPING LAUNCH INDICES TO STORAGE
 # ============================================================
 #
 # Manually adding the halo offset in every kernel is error-prone.
-# CellWindow encapsulates the mapping from compact launch
+# CellRanges encapsulates the mapping from compact launch
 # coordinates (1-based, interior cells only) to storage coordinates
 # (1-based, includes ghost padding).
 #
@@ -126,7 +126,7 @@ println("max |Δu|  : ", maximum(abs, du_cpu))   # near 0 for constant field
 #   1.  foreach_block(u) do s … end hands you the block of the array:
 #       its padded storage and its loop regions.
 #   2.  region = interior_cell_window(s)
-#   3.  Launch with ndrange = region.size; the block goes into the kernel
+#   3.  Launch with ndrange = size(region); the block goes into the kernel
 #       as it is.
 #   4.  Inside kernel: I = cell_index(region, J)
 #                      where J = @index(Global, NTuple)
@@ -136,10 +136,10 @@ println("max |Δu|  : ", maximum(abs, du_cpu))   # near 0 for constant field
 
 println()
 println("=" ^ 60)
-println("Section 3 — CellWindow")
+println("Section 3 — CellRanges")
 println("=" ^ 60)
 
-@kernel function fill_index_kernel!(data, region::CellWindow{2})
+@kernel function fill_index_kernel!(data, region::CellRanges{2})
     J = @index(Global, NTuple)
     if is_cell_inbounds(region, J)
         I = cell_index(region, J)
@@ -150,9 +150,9 @@ end
 kernel2! = fill_index_kernel!(backend, (16, 16))
 foreach_block(u_gpu) do s
     region = interior_cell_window(s)
-    println("launch size (interior)  : ", region.size)
+    println("launch size (interior)  : ", size(region))
     println("first interior cell     : ", cell_index(region, CartesianIndex(1, 1)))   # storage coords, = (halo+1, halo+1)
-    kernel2!(s, region; ndrange=region.size)
+    kernel2!(s, region; ndrange=size(region))
 end
 KA.synchronize(backend)
 
@@ -160,7 +160,7 @@ corner_val = Array(parent(u_gpu))[halo+1, halo+1]
 println("storage[2,2] (J=1,1) : ", corner_val)   # I=(2,2) → 2*100+2 = 202.0
 
 # ============================================================
-# 4. CellWindow OF ONE COLOUR — CHECKERBOARD SWEEPS
+# 4. CellRanges OF ONE COLOUR — CHECKERBOARD SWEEPS
 # ============================================================
 #
 # For in-place Gauss-Seidel or Metropolis updates where a cell
@@ -170,7 +170,7 @@ println("storage[2,2] (J=1,1) : ", corner_val)   # I=(2,2) → 2*100+2 = 202.0
 # one parallel kernel launch.
 #
 # interior_cell_window(s, color; compressed_dim)
-#   The same CellWindow type, for one colour: the launch is compressed
+#   The same CellRanges type, for one colour: the launch is compressed
 #   by two along compressed_dim (a free choice of spatial dimension).
 #   With an odd number of cells along it the launch reaches one cell
 #   past the interior on half of the rows: the kernel checks
@@ -178,10 +178,10 @@ println("storage[2,2] (J=1,1) : ", corner_val)   # I=(2,2) → 2*100+2 = 202.0
 
 println()
 println("=" ^ 60)
-println("Section 4 — CellWindow of one colour (checkerboard)")
+println("Section 4 — CellRanges of one colour (checkerboard)")
 println("=" ^ 60)
 
-@kernel function checkerboard_kernel!(data, region::CellWindow{2})
+@kernel function checkerboard_kernel!(data, region::CellRanges{2})
     J = @index(Global, NTuple)
     if is_cell_inbounds(region, J)
         I = cell_index(region, J)
@@ -204,8 +204,8 @@ for color in 0:1
 
     foreach_block(u_gpu) do s
         region_c = interior_cell_window(s, color; compressed_dim=2)
-        println("color=$color  launch size : ", region_c.size)
-        any(==(0), region_c.size) || kern_cb!(s, region_c; ndrange=region_c.size)
+        println("color=$color  launch size : ", size(region_c))
+        any(==(0), size(region_c)) || kern_cb!(s, region_c; ndrange=size(region_c))
     end
 end
 KA.synchronize(backend)        # once, after both colors
@@ -268,7 +268,7 @@ println("dim=1  flux divergence, max |du| : ", maximum(abs, Array(interior_view(
 # ============================================================
 #
 # We put everything together: GPU-backed LocalHaloArray, a
-# KernelAbstractions kernel using CellWindow, and explicit
+# KernelAbstractions kernel using CellRanges, and explicit
 # Euler time integration.
 
 println()
@@ -276,7 +276,7 @@ println("=" ^ 60)
 println("Section 6 — Heat equation on the GPU (2-D)")
 println("=" ^ 60)
 
-@kernel function heat_rhs_kernel!(du, u, region::CellWindow{2}, inv_dx2, inv_dy2)
+@kernel function heat_rhs_kernel!(du, u, region::CellRanges{2}, inv_dx2, inv_dy2)
     J = @index(Global, NTuple)
     if is_cell_inbounds(region, J)
         I = cell_index(region, J)
@@ -286,7 +286,7 @@ println("=" ^ 60)
     end
 end
 
-@kernel function euler_update_kernel!(u_next, u, du, region::CellWindow{2}, dt)
+@kernel function euler_update_kernel!(u_next, u, du, region::CellRanges{2}, dt)
     J = @index(Global, NTuple)
     if is_cell_inbounds(region, J)
         I = cell_index(region, J)
@@ -331,8 +331,8 @@ function run_heat_gpu(; n=(128,128), alpha=1.0f0, nt=200, cfl=0.4f0, groupsize=(
         synchronize_halo!(cur)
         foreach_block(nxt, du, cur) do out, d, s
             region = interior_cell_window(s)
-            rhs_k!(d, s, region, inv_dx2, inv_dy2; ndrange=region.size)
-            step_k!(out, s, d, region, dt; ndrange=region.size)
+            rhs_k!(d, s, region, inv_dx2, inv_dy2; ndrange=size(region))
+            step_k!(out, s, d, region, dt; ndrange=size(region))
         end
         cur, nxt = nxt, cur
     end

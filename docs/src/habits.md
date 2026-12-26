@@ -174,7 +174,7 @@ between them falls back to scalar indexing.
   (`@inbounds IL, IR = face_pairs(s, d, color)[J]`): the bounds check of the
   lookup made a coloured face scatter 1.5 times slower on Metal.
 - Write stencils as kernels over the ranges of the block (`interior_cells(s)[J]`)
-  or, for nearest neighbours, a [`CellWindow`](@ref) with
+  or, for nearest neighbours, [`interior_cell_window`](@ref)`(s)` with
   [`cell_linear_index`](@ref) and [`cell_strides`](@ref); keep
   the index type `Int32` unless the storage exceeds `2^31` elements.
 - Keep the ghost refresh on the device. With a GPU array package loaded,

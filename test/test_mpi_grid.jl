@@ -69,7 +69,7 @@ end
     for color in 0:1
         w = interior_cell_window(u, color)
         @test w === interior_cell_window(cr, parent(u), color)
-        @test all(CartesianIndices(w.size)) do J
+        @test all(CartesianIndices(size(w))) do J
             is_cell_inbounds(w, J) || return true
             I = cell_index(w, J)
             g = interior_to_global_index(u, Tuple(I) .- h)
@@ -77,10 +77,10 @@ end
                 cell_coordinates(w, Tuple(J)) == Tuple(I) && mod(sum(g), 2) == color
         end
         # the colour is every owned cell of that global parity, once
-        @test count(J -> is_cell_inbounds(w, J), CartesianIndices(w.size)) == sum(length, interior_cells(cr, color))
+        @test count(J -> is_cell_inbounds(w, J), CartesianIndices(size(w))) == sum(length, interior_cells(cr, color))
     end
     full = interior_cell_window(u)
-    mine = [global_cell_index(full, Tuple(J)) for J in CartesianIndices(full.size)]
+    mine = [global_cell_index(full, Tuple(J)) for J in CartesianIndices(size(full))]
     everyone = MPI.Allreduce(length(mine), +, comm)
     @test everyone == prod(size(u))
     @test all(g -> all(1 .<= g .<= size(u)), mine)

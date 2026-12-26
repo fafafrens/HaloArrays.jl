@@ -54,7 +54,7 @@ using Adapt
         dw = similar(u)
         foreach_block(dw, u) do d, s
             w = interior_cell_window(s); st = cell_strides(w)
-            @inbounds for J in CartesianIndices(w.size)
+            @inbounds for J in CartesianIndices(size(w))
                 i = cell_linear_index(w, J)
                 siteview(d, i) .= sitevector(s, i + st[1]) .- sitevector(s, i - st[1]) .+ 2 .* sitevector(s, i + st[2]) .- sitevector(s, i - st[2])
             end

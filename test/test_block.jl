@@ -74,7 +74,7 @@ using Random
         end
     end
     function fv_peel!(du, u)
-        fr = FaceRanges(u)
+        fr = CellRanges(u)
         s, d = field_storages(u), field_storages(du)
         for dim in 1:2
             e = unit_vector(fr, dim)
@@ -163,7 +163,7 @@ using Random
         @test CellRanges(b) === cells
         @test interior_cells(b) == interior_cells(cells)
         @test interior_cells(b, 0) == interior_cells(cells, 0) && interior_cells(b, 1) == interior_cells(cells, 1)
-        fr = FaceRanges(m)
+        fr = CellRanges(m)
         for dim in 1:2
             @test interior_faces(b, dim) == interior_faces(fr, dim)
             @test interior_faces(b, Dim(dim)) == interior_faces(fr, dim)
@@ -186,7 +186,7 @@ using Random
             @test all(J -> interior_faces(b, dim, 0)[J] == face_pairs(b, dim, 0)[J][1], CartesianIndices(size(face_pairs(b, dim, 0))))
         end
         @test unit_vector(b) == unit_vector(fr)
-        @test FaceRanges(b) == fr
+        @test CellRanges(b) == fr
         @test interior_cell_window(b) == interior_cell_window(cells, parent(m.rho))
         @test interior_cell_window(b, 1) == interior_cell_window(cells, parent(m.rho), 1)
         @test interior_cell_window(b, 0; compressed_dim=2) == interior_cell_window(cells, parent(m.rho), 0; compressed_dim=2)
@@ -196,7 +196,7 @@ using Random
         # the window gives the Cartesian and the linear index of the same cell
         lin = LinearIndices(parent(m.rho))
         for w in (interior_cell_window(b), interior_cell_window(b, 1), interior_cell_window(b, 0; compressed_dim=2))
-            @test all(CartesianIndices(w.size)) do J
+            @test all(CartesianIndices(size(w))) do J
                 I = cell_index(w, J)
                 I isa CartesianIndex && cell_index(w, Tuple(J)) === Tuple(I) &&
                     (!is_cell_inbounds(w, J) || cell_linear_index(w, J) == lin[I])

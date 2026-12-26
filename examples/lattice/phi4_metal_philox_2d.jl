@@ -69,7 +69,7 @@ end
 end
 
 @inline function phi4_counter_2d(
-        region::CellWindow{2},
+        region::CellRanges{2},
         J::NTuple{2, <:Integer},
         nx::UInt64,
         sweep::UInt32,
@@ -95,7 +95,7 @@ end
 
 @kernel function phi4_metropolis_color_kernel!(
         phi,
-        region::CellWindow{2},
+        region::CellRanges{2},
         params::Phi4Params{Float32},
         nx::UInt64,
         key::UInt64,
@@ -174,8 +174,8 @@ function phi4_sweep!(kernel!, backend, phi, params, key::UInt64, sweep::Integer)
         nx = UInt64(size(phi, 1))
         foreach_block(phi) do s
             region = interior_cell_window(s, color; compressed_dim = 2)
-            any(iszero, region.size) ||
-                kernel!(s, region, params, nx, key, UInt32(sweep), UInt32(color); ndrange = region.size)
+            any(iszero, size(region)) ||
+                kernel!(s, region, params, nx, key, UInt32(sweep), UInt32(color); ndrange = size(region))
         end
     end
 

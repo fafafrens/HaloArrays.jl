@@ -7,7 +7,7 @@ const KA = KernelAbstractions
 
 # One KernelAbstractions implementation, run on both the CPU and the Metal GPU
 # backend (chosen from the array type via `KA.get_backend`), then compared. The
-# kernels do all the work through HaloArrays' `CellWindow` and `face_pairs`
+# kernels do all the work through HaloArrays' `CellRanges` and `face_pairs`
 # ranges, so the same code is correct on either device — no separate hand-written
 # CPU loops.
 
@@ -35,7 +35,7 @@ end
 # index-injection transform fires; nesting it inside cell_index(...) compiles for
 # GPU but errors on CPU) ---
 
-@kernel function zero_owned_kernel!(data, region::CellWindow{2})
+@kernel function zero_owned_kernel!(data, region::CellRanges{2})
     J = @index(Global, NTuple)
     I = cell_index(region, J)
     @inbounds data[I...] = zero(eltype(data))
@@ -51,7 +51,7 @@ end
     end
 end
 
-@kernel function apply_heat_update_kernel!(out, data, du, dt, region::CellWindow{2})
+@kernel function apply_heat_update_kernel!(out, data, du, dt, region::CellRanges{2})
     J = @index(Global, NTuple)
     I = cell_index(region, J)
     @inbounds out[I...] = data[I...] + dt * du[I...]
@@ -59,8 +59,8 @@ end
 
 function launch_cell_kernel!(kernel!, args...)
     region = args[end]
-    any(==(0), region.size) && return nothing
-    kernel!(args...; ndrange=region.size)
+    any(==(0), size(region)) && return nothing
+    kernel!(args...; ndrange=size(region))
     return nothing
 end
 

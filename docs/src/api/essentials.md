@@ -53,10 +53,9 @@ common API isn't buried among the advanced kernel and threading internals.
 - [`interior_cells`](@ref) — the cells a block owns, all or one checkerboard
   colour, for stencils, source terms and in-place sweeps
 - [`face_pairs`](@ref) — the faces along one direction as pairs of cells, for
-  the conservative face-flux update; [`interior_faces`](@ref) and
-  [`FaceRanges`](@ref) underneath
-- [`CellRanges`](@ref) — the cell ranges a block carries, for code that
-  takes the storage itself
+  the conservative face-flux update; [`interior_faces`](@ref) underneath
+- [`CellRanges`](@ref) — the cells and faces of a block as one struct, for
+  code that takes the storage itself and for launched kernels
 - [`siteview`](@ref) — a lazy, writable vector of all fields at a local storage
   index; use `copyto!` and broadcasting to read, overwrite, or accumulate
 - [`sitevector`](@ref) — the same fields as an `SVector{N}`, `N` from the

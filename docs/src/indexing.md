@@ -24,7 +24,7 @@ global           │ 9  10  11  12  13  14  15  16 │
 |:------|:---------|:--------|
 | **global** | the first cell of the whole domain | `size`, `axes`, `eachindex`, `u[I]`, [`fill_from_global_indices!`](@ref), [`global_index`](@ref) in a boundary rule, checkerboard colours, the array [`gather_haloarray`](@ref) returns |
 | **interior** (owned) | the first cell this block owns, ghosts excluded | [`interior_view`](@ref), [`interior_size`](@ref), [`interior_axes`](@ref), the input of [`interior_to_global_index`](@ref) |
-| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, [`interior_range`](@ref), [`CellRanges`](@ref), [`FaceRanges`](@ref) |
+| **storage** (padded) | the first ghost cell of the block | a [`HaloBlock`](@ref) and its loop regions ([`interior_cells`](@ref), [`face_pairs`](@ref)), [`siteview`](@ref), the cell geometry, the output of [`cell_index`](@ref); underneath, `parent`, [`interior_range`](@ref), [`CellRanges`](@ref), [`CellRanges`](@ref) |
 | **launch** | the first work item of a kernel | `@index(Global, NTuple)`, the input of [`cell_index`](@ref) and [`cell_linear_index`](@ref) |
 
 On a [`LocalHaloArray`](@ref) the global and interior spaces coincide: the one
@@ -157,7 +157,7 @@ The loop helpers all speak storage coordinates:
 - [`siteview`](@ref)`(s, I)`, [`sitevector`](@ref): all fields at storage
   cell `I` of the block.
 - [`interior_range`](@ref)`(u)`: the interior as a tuple of storage ranges,
-  `(h+1):(n+h)` per axis; [`CellRanges`](@ref) and [`FaceRanges`](@ref) are
+  `(h+1):(n+h)` per axis; [`CellRanges`](@ref) is
   the ranges a block carries.
 - [`cell_center`](@ref), [`cell_width`](@ref), [`cell_volume`](@ref) and the
   other geometry functions: the cell at storage index `I`, of the geometry
@@ -187,7 +187,7 @@ end
 
 `face_pairs(s, d[, color])[J]` gives the two cells of a face in the same way.
 One colour of the cells, and the **linear** storage index of a cell, come from
-the [`CellWindow`](@ref) of the block, [`interior_cell_window`](@ref)`(s[, color])`:
+the [`CellRanges`](@ref) of the block, [`interior_cell_window`](@ref)`(s[, color])`:
 [`cell_index`](@ref)`(w, J)` is the Cartesian storage index,
 [`cell_linear_index`](@ref)`(w, J)` the linear one, with the neighbours at
 `x[i ± s[d]]` for `s = `[`cell_strides`](@ref)`(w)`. A coloured launch is

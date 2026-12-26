@@ -108,9 +108,9 @@ u    = HaloArray(to_device(parent(host)), HALO, topo, bc)   # device, IC already
 unew = HaloArray(to_device(zeros(T, FULL...)), HALO, topo, bc)
 
 # ---- one diffusion step: exchange ghosts, then a portable KA 5-point Laplacian -
-# HaloArrays' CellWindow + cell_index map the launch index to the padded
+# HaloArrays' CellRanges + cell_index map the launch index to the padded
 # parent cell; ±1 reaches into the freshly-synced ghost layer.
-@kernel function heat_kernel!(out, s, dx2inv, region::CellWindow{2})
+@kernel function heat_kernel!(out, s, dx2inv, region::CellRanges{2})
     J = @index(Global, NTuple)                        # hoisted (see header note)
     i, j = cell_index(region, J)                      # (i, j) into the padded parent
     @inbounds out[i, j] = s[i, j] + dx2inv *
@@ -121,7 +121,7 @@ function step!(unew, u, kernel!, backend; dx2inv)
     synchronize_halo!(u)                              # GPU↔GPU (or rank↔rank) exchange
     foreach_block(unew, u) do out, s                  # this rank's block of each array
         region = interior_cell_window(s)
-        any(==(0), region.size) || kernel!(out, s, dx2inv, region; ndrange = region.size)
+        any(==(0), size(region)) || kernel!(out, s, dx2inv, region; ndrange = size(region))
     end
     KA.synchronize(backend)
     return nothing
