@@ -170,6 +170,9 @@ between them falls back to scalar indexing.
 ## On a GPU
 
 - No scalar indexing anywhere in the time loop; it is one transfer per element.
+- Index the ranges of a block under `@inbounds` in a kernel
+  (`@inbounds IL, IR = face_pairs(s, d, color)[J]`): the bounds check of the
+  lookup made a coloured face scatter 1.5 times slower on Metal.
 - Write stencils as kernels over the ranges of the block (`interior_cells(s)[J]`)
   or, for nearest neighbours, a [`CellWindow`](@ref) with
   [`cell_linear_index`](@ref) and [`cell_strides`](@ref); keep
