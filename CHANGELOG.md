@@ -25,6 +25,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The fields of `CellRanges` changed (`first`, `extent`, `halo`,
     `global_offset`, `first_face`, `color`, `layout`); `owned_cells` is
     `interior_cells(ranges)`.
+- Manual and `face_pairs` docstring: the lookup of a range at a launch index
+  (`face_pairs(s, dim, color)[J]`, `interior_cells(s)[J]`) is written under
+  `@inbounds` in the kernel examples. With the bounds check a coloured face
+  scatter on Metal was 1.5 times slower at 1024² and 128³; 32-bit index
+  arithmetic made no difference. No source change.
 
 ## [0.21.1] — 2026-12-25
 

@@ -321,8 +321,10 @@ its `size`:
 
 ```julia
 @kernel function update!(d, s, cells)
-    I = cells[@index(Global, Cartesian)]           # the storage cell of this work item
-    @inbounds siteview(d, I) .= rhs(sitevector(s, I))
+    @inbounds begin
+        I = cells[@index(Global, Cartesian)]       # the storage cell of this work item
+        siteview(d, I) .= rhs(sitevector(s, I))
+    end
 end
 foreach_block(dstate, state) do d, s
     cells = interior_cells(s)
@@ -330,10 +332,12 @@ foreach_block(dstate, state) do d, s
 end
 
 @kernel function scatter!(d, s, pairs, scale)
-    IL, IR = pairs[@index(Global, Cartesian)]      # the two cells of this face
-    F = scale * flux(sitevector(s, IL), sitevector(s, IR))
-    @inbounds siteview(d, IL) .-= F
-    @inbounds siteview(d, IR) .+= F
+    @inbounds begin
+        IL, IR = pairs[@index(Global, Cartesian)]  # the two cells of this face
+        F = scale * flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
 end
 for dim in 1:2, color in 0:1                       # one colour: no two faces share a cell
     foreach_block(dstate, state) do d, s
