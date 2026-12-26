@@ -84,8 +84,10 @@ for color in (0, 1)
     end
     synchronize_halo!(phi)
 end</code></pre><p>The values are built once, outside the loop, so a buffer costs no allocation per sweep. A <code>LocalHaloArray</code> and each MPI rank are one block (seed by rank yourself, <code>seed + MPI.Comm_rank(comm)</code>), or one per chunk when built with <code>chunks=</code>. The random stream therefore follows the decomposition: for numbers that do not depend on it, key a counter-based generator on <a href="../api/exchange/#HaloArrays.global_index-Tuple{FaceCells}"><code>global_index</code></a><code>(s, I)</code>, as in <a href="#Global-position-in-a-kernel">Global position in a kernel</a>. <a href="../api/loops/#HaloArrays.mapreduce_block-Union{Tuple{N}, Tuple{OP}, Tuple{F}, Tuple{F, OP, Union{AbstractHaloArray, CellGeometry}, Vararg{Union{AbstractHaloArray, CellGeometry, PerBlock}, N}}} where {F, OP, N}"><code>mapreduce_block</code></a> takes a <code>PerBlock</code> in the same way.</p><h2 id="On-a-GPU"><a class="docs-heading-anchor" href="#On-a-GPU">On a GPU</a><a id="On-a-GPU-1"></a><a class="docs-heading-anchor-permalink" href="#On-a-GPU" title="Permalink"></a></h2><p>On device storage the block is launched, not looped: the kernel body runs once per launch index <code>J</code> and must find its cell itself. The blocks go into a KernelAbstractions kernel as they are.</p><p>The ranges of a block are plain data, so the kernel takes the same object the CPU loop iterates and indexes it with the launch index; the launch runs over its <code>size</code>:</p><pre><code class="language-julia hljs">@kernel function update!(d, s, cells)
-    I = cells[@index(Global, Cartesian)]           # the storage cell of this work item
-    @inbounds siteview(d, I) .= rhs(sitevector(s, I))
+    @inbounds begin
+        I = cells[@index(Global, Cartesian)]       # the storage cell of this work item
+        siteview(d, I) .= rhs(sitevector(s, I))
+    end
 end
 foreach_block(dstate, state) do d, s
     cells = interior_cells(s)
@@ -93,10 +95,12 @@ foreach_block(dstate, state) do d, s
 end
 
 @kernel function scatter!(d, s, pairs, scale)
-    IL, IR = pairs[@index(Global, Cartesian)]      # the two cells of this face
-    F = scale * flux(sitevector(s, IL), sitevector(s, IR))
-    @inbounds siteview(d, IL) .-= F
-    @inbounds siteview(d, IR) .+= F
+    @inbounds begin
+        IL, IR = pairs[@index(Global, Cartesian)]  # the two cells of this face
+        F = scale * flux(sitevector(s, IL), sitevector(s, IR))
+        siteview(d, IL) .-= F
+        siteview(d, IR) .+= F
+    end
 end
 for dim in 1:2, color in 0:1                       # one colour: no two faces share a cell
     foreach_block(dstate, state) do d, s
@@ -134,4 +138,4 @@ site = UInt64(g[1] - 1) + GX * (UInt64(g[2] - 1) + GY * UInt64(g[3] - 1))   # GX
 e1, e2 = unit_vector(u, 1), unit_vector(u, 2)
 @inbounds for I in interior_cells(CellRanges(u))
     d[I] = (s[I + e1] + s[I - e1] + s[I + e2] + s[I - e2] - 4s[I]) * inv_h2
-end</code></pre><p>This is the layer under <code>foreach_block</code>. It has no advantage in speed, it does not run in chunks, and new code has no reason to start here.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../indexing/">« Index spaces</a><a class="docs-footer-nextpage" href="../habits/">Good habits »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Friday 25 December 2026 21:46">Friday 25 December 2026</span>. Using Julia version 1.10.14.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+end</code></pre><p>This is the layer under <code>foreach_block</code>. It has no advantage in speed, it does not run in chunks, and new code has no reason to start here.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../indexing/">« Index spaces</a><a class="docs-footer-nextpage" href="../habits/">Good habits »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 26 December 2026 00:03">Saturday 26 December 2026</span>. Using Julia version 1.10.14.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
