@@ -8,6 +8,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** a `MultiHaloArray` holds at most 31 arrays (was 32), counting
+  those of fields that are collections. Base stops specialising tuple
+  operations at 32 elements, so with 31 a plain `map` over the fields of any
+  collection is inferred and allocation-free, also in user code. More
+  components go on a field axis, as before.
 - **Breaking:** one struct describes the cells of a block. `CellRanges` now
   also gives the faces and is what a launched kernel takes; `FaceRanges` and
   `CellWindow` are removed.

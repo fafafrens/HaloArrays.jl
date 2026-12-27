@@ -267,14 +267,14 @@ end
         @test sitevector(mixed, I) === SVector(0.5, 1.5, 2.5, 3.5)
     end
 
-    @testset "up to 32 fields: no allocation" begin
-        # the largest collection (Julia stops specialising tuples above 32 elements)
+    @testset "up to 31 fields: no allocation" begin
+        # the largest collection (Base stops specialising tuples at 32 elements)
         rd(s, cr) = (a = 0.0; @inbounds for J in interior_cells(cr); a += sum(sitevector(s, J)); end; a)
         rd0(s, cr) = (rd(s, cr); nothing)      # `@allocated` of a call returning a Float64 counts its box on Julia 1.10
         wr!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .= v; end; nothing)
         acc!(d, cr, v) = (@inbounds for J in interior_cells(cr); siteview(d, J) .-= v; end; nothing)
         idx!(d, cr, v) = (@inbounds for J in interior_cells(cr); q = siteview(d, J); for k in eachindex(q); q[k] += v[k]; end; end; nothing)
-        for k in (11, 32)
+        for k in (11, 31)
             m = MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
                                fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic)
             cr = CellRanges(m); v = SVector{k}(ntuple(Float64, k)); J = first(interior_cells(cr))

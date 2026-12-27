@@ -493,12 +493,12 @@ end
 
 # ---- walks over the fields --------------------------------------------------
 # A field tuple is heterogeneous (boundary conditions and element types are
-# type parameters) and holds up to `MAX_FIELDS` = 32 arrays. Base's `map` on a
-# tuple is specialised only below 32 elements (at 32 a broadcast on a collection
-# allocates 36 kB), and `ntuple(i -> f(a[i]), Val(N))` allocates or not
-# depending on what was compiled before (16 B per field in `fill!`). So the map
-# over the fields is the one generated function here: one call per field, with
-# the position as a literal. The reduction is a plain recursion on the tail.
+# type parameters) and holds up to `MAX_FIELDS` = 31 arrays; the entries of a
+# site with field axes are a tuple of any length. Base's `map` on a tuple is
+# specialised only below 32 elements (a site of 48 entries: 21 ms and 40 MB in
+# place of 127 us), and both `map` and `ntuple(i -> f(a[i]), Val(N))` are twice
+# as slow in a face scatter on a few fields. So the map over a tuple is the one
+# generated function here: one call per element, with the position as a literal. The reduction is a plain recursion on the tail.
 
 # `(f(a[1], b[1], ...), f(a[2], b[2], ...), ...)` for tuples of one length.
 @generated function _static_map(f::F, a::Tuple{Vararg{Any,N}}, others::Vararg{Tuple{Vararg{Any,N}},M}) where {F,N,M}
