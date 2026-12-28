@@ -16,6 +16,21 @@ const KA = KernelAbstractions
 # A device array runs as one chunk: the constructors refuse more, `adapt` drops them.
 HaloArrays._storage_loop(::AbstractGPUArray, loop::HaloArrays._LoopChunks) = HaloArrays._LoopChunks(1, loop.backend)
 
+# ---- fill from the global index -----------------------------------------
+# `fill_from_global_indices!` on device storage: one launch over the entries
+# the block owns, each set from `f` of its global index.
+@kernel function _fill_global_kernel!(x, f, first::NTuple{N,Int}, offset::NTuple{N,Int}) where {N}
+    J = @index(Global, NTuple)
+    I = ntuple(d -> first[d] + J[d] - 1, Val(N))
+    @inbounds x[I...] = f(map(+, I, offset))
+end
+
+function HaloArrays._fill_entries!(f::F, x::AbstractGPUArray, range, offset) where {F}
+    backend = KA.get_backend(x)
+    _fill_global_kernel!(backend)(x, f, map(first, range), offset; ndrange=map(length, range))
+    return x
+end
+
 # ---- which queue writes this storage ------------------------------------
 # The kernels index the storage array by offsets, so a view qualifies only
 # when every index is a contiguous range over a dense parent (every HaloArrays
