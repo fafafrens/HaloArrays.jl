@@ -242,6 +242,44 @@ end
     end
 end
 
+# The helpers of a lattice kernel, in the index type of the window: the sum over
+# the neighbours and the site number in the whole domain.
+@kernel function _ka_neighbours!(d, site, p, w, gsize)
+    J = @index(Global, NTuple)
+    if is_cell_inbounds(w, J)
+        i = cell_linear_index(w, J)
+        @inbounds siteview(d, i) .= neighbor_sum(s -> sitevector(p, i + s), cell_strides(w))
+        @inbounds site[i] = global_cell_linear_index(w, J, gsize)
+    end
+end
+
+@testset "KernelAbstractions: lattice helpers for every index type" begin
+    host = MultiHaloArray(LocalHaloArray, Float32, (9, 8, 5), 1; fields=(:a, :b), boundary_condition=:periodic)
+    fill_from_global_indices!(I -> (I[1] + 10I[2] + 100I[3], sin(I[1] * I[2]) + I[3]), host); synchronize_halo!(host)
+    expected = similar(host)
+    foreach_block(expected, host) do d, s
+        for I in interior_cells(s)
+            siteview(d, I) .= neighbor_sum(e -> sitevector(s, I + e), unit_vector(s))
+        end
+    end
+    dev = adapt(JLArray, host)
+    backend = KA.get_backend(parent(dev.a))
+    sites = LinearIndices(size(host.a))
+    @testset "index_type = $T" for T in (Int32, UInt32, Int64, UInt64)
+        out = similar(dev); fill!(out, 0)
+        number = JLArray(zeros(Int, size(parent(host.a))))
+        for color in 0:1
+            foreach_block(out, dev) do d, s
+                w = interior_cell_window(s, color; index_type=T)
+                @test w isa CellRanges{3,1,T}
+                _ka_neighbours!(backend)(parent(d), number, parent(s), w, size(host.a); ndrange=size(w))
+            end
+        end
+        @test all(k -> Array(interior_view(out[k])) ≈ interior_view(expected[k]), 1:2)
+        @test Array(number)[interior_range(host.a)...] == sites
+    end
+end
+
 @testset "KernelAbstractions: kernels launched on the blocks of a device array" begin
     init(I) = (Float32(I[1] + 10I[2]), Float32(sin(I[1]) * I[2]), 1.0f0)
     host = MultiHaloArray(LocalHaloArray, Float32, (9, 8), 1; fields=(:a, :b, :c), boundary_condition=:periodic)

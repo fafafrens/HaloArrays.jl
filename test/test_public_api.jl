@@ -54,6 +54,7 @@ end
     @test issubset((:CellRanges, :interior_cell_window, :cell_index, :cell_linear_index, :cell_strides,
                     :cell_coordinates, :global_cell_index, :is_cell_inbounds, :face_pairs, :interior_faces,
                     :interior_cells), names(HaloArrays))
+    @test issubset((:global_cell_linear_index, :neighbor_sum), names(HaloArrays))
     @test fieldnames(CellRanges) == (:first, :extent, :halo, :global_offset, :first_face, :color, :layout)
     @test_throws MethodError interior_cell_window(CellRanges(ha))   # by hand: the ranges and the storage
     # no tile argument is left on the per-array queries

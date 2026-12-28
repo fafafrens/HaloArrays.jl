@@ -637,6 +637,52 @@ end
         end
     end
 
+    @testset "global_cell_linear_index: the site number in the whole domain" begin
+        for (dims, halo) in (((7,), 1), ((4, 5), 1), ((3, 4, 5), 2))
+            u = LocalHaloArray(Float64, dims, halo; boundary_condition=:periodic)
+            sites = LinearIndices(size(u))
+            for T in (Int32, UInt32, Int, UInt16), S in (Int, UInt32, UInt64)
+                gsize = S.(size(u))
+                w = interior_cell_window(u; index_type=T)
+                @test all(CartesianIndices(size(w))) do J
+                    n = @inferred global_cell_linear_index(w, Tuple(J), gsize)
+                    n isa S && n == sites[global_cell_index(w, J)...] && global_cell_linear_index(w, J, gsize) == n
+                end
+                for color in 0:1                                        # a colour: every site of that parity, once
+                    wc = interior_cell_window(u, color; index_type=T)
+                    seen = [global_cell_linear_index(wc, J, gsize) for J in CartesianIndices(size(wc)) if is_cell_inbounds(wc, J)]
+                    @test sort(seen) == [sites[I] for I in CartesianIndices(size(u)) if mod(sum(Tuple(I)), 2) == color]
+                end
+            end
+        end
+        # a domain of more cells than a 32-bit window index holds: the site number is in the type of the size
+        w = interior_cell_window(LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:periodic); index_type=UInt8)
+        @test global_cell_linear_index(w, (4, 4), (2^20, 2^20)) == 4 + 2^20 * 3
+    end
+
+    @testset "neighbor_sum: f(s) + f(-s) over the steps" begin
+        u = LocalHaloArray(Float64, (5, 4, 3), 1; boundary_condition=:periodic)
+        fill_from_global_indices!(I -> I[1] + 10.0 * I[2]^2 + 100.0 * I[3]^3, u); synchronize_halo!(u)
+        x, w, e = parent(u), interior_cell_window(u), unit_vector(u)
+        st = cell_strides(w)
+        @test all(CartesianIndices(size(w))) do J
+            I, i = cell_index(w, J), cell_linear_index(w, J)
+            hand = x[I + e[1]] + x[I - e[1]] + x[I + e[2]] + x[I - e[2]] + x[I + e[3]] + x[I - e[3]]
+            (@inferred neighbor_sum(s -> x[i + s], st)) == hand && neighbor_sum(d -> x[I + d], e) == hand
+        end
+        @test neighbor_sum(s -> s, (1, 2, 3)) == 0 && neighbor_sum(abs, (2,)) == 4
+        wu = interior_cell_window(u; index_type=UInt32)                 # an unsigned stride: `-s` wraps, `i - s` is exact
+        @test all(J -> neighbor_sum(s -> x[cell_linear_index(wu, J) + s], cell_strides(wu)) ==
+                       neighbor_sum(s -> x[cell_linear_index(w, J) + s], st), CartesianIndices(size(w)))
+        c = MultiHaloArray(LocalHaloArray, Float32, (6, 5), 1; fields=(:a, :b, :c), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> (I[1], I[2], 1), c); synchronize_halo!(c)
+        fs, wc = field_storages(c), interior_cell_window(CellRanges(c), parent(c.a))
+        allsites(fs, wc) = (t = zero(SVector{3,Float32}); for J in CartesianIndices(size(wc)); i = cell_linear_index(wc, J)
+                                t += @inbounds neighbor_sum(s -> sitevector(fs, i + s), cell_strides(wc)); end; t)
+        @test allsites(fs, wc) == 4 * SVector{3,Float32}(sum(parent(c.a)[2:7, 2:6]), sum(parent(c.b)[2:7, 2:6]), 30)
+        @test @allocated(allsites(fs, wc)) == 0
+    end
+
     @testset "linear/slice indexing is refused with instructive errors" begin
         # The indexing contract (see the guide's Indexing section): full-dims
         # global scalar indexing only. Linear indexing and slices point the

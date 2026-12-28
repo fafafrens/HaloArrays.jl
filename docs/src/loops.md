@@ -360,7 +360,8 @@ index `J` from `@index(Global, NTuple)` or `@index(Global, Cartesian)`:
 |:-----|:------|
 | [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index |
 | [`cell_linear_index`](@ref)`(w, J)`, [`cell_strides`](@ref)`(w)` | the cell as a linear storage index, and the offsets of its neighbours |
-| [`global_cell_index`](@ref)`(w, J)` | the position of the cell in the whole domain |
+| [`global_cell_index`](@ref)`(w, J)`, [`global_cell_linear_index`](@ref)`(w, J, size(u))` | the position of the cell in the whole domain, and its site number there |
+| [`neighbor_sum`](@ref)`(f, cell_strides(w))` | `f(s) + f(-s)` over the directions: the sum over the nearest neighbours |
 | [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all |
 
 See `examples/tutorials/gpu.jl`.
@@ -403,8 +404,13 @@ A kernel that addresses the storage through a Cartesian index redoes the
 conversion to a linear address for every neighbour read.
 [`cell_linear_index`](@ref)`(w, J)` converts once per cell and
 [`cell_strides`](@ref)`(w)` are the neighbour offsets, so a nearest-neighbour
-stencil reads `x[i + s[d]]` and `x[i - s[d]]` with one add each. The index type
-is `Int32` unless the storage exceeds `2^31` elements (`index_type=Int`).
+stencil reads `x[i + s[d]]` and `x[i - s[d]]` with one add each;
+[`neighbor_sum`](@ref)`(s -> x[i + s], cell_strides(w))` is their sum over all
+directions. The index type is `Int32` by default and must hold the linear
+index of the last cell of ONE array of the block: pass `index_type=UInt32`
+up to `2^32` elements and `index_type=Int` above. A window that does not fit
+is refused when it is built. The site number in the whole domain is separate
+(below) and may be wider than the window's type.
 Measured on Metal this is 1.4 to 2 times faster than `cell_index` for
 nearest-neighbour stencils in 4-D.
 
@@ -446,8 +452,12 @@ generator, so that a Monte Carlo run gives the same fields on 1 or 4 ranks.
 
 ```julia
 g    = global_cell_index(w, J)                    # in the kernel; (gx, gy, gz)
-site = UInt64(g[1] - 1) + GX * (UInt64(g[2] - 1) + GY * UInt64(g[3] - 1))   # GX, GY: size(u), passed in
+site = global_cell_linear_index(w, J, gsize)      # gsize = size(u), passed in; 1-based, column-major
 ```
+
+The site number is computed in the integer type of `gsize`, so a domain of
+more than `2^31` cells is numbered in `Int` whatever the index type of the
+window.
 
 [`cell_coordinates`](@ref)`(w, J)` gives the storage coordinates of the cell in
 the window's index type (`cell_index` without the conversion to `Int`); none of

@@ -254,17 +254,15 @@ position in the whole domain, 1-based, the same on every MPI rank (the value of
 index type.
 
 Use it inside a kernel for anything that must not depend on the decomposition:
-a position-dependent coefficient, or the counter of a counter-based random
-number generator.
+a position-dependent coefficient. The site number for a counter-based random
+number generator is [`global_cell_linear_index`](@ref).
 
 ```julia
-@kernel function update!(x, w, gsize, key, sweep)
+@kernel function update!(x, w, gsize)
     J = @index(Global, NTuple)
     if is_cell_inbounds(w, J)
-        i = cell_linear_index(w, J)
         g = global_cell_index(w, J)                       # (gx, gy) in the whole domain
-        site = UInt64(g[1] - 1) + UInt64(gsize[1]) * UInt64(g[2] - 1)
-        r = random_numbers(site, sweep, key)              # same on 1 block or many
+        x[cell_linear_index(w, J)] = profile(g[1], gsize[1])
         ...
     end
 end
@@ -276,3 +274,60 @@ itself.
 @inline global_cell_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
     map(+, cell_coordinates(w, J), w.global_offset)
 @inline global_cell_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = global_cell_index(w, Tuple(J))
+
+"""
+    global_cell_linear_index(w, J, global_size)
+
+**Global** linear index of the cell at launch index `J` of the ranges of
+[`interior_cell_window`](@ref): its position in the whole domain of size
+`global_size` (`size(u)` of the array), 1-based and column-major,
+`LinearIndices(global_size)[global_cell_index(w, J)...]`. It is the same on
+every MPI rank and for every decomposition, so it is the site number for a
+counter-based random number generator.
+
+The arithmetic is done in the integer type of `global_size`: `size(u)` gives
+`Int`, which holds any domain; a domain of fewer than 2³² cells may pass
+`UInt32.(size(u))` to stay in 32 bits. The index type of the window only has
+to hold the coordinates of the block, not the site number.
+
+```julia
+@kernel function update!(x, w, gsize, key, sweep)
+    J = @index(Global, NTuple)
+    if is_cell_inbounds(w, J)
+        site = global_cell_linear_index(w, J, gsize)      # same on 1 block or many
+        r = random_numbers(site, sweep, key)
+        ...
+    end
+end
+```
+"""
+@inline function global_cell_linear_index(w::CellRanges{N}, J::NTuple{N,<:Integer}, global_size::NTuple{N,<:Integer}) where {N}
+    S = eltype(global_size)
+    return _column_major(map(g -> g % S, global_cell_index(w, J)), global_size)
+end
+@inline global_cell_linear_index(w::CellRanges{N}, J::CartesianIndex{N}, global_size::NTuple{N,<:Integer}) where {N} =
+    global_cell_linear_index(w, Tuple(J), global_size)
+# 1 + (g[1] - 1) + n[1] * ((g[2] - 1) + n[2] * (...)), by Horner from the last dimension.
+@inline _column_major(g::Tuple{Any}, n::Tuple{Any}) = g[1]
+@inline _column_major(g::Tuple, n::Tuple) = g[1] + n[1] * (_column_major(Base.tail(g), Base.tail(n)) - one(n[1]))
+
+"""
+    neighbor_sum(f, steps)
+
+`f(s) + f(-s)` summed over the `steps`, a tuple of the offsets to the
+neighbours along each direction: [`cell_strides`](@ref)`(w)` for a linear
+index, [`unit_vector`](@ref)`(s)` for a Cartesian one. It is the sum over the
+`2N` nearest neighbours of a lattice update, unrolled over the directions with
+`f` inlined at every call, whatever the compiler would decide for a closure
+passed to `sum` or `map`.
+
+```julia
+i = cell_linear_index(w, J)
+σ = neighbor_sum(s -> sitevector(ϕ, i + s), cell_strides(w))      # all fields, 2N neighbours
+lap = neighbor_sum(e -> u[I + e], unit_vector(u)) - 2 * length(unit_vector(u)) * u[I]
+```
+"""
+Base.@propagate_inbounds neighbor_sum(f::F, steps::Tuple) where {F} = _neighbor_sum(f, steps...)
+Base.@propagate_inbounds _neighbor_sum(f::F, s) where {F} = (@inline f(s)) + (@inline f(-s))
+Base.@propagate_inbounds _neighbor_sum(f::F, s, rest::Vararg{Any,M}) where {F,M} =
+    (@inline f(s)) + (@inline f(-s)) + _neighbor_sum(f, rest...)

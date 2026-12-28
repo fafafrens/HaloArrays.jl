@@ -79,6 +79,10 @@ end
         # the colour is every owned cell of that global parity, once
         @test count(J -> is_cell_inbounds(w, J), CartesianIndices(size(w))) == sum(length, interior_cells(cr, color))
     end
+    # the site number is that of the whole domain, whatever the decomposition
+    sites, wfull = LinearIndices(size(u)), interior_cell_window(u; index_type=UInt32)
+    @test all(J -> global_cell_linear_index(wfull, J, size(u)) == sites[global_cell_index(wfull, J)...] ==
+                   sites[interior_to_global_index(u, Tuple(cell_index(wfull, J)) .- h)...], CartesianIndices(size(wfull)))
     full = interior_cell_window(u)
     mine = [global_cell_index(full, Tuple(J)) for J in CartesianIndices(size(full))]
     everyone = MPI.Allreduce(length(mine), +, comm)

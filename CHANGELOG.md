@@ -6,6 +6,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `global_cell_linear_index(w, J, size(u))`: the site number of a cell in the
+  whole domain, inside a launched kernel, the same for every decomposition
+  (the counter of a counter-based random number generator). The arithmetic is
+  in the integer type of the size, so the index type of the window need not
+  hold it.
+- `neighbor_sum(f, steps)`: `f(s) + f(-s)` over `cell_strides(w)` or
+  `unit_vector(s)`, unrolled with `f` inlined at every call. The manual and
+  the `sitevector` docstring now use it for the sum over nearest neighbours.
+
+### Changed
+
+- Tests launch kernels with `index_type` `Int32`, `UInt32`, `Int64` and
+  `UInt64` on a device backend; the manual says when a wider type is needed.
+
 ## [0.22.0] — 2026-12-28
 
 ### Changed
