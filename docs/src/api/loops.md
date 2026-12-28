@@ -5,7 +5,7 @@ GPU / KernelAbstractions kernels.
 
 ```@autodocs
 Modules = [HaloArrays]
-Pages = ["block.jl", "face_ranges.jl", "cell_ranges.jl", "cell_kernel_windows.jl"]
+Pages = ["block.jl", "mapreduce_slices.jl", "face_ranges.jl", "cell_ranges.jl", "cell_kernel_windows.jl"]
 Order = [:function]
 Private = false
 ```
