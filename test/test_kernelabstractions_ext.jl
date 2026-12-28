@@ -244,12 +244,12 @@ end
 
 # A lattice kernel in the index type of the window: the sum over the neighbours
 # at `i ± stride` and the site number in the whole domain.
-@kernel function _ka_neighbours!(d, site, p, w, gsize)
+@kernel function _ka_neighbours!(d, site, p, w)
     J = @index(Global, NTuple)
     if is_cell_inbounds(w, J)
         i = cell_linear_index(w, J)
         @inbounds siteview(d, i) .= sum(map(@inline(s -> sitevector(p, i + s) + sitevector(p, i - s)), cell_strides(w)))
-        @inbounds site[i] = global_cell_linear_index(w, J, gsize)
+        @inbounds site[i] = global_cell_linear_index(w, J)
     end
 end
 
@@ -272,7 +272,7 @@ end
             foreach_block(out, dev) do d, s
                 w = interior_cell_window(s, color; index_type=T)
                 @test w isa CellRanges{3,1,T}
-                _ka_neighbours!(backend)(parent(d), number, parent(s), w, size(host.a); ndrange=size(w))
+                _ka_neighbours!(backend)(parent(d), number, parent(s), w; ndrange=size(w))            # a collection: nothing to pass
             end
         end
         @test all(k -> Array(interior_view(out[k])) ≈ interior_view(expected[k]), 1:2)

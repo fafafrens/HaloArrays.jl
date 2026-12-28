@@ -641,23 +641,39 @@ end
         for (dims, halo) in (((7,), 1), ((4, 5), 1), ((3, 4, 5), 2))
             u = LocalHaloArray(Float64, dims, halo; boundary_condition=:periodic)
             sites = LinearIndices(size(u))
-            for T in (Int32, UInt32, Int, UInt16), S in (Int, UInt32, UInt64)
-                gsize = S.(size(u))
+            @test CellRanges(u).global_size == dims
+            for T in (Int32, UInt32, Int, UInt16)
                 w = interior_cell_window(u; index_type=T)
                 @test all(CartesianIndices(size(w))) do J
-                    n = @inferred global_cell_linear_index(w, Tuple(J), gsize)
-                    n isa S && n == sites[global_cell_index(w, J)...] && global_cell_linear_index(w, J, gsize) == n
+                    n = @inferred global_cell_linear_index(w, Tuple(J))
+                    n isa Int && n == sites[global_cell_index(w, J)...] && global_cell_linear_index(w, J) == n
                 end
                 for color in 0:1                                        # a colour: every site of that parity, once
                     wc = interior_cell_window(u, color; index_type=T)
-                    seen = [global_cell_linear_index(wc, J, gsize) for J in CartesianIndices(size(wc)) if is_cell_inbounds(wc, J)]
+                    seen = [global_cell_linear_index(wc, J) for J in CartesianIndices(size(wc)) if is_cell_inbounds(wc, J)]
                     @test sort(seen) == [sites[I] for I in CartesianIndices(size(u)) if mod(sum(Tuple(I)), 2) == color]
                 end
             end
         end
-        # a domain of more cells than a 32-bit window index holds: the site number is in the type of the size
-        w = interior_cell_window(LocalHaloArray(Float64, (4, 4), 1; boundary_condition=:periodic); index_type=UInt8)
-        @test global_cell_linear_index(w, (4, 4), (2^20, 2^20)) == 4 + 2^20 * 3
+        # the size is that of the GRID: a collection and field axes need nothing passed
+        c = MultiHaloArray(LocalHaloArray, Float32, (6, 5), 1; fields=(:a, :b, :c), boundary_condition=:periodic)
+        f = LocalHaloArray(Float32, (6, 5), 1; leading_axes=(3,), trailing_axes=(2,), boundary_condition=:periodic)
+        for x in (c, f)
+            @test size(x) != (6, 5) && CellRanges(x).global_size == (6, 5)
+            foreach_block(x) do s
+                w = interior_cell_window(s)
+                @test all(J -> global_cell_linear_index(w, J) == LinearIndices((6, 5))[J], CartesianIndices(size(w)))
+            end
+        end
+        # chunks keep the size of the whole grid
+        k = LocalHaloArray(Float64, (4, 6), 1; boundary_condition=:periodic, chunks=3)
+        seen = Int[]
+        foreach_block(k) do s
+            w = interior_cell_window(s)
+            @test CellRanges(s).global_size == (4, 6)
+            append!(seen, (global_cell_linear_index(w, J) for J in CartesianIndices(size(w))))
+        end
+        @test sort(seen) == 1:24
     end
 
     @testset "linear/slice indexing is refused with instructive errors" begin

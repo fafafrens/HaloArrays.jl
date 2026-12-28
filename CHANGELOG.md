@@ -18,11 +18,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the result copied to the host). The values accumulate in the type `op`
   gives them, so a predicate counts. It is not the `dims=` reduction removed
   in 0.19: nothing distributed is returned.
-- `global_cell_linear_index(w, J, size(u))`: the site number of a cell in the
-  whole domain, inside a launched kernel, the same for every decomposition
-  (the counter of a counter-based random number generator). The arithmetic is
-  in the integer type of the size, so the index type of the window need not
-  hold it.
+- `global_cell_linear_index(w, J)`: the site number of a cell in the whole
+  domain, inside a launched kernel, the same for every decomposition (the
+  counter of a counter-based random number generator). `CellRanges` carries
+  the size of the grid (new field `global_size`), so nothing is passed, on a
+  collection and with field axes too; the result is an `Int` whatever the
+  index type of the window.
 
 ### Changed
 

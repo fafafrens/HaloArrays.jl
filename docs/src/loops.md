@@ -360,7 +360,7 @@ index `J` from `@index(Global, NTuple)` or `@index(Global, Cartesian)`:
 |:-----|:------|
 | [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index |
 | [`cell_linear_index`](@ref)`(w, J)`, [`cell_strides`](@ref)`(w)` | the cell as a linear storage index, and the offsets of its neighbours |
-| [`global_cell_index`](@ref)`(w, J)`, [`global_cell_linear_index`](@ref)`(w, J, size(u))` | the position of the cell in the whole domain, and its site number there |
+| [`global_cell_index`](@ref)`(w, J)`, [`global_cell_linear_index`](@ref)`(w, J)` | the position of the cell in the whole domain, and its site number there |
 | [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all |
 
 See `examples/tutorials/gpu.jl`.
@@ -455,11 +455,12 @@ generator, so that a Monte Carlo run gives the same fields on 1 or 4 ranks.
 
 ```julia
 g    = global_cell_index(w, J)                    # in the kernel; (gx, gy, gz)
-site = global_cell_linear_index(w, J, gsize)      # gsize = size(u), passed in; 1-based, column-major
+site = global_cell_linear_index(w, J)             # the site number: 1-based, column-major over the grid
 ```
 
-The site number is computed in the integer type of `gsize`, so a domain of
-more than `2^31` cells is numbered in `Int` whatever the index type of the
+The ranges carry the size of the grid, so nothing is passed, for a collection
+and with field axes too. The site number is an `Int`, so a domain of more
+than `2^31` cells is numbered correctly whatever the index type of the
 window.
 
 [`cell_coordinates`](@ref)`(w, J)` gives the storage coordinates of the cell in
