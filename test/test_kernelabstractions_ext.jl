@@ -341,6 +341,7 @@ end
     fill_from_global_indices!(I -> (I[1], 2 * I[2]), c)
     @test mapreduce_slices((s, I) -> sitevector(s, I), +, Adapt.adapt(JLArray, c); dims=1) ==
           mapreduce_slices((s, I) -> sitevector(s, I), +, c; dims=1)
+end
 
 # `fill_from_global_indices!` on device storage: one launch, the same cells as on the host.
 @testset "KernelAbstractions extension: fill_from_global_indices! on a device" begin

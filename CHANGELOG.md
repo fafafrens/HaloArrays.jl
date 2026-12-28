@@ -19,6 +19,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gives them, so a predicate counts. It is not the `dims=` reduction removed
   in 0.19: nothing distributed is returned.
 
+### Changed
+
+- `fill_from_global_indices!` on device storage fills in one launch on the
+  device (it was a host loop with scalar writes, which a GPU array refuses).
+  `f` is then a kernel function; a coefficient that varies in space is a
+  small device table read at the global index. At 256×256×128 on Metal:
+  0.9 ms, against 5.1 ms for filling on the host and copying.
+- Manual: *Independent copies: a replica axis*, a lattice with one more grid
+  dimension of halo width 0 swept in one launch.
+
 ## [0.22.0] — 2026-12-28
 
 ### Changed
