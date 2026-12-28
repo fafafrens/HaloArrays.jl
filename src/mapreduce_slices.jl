@@ -57,8 +57,10 @@ that of `f` (and of `init`); accumulate in a wider type by passing `out`.
 On MPI every rank calls it and gets the same array. On device storage the
 cells are reduced in one launch per block and only the result, of the size of
 the kept directions of the block, is copied to the host; `f` must then be a
-kernel function (no host arrays in its closure), and its values are summed in
-their own type on the device and in `eltype(out)` on the host.
+kernel function (no host arrays in its closure). Its values are accumulated on
+the device in their own type, widened by `init` when one is given (so pass an
+`init` the device has, `-Inf32` on a GPU without `Float64`), and in
+`eltype(out)` on the host.
 """
 function mapreduce_slices end
 
@@ -78,7 +80,7 @@ function mapreduce_slices!(out::Array, f::F, op::OP, u::_BlockArgument, others::
         "mapreduce_slices!: the result has size $(size(out)), the grid has $(_kept(_grid_size(ref), kept)) along dims = $kept"))
     start = _slice_init(init, op, eltype(out))
     fill!(out, start)
-    _reduce_slices!(out, f, op, arrays, ref, kept, start, parent(ref))
+    _reduce_slices!(out, f, op, arrays, ref, kept, start, init, parent(ref))
     return _global_slices!(out, op, communicator(ref))
 end
 
@@ -104,8 +106,10 @@ function _slice_value_type(f::F, blocks::Tuple) where {F}
 end
 @inline _grid_block(b::HaloBlock) = b
 @inline _grid_block(g::CellGeometry) = parent(g)
-_slice_eltype(op, ::_NoInit, ::Type{T}) where {T} = T
-_slice_eltype(op, init, ::Type{T}) where {T} = Base.promote_op(op, typeof(init), T)
+# The type the values accumulate in: what `op` makes of them (`Bool + Bool` is
+# an `Int`, so a predicate counts), and of `init` when there is one.
+_slice_eltype(op, ::_NoInit, ::Type{T}) where {T} = Base.promote_op(op, T, T)
+_slice_eltype(op, init, ::Type{T}) where {T} = Base.promote_op(op, typeof(init), _slice_eltype(op, _NoInit(), T))
 
 # One block: every cell goes to the slice of its global index.
 function _accumulate_slices!(out, f::F, op::OP, blocks::Tuple, kept) where {F,OP}
@@ -120,7 +124,7 @@ end
 # Host storage. Chunks are cut along the last grid dimension: when it is kept
 # they own different slices and share `out`; when it is not, each fills its
 # own array and the arrays are combined.
-function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, ::AbstractArray) where {F,OP}
+function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, init, ::AbstractArray) where {F,OP}
     loop = ref.loop
     if loop.count == 1 || _spatial_ndims(ref) in kept
         _foreach_chunk(b -> (_accumulate_slices!(out, f, op, _blocks(arrays, ref, b), kept); nothing), loop)

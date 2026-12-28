@@ -325,9 +325,17 @@ end
     nb = mapreduce_slices(+, g; dims=1) do s, I                          # a neighbour
         @inbounds s[I] * s[I + unit_vector(s, 2)]
     end
-    @test nb == [sum(A[i, :, :] .* circshift(A[i, :, :], (-1, 0))) for i in 1:12]
+    @test nb ≈ [sum(A[i, :, :] .* circshift(A[i, :, :], (-1, 0))) for i in 1:12]       # Float32 sums: the order differs
     table = Float32[y * m for y in 1:10, m in 1:2]
-    @test _slice_modes(g, JLArray(table)) == _slice_modes(u, table)
+    @test _slice_modes(g, JLArray(table)) ≈ _slice_modes(u, table)
+
+    # a predicate counts, and `init` may widen the values: as on the host
+    @test mapreduce_slices((s, I) -> s[I] > 500, +, g; dims=1) == mapreduce_slices((s, I) -> s[I] > 500, +, u; dims=1)
+    ints = LocalHaloArray(Int32, (6, 5), 1; boundary_condition=:periodic)
+    fill_from_global_indices!(I -> I[1] * I[2], ints)
+    gi = Adapt.adapt(JLArray, ints)
+    @test mapreduce_slices(value, max, gi; dims=1, init=-Inf) == mapreduce_slices(value, max, ints; dims=1, init=-Inf) == 5.0 .* (1:6)
+    @test mapreduce_slices(value, max, gi; dims=1, init=typemin(Int32)) == Int32.(5 .* (1:6))
 
     c = MultiHaloArray(LocalHaloArray, Float32, (8, 6), 1; fields=(:a, :b), boundary_condition=:periodic)
     fill_from_global_indices!(I -> (I[1], 2 * I[2]), c)

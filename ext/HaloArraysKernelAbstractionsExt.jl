@@ -179,20 +179,21 @@ end
     @inbounds plane[J...] = acc
 end
 
-function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, storage::AbstractGPUArray) where {F,OP}
+function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, init, storage::AbstractGPUArray) where {F,OP}
     blocks = HaloArrays._blocks(arrays, ref, 1)
     block = HaloArrays._grid_block(first(blocks))
     cells = HaloArrays.interior_cells(block)
     N = ndims(cells)
-    T = HaloArrays._slice_value_type(f, blocks)
+    T = HaloArrays._slice_eltype(op, init, HaloArrays._slice_value_type(f, blocks))    # the accumulator on the device
+    first_value = HaloArrays._slice_init(init, op, T)
     removed = filter(d -> !(d in kept), ntuple(identity, N))
     R = isempty(removed) ? 0 : last(removed)                          # the direction the kernel loops over
     plane = similar(storage, T, ntuple(d -> d == R ? 1 : size(cells, d), N))
     backend = KA.get_backend(storage)
-    _slices_kernel!(backend)(plane, f, op, convert(T, start), blocks, Tuple(first(cells)), R == 0 ? 1 : size(cells, R), Val(R);
+    _slices_kernel!(backend)(plane, f, op, first_value, blocks, Tuple(first(cells)), R == 0 ? 1 : size(cells, R), Val(R);
                              ndrange=size(plane))
     rest = filter(!=(R), removed)
-    slices = Array(isempty(rest) ? plane : reduce(op, plane; dims=rest, init=convert(T, start)))
+    slices = Array(isempty(rest) ? plane : reduce(op, plane; dims=rest, init=first_value))
     origin = first(cells)
     for J in CartesianIndices(slices)                                 # size 1 along the removed directions
         G = CartesianIndex(HaloArrays._kept(Tuple(HaloArrays.global_index(block, origin + J - oneunit(J))), kept))

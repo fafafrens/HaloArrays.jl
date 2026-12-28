@@ -35,6 +35,12 @@ _slices_into!(out, u, d) = (mapreduce_slices!(out, _cellvalue, +, u; dims=d); no
         w = mapreduce_slices((s, I) -> s[I] * global_index(s, I)[2], +, u; dims=1)
         @test w ≈ [sum(A[i, y, z] * y for y in 1:10, z in 1:8) for i in 1:12]
 
+        # a predicate counts: the values accumulate in the type `op` gives them
+        count = mapreduce_slices((s, I) -> s[I] > 500, +, u; dims=3)
+        @test count isa Vector{Int} && count == [sum(>(500), A[:, :, k]) for k in 1:8]
+        @test mapreduce_slices((s, I) -> Int8(1), +, u; dims=1) == fill(Int8(80), 12)
+        @test eltype(mapreduce_slices((s, I) -> round(Int, s[I]), max, u; dims=1, init=-Inf)) == Float64
+
         # in place, in a wider type than the cells
         out = zeros(BigFloat, 12)
         @test mapreduce_slices!(out, _cellvalue, +, u; dims=1) === out
