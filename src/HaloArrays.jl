@@ -94,6 +94,7 @@ export interior_view,
     cell_strides,
     cell_coordinates,
     global_cell_index,
+    global_cell_linear_index,
     unit_vector,
     interior_to_global_index,
     fill_from_global_indices!

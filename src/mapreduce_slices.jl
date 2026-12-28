@@ -20,7 +20,6 @@ function _kept_dims(dims::Tuple{Vararg{Integer}}, n)
     return map(Int, dims)
 end
 
-@inline _grid_size(ref::AbstractSingleHaloArray) = _grid_part(size(ref), field_axes(ref))
 @inline _kept(t::Tuple, kept::Tuple) = map(d -> t[d], kept)
 
 """
