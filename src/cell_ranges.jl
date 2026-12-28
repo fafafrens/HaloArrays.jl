@@ -27,6 +27,7 @@ struct CellRanges{N,C,T<:Integer,Halo,L}
     extent::NTuple{N,Int}        # owned cells per dimension
     halo::Halo
     global_offset::NTuple{N,T}   # global index minus storage coordinate, per dimension, for this rank (modulo `T`)
+    global_size::NTuple{N,Int}   # cells of the whole domain per dimension: the site number of a cell
     first_face::NTuple{N,T}      # lower cell of the first face of this block, per dimension
     color::T                     # the storage parity of the cells of a coloured launch (`C != 0`)
     layout::L                    # `nothing`, or `(first, strides)` of one storage array: linear indices in a kernel
@@ -37,10 +38,10 @@ const _LoopRanges{N,Halo} = CellRanges{N,0,Int,Halo,Nothing}
 # A whole block owns the face below its first cell (it scatters into a ghost).
 # A chunk of a block does not along the dimension it is cut: that face belongs
 # to the chunk below, so the chunks together visit every face once.
-CellRanges(indices::CartesianIndices, halo, global_offset) =
-    CellRanges(indices, halo, global_offset, map(r -> first(r) - 1, indices.indices))
-CellRanges(indices::CartesianIndices{N}, halo, global_offset, first_face) where {N} =
-    CellRanges{N,0,Int,typeof(halo),Nothing}(Tuple(first(indices)), size(indices), halo, global_offset, first_face, 0, nothing)
+CellRanges(indices::CartesianIndices, halo, global_offset, global_size) =
+    CellRanges(indices, halo, global_offset, global_size, map(r -> first(r) - 1, indices.indices))
+CellRanges(indices::CartesianIndices{N}, halo, global_offset, global_size, first_face) where {N} =
+    CellRanges{N,0,Int,typeof(halo),Nothing}(Tuple(first(indices)), size(indices), halo, global_offset, global_size, first_face, 0, nothing)
 
 # The owned cells as one box, whatever the ranges are set up for.
 @inline _owned_cells(r::CellRanges{N}) where {N} =
@@ -57,18 +58,20 @@ CellRanges(indices::CartesianIndices{N}, halo, global_offset, first_face) where 
     rows = _chunk_rows(last(ranges), b, n)
     owned = CartesianIndices((Base.front(ranges)..., rows))
     first_face = (Base.front(cells.first_face)..., b == 1 ? last(cells.first_face) : first(rows))
-    return CellRanges(owned, cells.halo, cells.global_offset, first_face)
+    return CellRanges(owned, cells.halo, cells.global_offset, cells.global_size, first_face)
 end
 
 # The cells of a collection are those of its fields, which share the grid.
 CellRanges(c::AbstractHaloCollection) = CellRanges(_geometry_field(c))
+# The cells of the whole domain per grid dimension (field axes left out).
+@inline _grid_size(u::AbstractSingleHaloArray) = _grid_part(size(u), field_axes(u))
 # A single array: its owned cells on the grid (field axes left out) and where
 # they sit in the global domain.
 function CellRanges(u::AbstractSingleHaloArray)
     indices = CartesianIndices(_spatial_interior_range(u))
     origin = _grid_part(_block_origin(u), field_axes(u))
     global_offset = map(-, origin, Tuple(first(indices)))
-    return CellRanges(indices, halo_width(u), global_offset)
+    return CellRanges(indices, halo_width(u), global_offset, _grid_size(u))
 end
 
 """

@@ -662,7 +662,7 @@ With the linear index a stencil reads its neighbours at `x[i + sμ]`, `x[i - sμ
 for the [`cell_strides`](@ref) `sμ`, so the kernel does not redo the
 Cartesian→linear conversion for every neighbour read: 1.4–2× faster on Metal
 for nearest-neighbour stencils in 4D. The index type is `Int32` by default
-(`index_type=Int` for storages above 2³¹ elements).
+(`index_type=UInt32` or `Int` for an array of the block above 2³¹ elements).
 
 With a GPU array package loaded (the extension triggers on KernelAbstractions
 and GPUArraysCore, which CUDA, Metal, AMDGPU and oneAPI all load) the ghost

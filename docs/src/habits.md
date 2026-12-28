@@ -177,6 +177,10 @@ between them falls back to scalar indexing.
   or, for nearest neighbours, [`interior_cell_window`](@ref)`(s)` with
   [`cell_linear_index`](@ref) and [`cell_strides`](@ref); keep
   the index type `Int32` unless the storage exceeds `2^31` elements.
+- Mark a closure handed to `map` or `sum` inside a kernel `@inline`
+  (`sum(map(@inline(s -> x[i + s] + x[i - s]), cell_strides(w)))`): the
+  compiler may otherwise leave a call in the kernel, which one project
+  measured as 7 times slower on an A100.
 - Keep the ghost refresh on the device. With a GPU array package loaded,
   `synchronize_halo!` fills all rule faces in one launch and the MPI exchange
   packs its buffers with kernels. One MPI rank per GPU, with a GPU-aware MPI,

@@ -89,7 +89,7 @@ function _cell_window(::Val{C}, storage_color::Integer, ranges::_LoopRanges{N}, 
         # negative on the first block (minus the halo width), which an unsigned
         # type cannot hold: stored modulo `T`, and added back with the same
         # wrapping arithmetic
-        map(o -> o % T, ranges.global_offset),
+        map(o -> o % T, ranges.global_offset), ranges.global_size,
         map(T, ranges.first_face), T(storage_color), layout)
 end
 
@@ -254,17 +254,15 @@ position in the whole domain, 1-based, the same on every MPI rank (the value of
 index type.
 
 Use it inside a kernel for anything that must not depend on the decomposition:
-a position-dependent coefficient, or the counter of a counter-based random
-number generator.
+a position-dependent coefficient. The site number for a counter-based random
+number generator is [`global_cell_linear_index`](@ref).
 
 ```julia
-@kernel function update!(x, w, gsize, key, sweep)
+@kernel function update!(x, w, gsize)
     J = @index(Global, NTuple)
     if is_cell_inbounds(w, J)
-        i = cell_linear_index(w, J)
         g = global_cell_index(w, J)                       # (gx, gy) in the whole domain
-        site = UInt64(g[1] - 1) + UInt64(gsize[1]) * UInt64(g[2] - 1)
-        r = random_numbers(site, sweep, key)              # same on 1 block or many
+        x[cell_linear_index(w, J)] = profile(g[1], gsize[1])
         ...
     end
 end
@@ -276,3 +274,35 @@ itself.
 @inline global_cell_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
     map(+, cell_coordinates(w, J), w.global_offset)
 @inline global_cell_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = global_cell_index(w, Tuple(J))
+
+"""
+    global_cell_linear_index(w, J)
+
+**Global** linear index of the cell at launch index `J` of the ranges of
+[`interior_cell_window`](@ref): its site number in the whole domain, 1-based
+and column-major over the grid, `LinearIndices(grid)[global_cell_index(w, J)...]`.
+It is the same on every MPI rank and for every decomposition, so it is the
+site number for a counter-based random number generator.
+
+The ranges carry the size of the grid, so there is nothing to pass, on a
+collection and with field axes too (the components of a cell share its site
+number). The result is an `Int` whatever the index type of the window, which
+only has to hold the coordinates of the block.
+
+```julia
+@kernel function update!(x, w, key, sweep)
+    J = @index(Global, NTuple)
+    if is_cell_inbounds(w, J)
+        site = global_cell_linear_index(w, J)             # same on 1 block or many
+        r = random_numbers(site, sweep, key)
+        ...
+    end
+end
+```
+"""
+@inline global_cell_linear_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
+    _column_major(map(g -> g % Int, global_cell_index(w, J)), w.global_size)
+@inline global_cell_linear_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = global_cell_linear_index(w, Tuple(J))
+# 1 + (g[1] - 1) + n[1] * ((g[2] - 1) + n[2] * (...)), by Horner from the last dimension.
+@inline _column_major(g::Tuple{Int}, n::Tuple{Int}) = g[1]
+@inline _column_major(g::Tuple, n::Tuple) = g[1] + n[1] * (_column_major(Base.tail(g), Base.tail(n)) - 1)

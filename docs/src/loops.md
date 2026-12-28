@@ -360,7 +360,7 @@ index `J` from `@index(Global, NTuple)` or `@index(Global, Cartesian)`:
 |:-----|:------|
 | [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index |
 | [`cell_linear_index`](@ref)`(w, J)`, [`cell_strides`](@ref)`(w)` | the cell as a linear storage index, and the offsets of its neighbours |
-| [`global_cell_index`](@ref)`(w, J)` | the position of the cell in the whole domain |
+| [`global_cell_index`](@ref)`(w, J)`, [`global_cell_linear_index`](@ref)`(w, J)` | the position of the cell in the whole domain, and its site number there |
 | [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all |
 
 See `examples/tutorials/gpu.jl`.
@@ -403,8 +403,17 @@ A kernel that addresses the storage through a Cartesian index redoes the
 conversion to a linear address for every neighbour read.
 [`cell_linear_index`](@ref)`(w, J)` converts once per cell and
 [`cell_strides`](@ref)`(w)` are the neighbour offsets, so a nearest-neighbour
-stencil reads `x[i + s[d]]` and `x[i - s[d]]` with one add each. The index type
-is `Int32` unless the storage exceeds `2^31` elements (`index_type=Int`).
+stencil reads `x[i + s[d]]` and `x[i - s[d]]` with one add each;
+their sum over all directions is
+`sum(map(@inline(s -> x[i + s] + x[i - s]), cell_strides(w)))`. Mark such a
+closure `@inline`: the strides are a tuple, so `map` unrolls, but whether the
+closure is inlined into the kernel is the compiler's choice, and a call left
+in a GPU kernel is slow (a project measured 7 times on an A100; on Metal the
+plain closure was inlined and as fast as the sum written out). The index type is `Int32` by default and must hold the linear
+index of the last cell of ONE array of the block: pass `index_type=UInt32`
+up to `2^32` elements and `index_type=Int` above. A window that does not fit
+is refused when it is built. The site number in the whole domain is separate
+(below) and may be wider than the window's type.
 Measured on Metal this is 1.4 to 2 times faster than `cell_index` for
 nearest-neighbour stencils in 4-D.
 
@@ -446,8 +455,13 @@ generator, so that a Monte Carlo run gives the same fields on 1 or 4 ranks.
 
 ```julia
 g    = global_cell_index(w, J)                    # in the kernel; (gx, gy, gz)
-site = UInt64(g[1] - 1) + GX * (UInt64(g[2] - 1) + GY * UInt64(g[3] - 1))   # GX, GY: size(u), passed in
+site = global_cell_linear_index(w, J)             # the site number: 1-based, column-major over the grid
 ```
+
+The ranges carry the size of the grid, so nothing is passed, for a collection
+and with field axes too. The site number is an `Int`, so a domain of more
+than `2^31` cells is numbered correctly whatever the index type of the
+window.
 
 [`cell_coordinates`](@ref)`(w, J)` gives the storage coordinates of the cell in
 the window's index type (`cell_index` without the conversion to `Int`); none of
