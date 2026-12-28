@@ -163,4 +163,42 @@ function HaloArrays._fused_fill!(halo::HaloArrays.AbstractSingleHaloArray{T,N}) 
     return true
 end
 
+# ---- reductions over slices ----------------------------------------------
+# `mapreduce_slices` on device storage: one launch per block reduces the cells
+# along one of the removed directions (the loop inside the kernel), the device
+# reduces what is left of the removed directions, and only the kept directions
+# of the block come to the host. So a `Float32` accumulator adds one line of
+# cells, and the last sums are done in the element type of the result.
+@kernel function _slices_kernel!(plane, f, op, start, blocks, first::NTuple{N,Int}, count::Int, ::Val{R}) where {N,R}
+    J = @index(Global, NTuple)
+    acc = start
+    for k in 1:count
+        I = CartesianIndex(ntuple(d -> first[d] + (d == R ? k : J[d]) - 1, Val(N)))
+        acc = op(acc, f(blocks..., I))
+    end
+    @inbounds plane[J...] = acc
+end
+
+function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, storage::AbstractGPUArray) where {F,OP}
+    blocks = HaloArrays._blocks(arrays, ref, 1)
+    block = HaloArrays._grid_block(first(blocks))
+    cells = HaloArrays.interior_cells(block)
+    N = ndims(cells)
+    T = HaloArrays._slice_value_type(f, blocks)
+    removed = filter(d -> !(d in kept), ntuple(identity, N))
+    R = isempty(removed) ? 0 : last(removed)                          # the direction the kernel loops over
+    plane = similar(storage, T, ntuple(d -> d == R ? 1 : size(cells, d), N))
+    backend = KA.get_backend(storage)
+    _slices_kernel!(backend)(plane, f, op, convert(T, start), blocks, Tuple(first(cells)), R == 0 ? 1 : size(cells, R), Val(R);
+                             ndrange=size(plane))
+    rest = filter(!=(R), removed)
+    slices = Array(isempty(rest) ? plane : reduce(op, plane; dims=rest, init=convert(T, start)))
+    origin = first(cells)
+    for J in CartesianIndices(slices)                                 # size 1 along the removed directions
+        G = CartesianIndex(HaloArrays._kept(Tuple(HaloArrays.global_index(block, origin + J - oneunit(J))), kept))
+        @inbounds out[G] = op(out[G], slices[J])
+    end
+    return out
+end
+
 end

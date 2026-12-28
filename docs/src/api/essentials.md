@@ -48,6 +48,8 @@ common API isn't buried among the advanced kernel and threading internals.
   same on every backend; start every loop here
 - [`mapreduce_block`](@ref) — the same with a result, reduced over the whole
   domain (chunks and MPI ranks)
+- [`mapreduce_slices`](@ref) — a reduction that keeps some directions: a
+  profile or a plane of the whole domain as a plain array, without a gather
 - [`PerBlock`](@ref) — one value per block (a random number generator, a
   scratch buffer), handed to the kernel of that block
 - [`interior_cells`](@ref) — the cells a block owns, all or one checkerboard

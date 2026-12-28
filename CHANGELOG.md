@@ -6,6 +6,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `mapreduce_slices(f, op, arrays...; dims, init)` and the in-place
+  `mapreduce_slices!(out, f, op, arrays...; dims, init)`: a reduction that
+  keeps some directions of the grid. `f(s, I)` is the body of a block kernel
+  (fields, neighbours, the global index; a number or a static array of
+  several observables), and the result is a plain `Array` of the global size
+  along `dims`, the same on every rank, so a profile or a plane needs no
+  gather. Works on chunks, MPI and device storage (one launch per block, only
+  the result copied to the host). It is not the `dims=` reduction removed in
+  0.19: nothing distributed is returned.
+
 ## [0.22.0] — 2026-12-28
 
 ### Changed

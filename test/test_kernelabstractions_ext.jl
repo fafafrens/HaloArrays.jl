@@ -297,3 +297,40 @@ end
         @test Array(parent(g)) ≈ parent(a)
     end
 end
+
+# `mapreduce_slices` on device storage: one launch per block, the result on the host.
+_slice_modes(g, table) = mapreduce_slices(+, g; dims=1) do s, I
+    y = global_index(s, I)[2]
+    @inbounds s[I] * SVector(table[y, 1], table[y, 2])                 # a device table in the closure
+end
+
+@testset "KernelAbstractions extension: mapreduce_slices" begin
+    u = LocalHaloArray(Float32, (12, 10, 8), 1; boundary_condition=:periodic)
+    fill_from_global_indices!(I -> I[1] + 10 * I[2] + 100 * I[3], u)
+    synchronize_halo!(u)
+    A = gather_haloarray(u)
+    g = Adapt.adapt(JLArray, u)
+    @test parent(g) isa JLArray
+    value(s, I) = @inbounds s[I]
+    for d in 1:3
+        @test mapreduce_slices(value, +, g; dims=d) == vec(sum(A; dims=Tuple(setdiff(1:3, d))))
+    end
+    @test mapreduce_slices(value, +, g; dims=(1, 2)) == dropdims(sum(A; dims=3); dims=3)
+    @test mapreduce_slices(value, +, g; dims=(3, 1)) == permutedims(dropdims(sum(A; dims=2); dims=2))
+    @test mapreduce_slices(value, +, g; dims=(1, 2, 3)) == A
+    @test mapreduce_slices(value, max, g; dims=1, init=-Inf32) == vec(maximum(A; dims=(2, 3)))
+    out = zeros(Float64, 12)                                             # the host sums in the type of the result
+    @test mapreduce_slices!(out, value, +, g; dims=1) === out && out == vec(sum(Float64.(A); dims=(2, 3)))
+
+    nb = mapreduce_slices(+, g; dims=1) do s, I                          # a neighbour
+        @inbounds s[I] * s[I + unit_vector(s, 2)]
+    end
+    @test nb == [sum(A[i, :, :] .* circshift(A[i, :, :], (-1, 0))) for i in 1:12]
+    table = Float32[y * m for y in 1:10, m in 1:2]
+    @test _slice_modes(g, JLArray(table)) == _slice_modes(u, table)
+
+    c = MultiHaloArray(LocalHaloArray, Float32, (8, 6), 1; fields=(:a, :b), boundary_condition=:periodic)
+    fill_from_global_indices!(I -> (I[1], 2 * I[2]), c)
+    @test mapreduce_slices((s, I) -> sitevector(s, I), +, Adapt.adapt(JLArray, c); dims=1) ==
+          mapreduce_slices((s, I) -> sitevector(s, I), +, c; dims=1)
+end

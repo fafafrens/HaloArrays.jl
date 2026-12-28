@@ -28,6 +28,7 @@ include("linearsolve.jl")
 include("mpi_support.jl")
 include("grid.jl")
 include("block.jl")          # after grid.jl: a block loop also takes a CellGeometry
+include("mapreduce_slices.jl")
 include("adapt.jl")
 include("hdf5_api.jl")   # HDF5 I/O stubs; methods in ext/HaloArraysHDF5Ext.jl (weakdep)
 
@@ -72,6 +73,8 @@ export interior_view,
     thread_backend,
     foreach_block,
     mapreduce_block,
+    mapreduce_slices,
+    mapreduce_slices!,
     HaloBlock,
     PerBlock,
     halo_width,
