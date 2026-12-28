@@ -8,6 +8,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mapreduce_slices(f, op, arrays...; dims, init)` and the in-place
+  `mapreduce_slices!(out, f, op, arrays...; dims, init)`: a reduction that
+  keeps some directions of the grid. `f(s, I)` is the body of a block kernel
+  (fields, neighbours, the global index; a number or a static array of
+  several observables), and the result is a plain `Array` of the global size
+  along `dims`, the same on every rank, so a profile or a plane needs no
+  gather. Works on chunks, MPI and device storage (one launch per block, only
+  the result copied to the host). The values accumulate in the type `op`
+  gives them, so a predicate counts. It is not the `dims=` reduction removed
+  in 0.19: nothing distributed is returned.
 - `global_cell_linear_index(w, J, size(u))`: the site number of a cell in the
   whole domain, inside a launched kernel, the same for every decomposition
   (the counter of a counter-based random number generator). The arithmetic is

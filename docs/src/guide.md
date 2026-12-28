@@ -508,13 +508,24 @@ unspecified, so use them with an order-sensitive operation on a single block onl
 ### Profiles along a dimension
 
 Reductions take no `dims=` keyword: `sum(u; dims=2)` throws an `ArgumentError`.
-For a profile, gather and reduce the `Array`
-(`A = gather_haloarray(u); is_root(u) && sum(A; dims=2)`), which is collective
-on MPI and holds the whole domain on the root. When the domain is too large
-for that, accumulate the profile into a small array per block inside
-[`mapreduce_block`](@ref), indexed by [`global_index`](@ref), and combine the
-blocks with `+`: the reduction is global, so every rank gets the profile of
-the whole domain.
+A profile is a reduction over slices, [`mapreduce_slices`](@ref): it keeps the
+directions `dims` and returns a plain `Array` of the global size along them,
+the same on every rank, so the field is never gathered.
+
+```julia
+profile = mapreduce_slices((s, I) -> s[I], +, u; dims=1)          # one value per x
+moments = mapreduce_slices(+, state; dims=1) do s, I              # several observables in one pass
+    q = sitevector(s, I)
+    SVector(q[1], q[1]^2, q[1] * s.v[I + unit_vector(s, 2)])      # fields, powers, a neighbour
+end
+plane = mapreduce_slices((s, I) -> s[I], +, u; dims=(1, 2))       # summed over z; fft(plane, 2) for the modes
+```
+
+The function is the body of a block kernel, so it also reads the position
+(`global_index(s, I)`, for a weight such as a Fourier mode) and runs unchanged
+on device storage, where only the result is copied to the host. In a loop of
+measurements, make the result once and call `mapreduce_slices!(out, f, op, u; dims)`.
+Any operator other than `+` needs `init`.
 
 ### Gather and output
 

@@ -236,7 +236,7 @@ field axis than a collection (see
 | `u[:, 1]`, `vec(u)`, `u[3]` | `interior_view(u)[:, 1]`, `vec(interior_view(u))`, or `gather_haloarray(u)` |
 | writing `parent(u)` ghost cells by hand | `synchronize_halo!(u)`, or a boundary rule, or `apply_coupled_bc!` |
 | `if rank == 0; s = sum(u); end` | `s = sum(u)` on every rank, then `is_root(u) && …` |
-| `sum(u; dims=2)` | `sum(gather_haloarray(u); dims=2)` on the root, or a profile accumulated in `mapreduce_block` |
+| `sum(u; dims=2)` | `mapreduce_slices((s, I) -> s[I], +, u; dims=1)`: a plain array of the kept directions, on every rank |
 | `u isa HaloArray ? mpi_path : serial_path` | a method on `HaloArray`, one on `LocalHaloArray` |
 | `Array(u)` on a distributed array | `gather_haloarray(u)` |
 | `cu(parent(u))` and rewrapping | `storage=CUDA.zeros` at construction, or `adapt(CuArray, u)` |

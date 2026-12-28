@@ -484,7 +484,8 @@ the calls and the `alloca`s.
 | conservative flux update | `face_pairs(s, d)`, with `sitevector` / `siteview` for several fields; `face_pairs(s, d)[J]` on a GPU |
 | the same with a parallel scatter and no atomics | `face_pairs(s, d, color)`; `face_pairs(s, d, color)[J]` on a GPU |
 | all fields of a collection at one cell | `sitevector(s, I)` to read, `siteview(s, I)` to write |
-| a sum, norm or profile that reads neighbours or several fields | `mapreduce_block` |
+| a sum or norm that reads neighbours or several fields | `mapreduce_block` |
+| a profile or a plane: one value per slice of the grid | `mapreduce_slices(f, op, u; dims)` |
 | a generator or a scratch buffer of the block | `PerBlock(f, u)`, passed after the arrays |
 | metric factors | pass the `CellGeometry` to the same call: `cell_volume(gb, I)`, `face_area(gb, d, I)` |
 | nearest-neighbour stencil on a GPU | `interior_cell_window(s)` with `cell_linear_index` and `cell_strides` |

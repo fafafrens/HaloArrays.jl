@@ -56,6 +56,7 @@ end
                     :interior_cells), names(HaloArrays))
     @test :global_cell_linear_index in names(HaloArrays)
     @test fieldnames(CellRanges) == (:first, :extent, :halo, :global_offset, :first_face, :color, :layout)
+    @test issubset((:mapreduce_block, :mapreduce_slices, :mapreduce_slices!), names(HaloArrays))
     @test_throws MethodError interior_cell_window(CellRanges(ha))   # by hand: the ranges and the storage
     # no tile argument is left on the per-array queries
     @test_throws MethodError CellRanges(ha, 1)
