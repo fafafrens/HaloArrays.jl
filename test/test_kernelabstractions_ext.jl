@@ -357,6 +357,14 @@ end
     @test mapreduce_slices(value, +, g; dims=(3, 1)) == permutedims(dropdims(sum(A; dims=2); dims=2))
     @test mapreduce_slices(value, +, g; dims=(1, 2, 3)) == A
     @test mapreduce_slices(value, max, g; dims=1, init=-Inf32) == vec(maximum(A; dims=(2, 3)))
+    # several removed directions, folded on the device one at a time; a long static result
+    h4 = LocalHaloArray(Float32, (4, 3, 5, 2), 1; boundary_condition=:periodic)
+    interior_view(h4) .= reshape(1:120, 4, 3, 5, 2)
+    g4 = adapt(JLArray, h4)
+    @test mapreduce_slices(value, +, g4; dims=2) == vec(sum(interior_view(h4); dims=(1, 3, 4)))
+    @test mapreduce_slices(value, max, g4; dims=(4, 1), init=-Inf32) == permutedims(dropdims(maximum(interior_view(h4); dims=(2, 3)); dims=(2, 3)))
+    long = mapreduce_slices((s, I) -> s[I] * SVector(ntuple(Float32, Val(70))), +, g; dims=1)
+    @test long == vec(sum(A; dims=(2, 3))) .* (SVector(ntuple(Float32, Val(70))),)
     out = zeros(Float64, 12)                                             # the host sums in the type of the result
     @test mapreduce_slices!(out, value, +, g; dims=1) === out && out == vec(sum(Float64.(A); dims=(2, 3)))
 

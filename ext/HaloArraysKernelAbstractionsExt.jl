@@ -181,7 +181,7 @@ end
 # ---- reductions over slices ----------------------------------------------
 # `mapreduce_slices` on device storage: one launch per block reduces the cells
 # along one of the removed directions (the loop inside the kernel), the device
-# reduces what is left of the removed directions, and only the kept directions
+# folds what is left of the removed directions, and only the kept directions
 # of the block come to the host. So a `Float32` accumulator adds one line of
 # cells, and the last sums are done in the element type of the result.
 @kernel function _slices_kernel!(plane, f, op, start, blocks, first::NTuple{N,Int}, count::Int, ::Val{R}) where {N,R}
@@ -192,6 +192,24 @@ end
         acc = op(acc, f(blocks..., I))
     end
     @inbounds plane[J...] = acc
+end
+
+# What is left of the removed directions is folded by the same kind of launch,
+# one direction at a time. Not the device's own `reduce(op, x; dims)`: on Metal
+# it returns wrong sums for elements above 256 bytes (65 `Float32`).
+@kernel function _fold_kernel!(folded, @Const(x), op, start, count::Int, ::Val{R}) where {R}
+    J = @index(Global, NTuple)
+    acc = start
+    for k in 1:count
+        @inbounds acc = op(acc, x[ntuple(d -> d == R ? k : J[d], Val(length(J)))...])
+    end
+    @inbounds folded[J...] = acc
+end
+
+function _fold_direction(x::AbstractGPUArray{T,N}, op::OP, start::T, R::Int) where {T,N,OP}
+    folded = similar(x, T, ntuple(d -> d == R ? 1 : size(x, d), N))
+    _fold_kernel!(KA.get_backend(x))(folded, x, op, start, size(x, R), Val(R); ndrange=size(folded))
+    return folded
 end
 
 function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, init, storage::AbstractGPUArray) where {F,OP}
@@ -207,8 +225,7 @@ function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start,
     backend = KA.get_backend(storage)
     _slices_kernel!(backend)(plane, f, op, first_value, blocks, Tuple(first(cells)), R == 0 ? 1 : size(cells, R), Val(R);
                              ndrange=size(plane))
-    rest = filter(!=(R), removed)
-    slices = Array(isempty(rest) ? plane : reduce(op, plane; dims=rest, init=first_value))
+    slices = Array(foldl((x, d) -> _fold_direction(x, op, first_value, d), filter(!=(R), removed); init=plane))
     origin = first(cells)
     for J in CartesianIndices(slices)                                 # size 1 along the removed directions
         G = CartesianIndex(HaloArrays._kept(Tuple(HaloArrays.global_index(block, origin + J - oneunit(J))), kept))
