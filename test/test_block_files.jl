@@ -60,6 +60,13 @@ using StaticArrays
         write(path, "something else")
         @test_throws ArgumentError load_blocks!(new(Float64), path)
         @test_throws ArgumentError save_blocks(path, new(BigFloat))                     # not bits
-        @test_throws SystemError load_blocks!(new(Float64), joinpath(dir, "missing"))
+        @test_throws ArgumentError load_blocks!(new(Float64), joinpath(dir, "missing"))
+        # a file cut inside the cells of its last array: nothing is read
+        pair() = MultiHaloArray((; a=fill!(new(Float64), 1), b=fill!(new(Float64), 2)))
+        save_blocks(path, pair())
+        write(path, read(path)[1:end-8])
+        target = fill!(pair(), 7)
+        @test_throws ArgumentError load_blocks!(target, path)
+        @test all(==(7), interior_view(target.a))
     end
 end

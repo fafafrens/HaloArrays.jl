@@ -11,16 +11,27 @@ using HaloArrays
     new(T; kw...) = HaloArray(T, (6, 4), 1, topo; boundary_condition=:periodic, kw...)
     numbered!(u) = fill_from_global_indices!(I -> eltype(u)(I[1] + 100 * I[2] + 10_000 * get(I, 3, 0)), u)
 
+    rank = MPI.Comm_rank(comm)
+    listing() = (MPI.Barrier(comm); MPI.bcast(rank == 0 ? sort(readdir(dir)) : nothing, comm))
+    block_files(names) = filter(name -> occursin(".rank", name), names)
+
     u = numbered!(new(Float64))
     save_blocks(path, u)
-    MPI.Barrier(comm)
-    if MPI.Comm_rank(comm) == 0
-        @test sort(readdir(dir)) == sort(["restart.bin.rank$r" for r in 0:nranks-1])
-    end
+    names = listing()
+    @test "restart.bin" in names && length(names) == nranks + 1     # the name of the save + one file per rank
+    @test all(r -> count(startswith("restart.bin.rank$r."), names) == 1, 0:nranks-1)
     v = load_blocks!(new(Float64), path)
     @test interior_view(v) == interior_view(u)
     synchronize_halo!(v); synchronize_halo!(u)
     @test parent(v) == parent(u)
+
+    # a save stopped before it was named: its files lie around, the restart point is the previous one
+    rank == 0 && write(joinpath(dir, "restart.bin.rank0.ffff"), "half a block")
+    @test length(listing()) == nranks + 2
+    @test interior_view(load_blocks!(new(Float64), path)) == interior_view(u)
+    save_blocks(path, u)                                             # the next save removes them
+    @test length(listing()) == nranks + 1
+    @test block_files(listing()) != block_files(names)               # a new generation
 
     s = MultiHaloArray((; a=numbered!(new(Float32)), b=fill!(new(Float32), 2)))
     save_blocks(path, s)
@@ -31,11 +42,16 @@ using HaloArrays
     save_blocks(path, f)
     @test interior_view(load_blocks!(new(Float64; leading_axes=(3,)), path)) == interior_view(f)
 
-    # a file of another save on one rank: refused on every rank
-    other = joinpath(dir, "other.bin")
-    save_blocks(other, f)
+    # refused on one rank (its file is cut short): every rank throws, no rank reads
+    last_file = MPI.bcast(rank == 0 ? joinpath(dir, last(block_files(sort(readdir(dir))))) : nothing, comm)
+    rank == 0 && write(last_file, read(last_file)[1:end-8])
     MPI.Barrier(comm)
-    MPI.Comm_rank(comm) == 0 && cp(other * ".rank0", path * ".rank0"; force=true)
+    target = fill!(new(Float64; leading_axes=(3,)), 7)
+    @test_throws ArgumentError load_blocks!(target, path)
+    @test all(==(7), interior_view(target))
+    rank == 0 && rm(last_file)
     MPI.Barrier(comm)
-    @test_throws ArgumentError load_blocks!(new(Float64; leading_axes=(3,)), path)
+    @test_throws ArgumentError load_blocks!(target, path)            # a missing file
+    @test_throws ArgumentError load_blocks!(target, joinpath(dir, "nothing.bin"))
+    @test all(==(7), interior_view(target))
 end

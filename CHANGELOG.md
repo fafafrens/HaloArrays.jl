@@ -25,14 +25,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collection and with field axes too; the result is an `Int` whatever the
   index type of the window.
 - `save_blocks(path, u)` and `load_blocks!(u, path)`: a restart point without
-  HDF5. Every process writes the interior of its own block (one file on a
-  `LocalHaloArray`, `path.rank0`, `path.rank1`, ... on MPI; nothing is
-  gathered) as raw bytes behind a short header; a collection goes into one
-  file, device storage through the host one array at a time. The file is
-  written under a temporary name and renamed, so an interrupted save keeps the
-  previous restart point. Reading is bit for bit and refuses, before a cell is
-  written, another block, element type or number of processes, and files of
-  two different saves. Ghosts are not stored.
+  HDF5. Every process writes the interior of its own block as raw bytes behind
+  a short header (nothing is gathered); a collection goes into one file,
+  device storage through the host one array at a time. A `LocalHaloArray`
+  writes the file `path`; on MPI rank `r` writes `path.rank<r>.<save>` and
+  `path` names the save, rewritten in one step once every block is on disk,
+  so an interrupted save keeps the previous restart point. Reading is bit for
+  bit; every rank first compares its whole file with its block (element type,
+  global range, number of processes, length), and when one refuses all throw
+  and no cell is written. Ghosts are not stored.
 
 ### Changed
 
