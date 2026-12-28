@@ -24,6 +24,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the size of the grid (new field `global_size`), so nothing is passed, on a
   collection and with field axes too; the result is an `Int` whatever the
   index type of the window.
+- `save_blocks(path, u)` and `load_blocks!(u, path)`: a restart point without
+  HDF5. Every process writes the interior of its own block as raw bytes behind
+  a short header (nothing is gathered); a collection goes into one file,
+  device storage through the host one array at a time. A `LocalHaloArray`
+  writes the file `path`; on MPI rank `r` writes `path.rank<r>.<save>` and
+  `path` names the save, rewritten in one step once every block is on disk,
+  so an interrupted save keeps the previous restart point. Reading is bit for
+  bit; every rank first compares its whole file with its block (element type,
+  global range, number of processes, length), and when one refuses all throw
+  and no cell is written. Ghosts are not stored.
 
 ### Changed
 

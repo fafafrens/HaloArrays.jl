@@ -587,6 +587,39 @@ the array's own communicator. For a gathered global array use plain HDF5.jl:
 `A = gather_haloarray(u); is_root(u) && h5write("snap.h5", "rho", A)`.
 See [Arrays, layout & reductions](@ref) for the full API.
 
+### Restart points
+
+Results go to HDF5; a restart point needs no library.
+[`save_blocks`](@ref)`(path, u)` writes the interior of an array or of a whole
+collection as raw bytes behind a short header, and
+[`load_blocks!`](@ref)`(u, path)` reads it back bit for bit:
+
+```julia
+save_blocks("restart.bin", state)          # every half hour, under the same name
+# ... in the next job, on a state built the same way:
+load_blocks!(state, "restart.bin")
+synchronize_halo!(state)                   # ghosts are not stored
+```
+
+A `LocalHaloArray` writes the one file `path`. On MPI every rank writes its own
+block to `path.rank0.<save>`, `path.rank1.<save>`, ..., so nothing is gathered
+and no parallel file library is involved, and the small file `path` names the
+save that is the restart point. Device storage passes through the host one
+array at a time.
+
+A job stopped during a save keeps the previous restart point: a file appears
+under its name only when it is complete, and on several ranks `path` is
+rewritten, in one step, only once every block is on disk; the files of the
+previous save are removed after that.
+
+The array that is read into must have the same blocks, element type and number
+of processes as the one that was saved (halo width, chunks and storage may
+differ). Every rank compares its whole file with its block first; when one of
+them refuses, a missing or shortened file included, all of them throw and no
+cell is written. What else a restart needs (a step counter, the key of a random
+number generator, accumulated measurements) is the program's own and goes in a
+file next to it.
+
 ## Thread backends
 
 A [`ThreadBackend`](@ref) describes

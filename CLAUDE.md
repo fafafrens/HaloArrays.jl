@@ -32,6 +32,7 @@ src/krylov.jl                HaloArrays.Krylov: cg!/minres!/bicgstab!/gmres!/fgm
 src/linearsolve.jl           HaloCG/HaloGMRES/... algorithm types (methods in ext)
 src/grid.jl                  coordinate systems, axes, CellGeometry
 src/gather.jl, hdf5_api.jl, adapt.jl
+src/block_files.jl           save_blocks / load_blocks!: a restart point, raw bytes, one file per rank
 ext/                         DiffEqBase, HDF5, KernelAbstractions(+GPUArraysCore),
                              LinearSolve, KrylovKit, Polyester
 test/                        runtests.jl + one test_*.jl per area (test_mpi_* need ranks)
@@ -247,6 +248,7 @@ are global: one `Allreduce` on MPI, a reduce over the chunks when threaded.
 A = gather_haloarray(u)                      # global interior as an Array (root only on MPI, `nothing` elsewhere)
 is_root(u) && sum(A; dims=2)                 # a profile: reductions take no `dims=`
 append_haloarray!(file_or_name, "u", u)      # HDF5 time series (needs HDF5 loaded)
+save_blocks("restart.bin", u); load_blocks!(u, "restart.bin")   # restart point, no library; then synchronize_halo!
 ```
 
 ### Solvers

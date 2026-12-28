@@ -30,6 +30,7 @@ include("grid.jl")
 include("block.jl")          # after grid.jl: a block loop also takes a CellGeometry
 include("mapreduce_slices.jl")
 include("adapt.jl")
+include("block_files.jl")
 include("hdf5_api.jl")   # HDF5 I/O stubs; methods in ext/HaloArraysHDF5Ext.jl (weakdep)
 
 # Core types
@@ -144,6 +145,7 @@ export halo_exchange!,
     HaloFGMRES
 
 # Gather, and whether this rank holds a block
+export save_blocks, load_blocks!
 export gather_haloarray,
     is_active
 

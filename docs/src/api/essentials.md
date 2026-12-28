@@ -78,6 +78,12 @@ common API isn't buried among the advanced kernel and threading internals.
   or by filename; a snapshot is one append. Gathered snapshots need no library
   call: `A = gather_haloarray(u); is_root(u) && h5write(file, name, A)`
 
+## Restart
+
+- [`save_blocks`](@ref)`(path, u)` / [`load_blocks!`](@ref)`(u, path)` — a restart
+  point without a library: each rank writes its own block as raw bytes, the old
+  file is replaced only by a complete new one, reading is bit for bit
+
 ---
 
 The reference pages below document **every** exported name, grouped by area —
