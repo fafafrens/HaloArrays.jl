@@ -361,7 +361,6 @@ index `J` from `@index(Global, NTuple)` or `@index(Global, Cartesian)`:
 | [`cell_index`](@ref)`(w, J)` | the cell as a Cartesian storage index |
 | [`cell_linear_index`](@ref)`(w, J)`, [`cell_strides`](@ref)`(w)` | the cell as a linear storage index, and the offsets of its neighbours |
 | [`global_cell_index`](@ref)`(w, J)`, [`global_cell_linear_index`](@ref)`(w, J, size(u))` | the position of the cell in the whole domain, and its site number there |
-| [`neighbor_sum`](@ref)`(f, cell_strides(w))` | `f(s) + f(-s)` over the directions: the sum over the nearest neighbours |
 | [`is_cell_inbounds`](@ref)`(w, J)` | whether `J` is a cell at all |
 
 See `examples/tutorials/gpu.jl`.
@@ -405,8 +404,12 @@ conversion to a linear address for every neighbour read.
 [`cell_linear_index`](@ref)`(w, J)` converts once per cell and
 [`cell_strides`](@ref)`(w)` are the neighbour offsets, so a nearest-neighbour
 stencil reads `x[i + s[d]]` and `x[i - s[d]]` with one add each;
-[`neighbor_sum`](@ref)`(s -> x[i + s], cell_strides(w))` is their sum over all
-directions. The index type is `Int32` by default and must hold the linear
+their sum over all directions is
+`sum(map(@inline(s -> x[i + s] + x[i - s]), cell_strides(w)))`. Mark such a
+closure `@inline`: the strides are a tuple, so `map` unrolls, but whether the
+closure is inlined into the kernel is the compiler's choice, and a call left
+in a GPU kernel is slow (a project measured 7 times on an A100; on Metal the
+plain closure was inlined and as fast as the sum written out). The index type is `Int32` by default and must hold the linear
 index of the last cell of ONE array of the block: pass `index_type=UInt32`
 up to `2^32` elements and `index_type=Int` above. A window that does not fit
 is refused when it is built. The site number in the whole domain is separate

@@ -242,24 +242,24 @@ end
     end
 end
 
-# The helpers of a lattice kernel, in the index type of the window: the sum over
-# the neighbours and the site number in the whole domain.
+# A lattice kernel in the index type of the window: the sum over the neighbours
+# at `i ± stride` and the site number in the whole domain.
 @kernel function _ka_neighbours!(d, site, p, w, gsize)
     J = @index(Global, NTuple)
     if is_cell_inbounds(w, J)
         i = cell_linear_index(w, J)
-        @inbounds siteview(d, i) .= neighbor_sum(s -> sitevector(p, i + s), cell_strides(w))
+        @inbounds siteview(d, i) .= sum(map(@inline(s -> sitevector(p, i + s) + sitevector(p, i - s)), cell_strides(w)))
         @inbounds site[i] = global_cell_linear_index(w, J, gsize)
     end
 end
 
-@testset "KernelAbstractions: lattice helpers for every index type" begin
+@testset "KernelAbstractions: a lattice kernel for every index type" begin
     host = MultiHaloArray(LocalHaloArray, Float32, (9, 8, 5), 1; fields=(:a, :b), boundary_condition=:periodic)
     fill_from_global_indices!(I -> (I[1] + 10I[2] + 100I[3], sin(I[1] * I[2]) + I[3]), host); synchronize_halo!(host)
     expected = similar(host)
     foreach_block(expected, host) do d, s
         for I in interior_cells(s)
-            siteview(d, I) .= neighbor_sum(e -> sitevector(s, I + e), unit_vector(s))
+            siteview(d, I) .= sum(map(e -> sitevector(s, I + e) + sitevector(s, I - e), unit_vector(s)))
         end
     end
     dev = adapt(JLArray, host)

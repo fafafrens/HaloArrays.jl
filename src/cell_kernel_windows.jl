@@ -310,24 +310,3 @@ end
 # 1 + (g[1] - 1) + n[1] * ((g[2] - 1) + n[2] * (...)), by Horner from the last dimension.
 @inline _column_major(g::Tuple{Any}, n::Tuple{Any}) = g[1]
 @inline _column_major(g::Tuple, n::Tuple) = g[1] + n[1] * (_column_major(Base.tail(g), Base.tail(n)) - one(n[1]))
-
-"""
-    neighbor_sum(f, steps)
-
-`f(s) + f(-s)` summed over the `steps`, a tuple of the offsets to the
-neighbours along each direction: [`cell_strides`](@ref)`(w)` for a linear
-index, [`unit_vector`](@ref)`(s)` for a Cartesian one. It is the sum over the
-`2N` nearest neighbours of a lattice update, unrolled over the directions with
-`f` inlined at every call, whatever the compiler would decide for a closure
-passed to `sum` or `map`.
-
-```julia
-i = cell_linear_index(w, J)
-σ = neighbor_sum(s -> sitevector(ϕ, i + s), cell_strides(w))      # all fields, 2N neighbours
-lap = neighbor_sum(e -> u[I + e], unit_vector(u)) - 2 * length(unit_vector(u)) * u[I]
-```
-"""
-Base.@propagate_inbounds neighbor_sum(f::F, steps::Tuple) where {F} = _neighbor_sum(f, steps...)
-Base.@propagate_inbounds _neighbor_sum(f::F, s) where {F} = (@inline f(s)) + (@inline f(-s))
-Base.@propagate_inbounds _neighbor_sum(f::F, s, rest::Vararg{Any,M}) where {F,M} =
-    (@inline f(s)) + (@inline f(-s)) + _neighbor_sum(f, rest...)

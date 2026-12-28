@@ -154,7 +154,7 @@ own offset.
 
 ```julia
 i, s = cell_linear_index(w, J), cell_strides(w)
-σ = neighbor_sum(sμ -> sitevector(ϕ, i + sμ), s)          # the 2N neighbours, all fields
+σ = sum(map(@inline(sμ -> sitevector(ϕ, i + sμ) + sitevector(ϕ, i - sμ)), s))    # the 2N neighbours, all fields
 siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
 ```
 """

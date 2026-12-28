@@ -660,29 +660,6 @@ end
         @test global_cell_linear_index(w, (4, 4), (2^20, 2^20)) == 4 + 2^20 * 3
     end
 
-    @testset "neighbor_sum: f(s) + f(-s) over the steps" begin
-        u = LocalHaloArray(Float64, (5, 4, 3), 1; boundary_condition=:periodic)
-        fill_from_global_indices!(I -> I[1] + 10.0 * I[2]^2 + 100.0 * I[3]^3, u); synchronize_halo!(u)
-        x, w, e = parent(u), interior_cell_window(u), unit_vector(u)
-        st = cell_strides(w)
-        @test all(CartesianIndices(size(w))) do J
-            I, i = cell_index(w, J), cell_linear_index(w, J)
-            hand = x[I + e[1]] + x[I - e[1]] + x[I + e[2]] + x[I - e[2]] + x[I + e[3]] + x[I - e[3]]
-            (@inferred neighbor_sum(s -> x[i + s], st)) == hand && neighbor_sum(d -> x[I + d], e) == hand
-        end
-        @test neighbor_sum(s -> s, (1, 2, 3)) == 0 && neighbor_sum(abs, (2,)) == 4
-        wu = interior_cell_window(u; index_type=UInt32)                 # an unsigned stride: `-s` wraps, `i - s` is exact
-        @test all(J -> neighbor_sum(s -> x[cell_linear_index(wu, J) + s], cell_strides(wu)) ==
-                       neighbor_sum(s -> x[cell_linear_index(w, J) + s], st), CartesianIndices(size(w)))
-        c = MultiHaloArray(LocalHaloArray, Float32, (6, 5), 1; fields=(:a, :b, :c), boundary_condition=:periodic)
-        fill_from_global_indices!(I -> (I[1], I[2], 1), c); synchronize_halo!(c)
-        fs, wc = field_storages(c), interior_cell_window(CellRanges(c), parent(c.a))
-        allsites(fs, wc) = (t = zero(SVector{3,Float32}); for J in CartesianIndices(size(wc)); i = cell_linear_index(wc, J)
-                                t += @inbounds neighbor_sum(s -> sitevector(fs, i + s), cell_strides(wc)); end; t)
-        @test allsites(fs, wc) == 4 * SVector{3,Float32}(sum(parent(c.a)[2:7, 2:6]), sum(parent(c.b)[2:7, 2:6]), 30)
-        @test @allocated(allsites(fs, wc)) == 0
-    end
-
     @testset "linear/slice indexing is refused with instructive errors" begin
         # The indexing contract (see the guide's Indexing section): full-dims
         # global scalar indexing only. Linear indexing and slices point the

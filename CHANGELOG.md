@@ -13,14 +13,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (the counter of a counter-based random number generator). The arithmetic is
   in the integer type of the size, so the index type of the window need not
   hold it.
-- `neighbor_sum(f, steps)`: `f(s) + f(-s)` over `cell_strides(w)` or
-  `unit_vector(s)`, unrolled with `f` inlined at every call. The manual and
-  the `sitevector` docstring now use it for the sum over nearest neighbours.
 
 ### Changed
 
 - Tests launch kernels with `index_type` `Int32`, `UInt32`, `Int64` and
   `UInt64` on a device backend; the manual says when a wider type is needed.
+- Manual and `sitevector` docstring: a closure handed to `map` or `sum` in a
+  kernel is marked `@inline` (the sum over nearest neighbours,
+  `sum(map(@inline(s -> x[i + s] + x[i - s]), cell_strides(w)))`).
 
 ## [0.22.0] — 2026-12-28
 

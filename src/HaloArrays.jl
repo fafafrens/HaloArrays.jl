@@ -92,7 +92,6 @@ export interior_view,
     cell_coordinates,
     global_cell_index,
     global_cell_linear_index,
-    neighbor_sum,
     unit_vector,
     interior_to_global_index,
     fill_from_global_indices!
