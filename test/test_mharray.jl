@@ -437,9 +437,9 @@ _ops33_sync!(u) = (synchronize_halo!(u); nothing)
 _ops33_scalars(u, v) = (dot(u, v) + norm(u) + sum(u) + maximum(u) + norm(u, 1) + norm(u, Inf); nothing)
 _ops33_storage(u) = (s = field_storages(u); sum(sitevector(s, CartesianIndex(2, 2))); nothing)
 
-@testset "Collections up to the limit of 32 fields" begin
-    # Julia stops specialising tuple operations above 32 elements, so a
-    # collection holds at most 32 arrays; up to there every walk over the
+@testset "Collections up to the limit of 31 fields" begin
+    # Base stops specialising tuple operations at 32 elements, so a
+    # collection holds at most 31 arrays; up to there every walk over the
     # fields is inferred and allocation-free.
     states = (
         k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1;
@@ -447,7 +447,7 @@ _ops33_storage(u) = (s = field_storages(u); sum(sitevector(s, CartesianIndex(2, 
         k -> MultiHaloArray(LocalHaloArray, Float64, (6, 5), 1; chunks=2, thread_backend=SerialBackend(),
                             fields=ntuple(i -> Symbol(:f, i), k), boundary_condition=:periodic),
     )
-    for mk in states, k in (11, 32)
+    for mk in states, k in (11, 31)
         u, v, w = mk(k), mk(k), mk(k)
         fill_from_global_indices!(I -> ntuple(f -> Float64(f + I[1] + 10I[2]), k), u)
         ref = [Float64(f + i + 10j) for i in 1:6, j in 1:5, f in 1:k]
@@ -482,7 +482,7 @@ _ops33_storage(u) = (s = field_storages(u); sum(sitevector(s, CartesianIndex(2, 
         @test @allocated(_ops33_scalars(u, v)) == 0
         @test @allocated(_ops33_storage(u)) == 0
     end
-    @test_throws DimensionMismatch dot(states[1](31), states[1](32))
+    @test_throws DimensionMismatch dot(states[1](30), states[1](31))
 
     # fields of different element types and boundary conditions: copyto! allocates nothing
     odd_even(i) = LocalHaloArray(isodd(i) ? Float64 : Float32, (6, 5), 1; boundary_condition=(isodd(i) ? :periodic : :reflecting))
@@ -492,10 +492,10 @@ _ops33_storage(u) = (s = field_storages(u); sum(sitevector(s, CartesianIndex(2, 
         @test @allocated(_ops33_copy!(y, x)) == 0
     end
 
-    # more than 32 arrays are refused, also counted through fields that are collections
-    @test_throws ArgumentError states[1](33)
-    @test_throws ArgumentError MultiHaloArray((; c=states[1](20), w=states[1](13)))
-    @test MultiHaloArray((; c=states[1](20), w=states[1](12))) isa MultiHaloArray
-    @test occursin("field axis", sprint(showerror, try states[1](33) catch e; e end))
+    # more than 31 arrays are refused, also counted through fields that are collections
+    @test_throws ArgumentError states[1](32)
+    @test_throws ArgumentError MultiHaloArray((; c=states[1](20), w=states[1](12)))
+    @test MultiHaloArray((; c=states[1](20), w=states[1](11))) isa MultiHaloArray
+    @test occursin("field axis", sprint(showerror, try states[1](32) catch e; e end))
 end
 

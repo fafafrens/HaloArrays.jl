@@ -461,7 +461,7 @@ Two things to read from it:
 A `MultiHaloArray` keeps one array per field, each with its own boundary
 conditions. A field is reached by name (`state.rho`) or by position
 (`state[k]`), and `fields=ntuple(k -> Symbol(:f, k), n)` names `n` of them. It
-holds at most 32 arrays, counting those of fields that are collections; more
+holds at most 31 arrays, counting those of fields that are collections; more
 components go on a field axis. A field of a collection cannot itself have
 field axes.
 

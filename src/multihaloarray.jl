@@ -89,10 +89,11 @@ end
 # thread backend); a bulk operation runs field by field, each on its own.
 # ---- ground-truth constructor ---------------------------------------------
 
-# A collection is a tuple of arrays, and Julia stops specialising tuples above
-# 32 elements (walks over the fields would stop being inferred and allocate).
-# So that is the limit, counting the arrays of fields that are collections.
-const MAX_FIELDS = 32
+# A collection is a tuple of arrays, and Base stops specialising tuples at 32
+# elements (`map` over 32 fields allocates and is not inferred). The limit is
+# one below, counting the arrays of fields that are collections, so that a
+# plain `map` over the fields of any collection is static, also in user code.
+const MAX_FIELDS = 31
 _check_field_limit(n) = n <= MAX_FIELDS || throw(ArgumentError(
     "a MultiHaloArray holds at most $MAX_FIELDS arrays, and this one would hold $n. A state of many " *
     "components is one array with a field axis: `LocalHaloArray(T, (nx, ny), 1; leading_axes=$n)`."))
