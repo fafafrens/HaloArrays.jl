@@ -32,9 +32,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Manual and `sitevector` docstring: a closure handed to `map` or `sum` in a
   kernel is marked `@inline` (the sum over nearest neighbours,
   `sum(map(@inline(s -> x[i + s] + x[i - s]), cell_strides(w)))`).
-
-### Changed
-
 - `fill_from_global_indices!` on device storage fills in one launch on the
   device (it was a host loop with scalar writes, which a GPU array refuses).
   `f` is then a kernel function; a coefficient that varies in space is a
