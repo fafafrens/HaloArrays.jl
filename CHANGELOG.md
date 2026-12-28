@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-28
+
 ### Changed
 
 - **Breaking:** a `MultiHaloArray` holds at most 31 arrays (was 32), counting
