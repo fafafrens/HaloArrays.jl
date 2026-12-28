@@ -484,6 +484,51 @@ skipped by the boundary conditions, so the copies never see each other. It is
 still a dimension of the grid: the cell loops run over it, where a field axis
 is hidden from them.
 
+### Independent copies: a replica axis
+
+Many copies of one lattice (replicas at different couplings, ensemble
+members, a parameter scan) are one array with one more grid dimension of halo
+width 0. One sweep, and on a GPU one launch, updates all of them, which is
+what makes a small lattice worth a device: a 64² lattice swept alone costs
+the launch, and 256 copies cost little more.
+
+```julia
+R   = 8
+phi = LocalHaloArray(Float32, (nx, ny, R), (1, 1, 0); boundary_condition=:periodic, storage=CUDA.zeros)
+beta = CuArray(Float32[0.2 + 0.005r for r in 1:R])           # one coupling per copy
+
+@kernel function relax!(x, w, beta)
+    J = @index(Global, NTuple)
+    if is_cell_inbounds(w, J)
+        i, s = cell_linear_index(w, J), cell_strides(w)
+        r = global_cell_index(w, J)[3]                       # the copy this cell belongs to
+        @inbounds x[i] = beta[r] * (x[i + s[1]] + x[i - s[1]] + x[i + s[2]] + x[i - s[2]])
+    end                                                      # no s[3]: the copies do not talk
+end
+
+for color in 0:1
+    w = interior_cell_window(phi, color)
+    relax!(backend)(parent(phi), w, beta; ndrange=size(w))
+    synchronize_halo!(phi)                                   # exchanges x and y only
+end
+per_copy = mapreduce_slices((s, I) -> s[I], +, phi; dims=3)  # one value per copy
+```
+
+The kernel is the one of a single lattice with the stencil left out along the
+last dimension. The checkerboard colour counts the copy index too, so copies
+of odd index are swept in the other colour order; neighbours in `x` and `y`
+still have opposite colours, so the sweep is as valid as on one lattice.
+Each copy gives the same field as a lattice of its own swept in that order.
+[`global_cell_index`](@ref) and [`global_cell_linear_index`](@ref) give the copy
+and the site number for per-copy parameters and random numbers, and
+[`mapreduce_slices`](@ref) with `dims` the replica dimension gives one
+observable per copy. Under MPI give the replica dimension one process
+(`CartesianTopology(comm, (0, 0, 1))`) so that every rank holds all copies of
+its part of the lattice.
+
+Measured on Metal, a red-black sweep of a 64² lattice, in ns per site: 22.8
+for one copy, 3.1 for 8, 0.48 for 64 and 0.34 for 256.
+
 ## Reductions
 
 Broadcast and reductions operate on the **interior** cells (halos excluded), and

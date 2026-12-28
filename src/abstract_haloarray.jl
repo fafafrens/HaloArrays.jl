@@ -145,14 +145,29 @@ fill_from_global_indices!(u) do I
 end
 fill_from_global_indices!(I -> (1.0, 0.0, 2.5), state)   # ρ, ρu, E of a (3,) collection
 ```
+
+On device storage the cells are filled in one launch, on the device, so `f`
+is a kernel function: it returns values of the element type of the array and
+any array it reads is a device array. A coefficient that varies along one
+direction is then a small table:
+
+```julia
+m2 = CuArray(Float32[mass2(x) for x in 1:size(u, 1)])       # one entry per global x
+fill_from_global_indices!(I -> m2[I[1]], u)                 # correct on every rank
+```
 """
 function fill_from_global_indices!(f, halo::AbstractSingleHaloArray{T,N}) where {T,N}
     b = HaloBlock(halo, CellRanges(halo))                                         # the whole block, in order: `f` need not be thread-safe
     offset = _with_field_axes(_cells(b).global_offset, field_axes(halo), 0)       # global minus storage index, per storage dimension
-    for I in CartesianIndices(_interior_range(b))                                 # every entry, along the field axes too
-        b[I] = f(Tuple(I) .+ offset)
-    end
+    _fill_entries!(f, parent(halo), _interior_range(b), offset)                   # every entry, along the field axes too
     return halo
+end
+# Host storage: a loop. Device storage: one launch (KernelAbstractions extension).
+function _fill_entries!(f::F, x::AbstractArray, range, offset) where {F}
+    for I in CartesianIndices(range)
+        x[I] = f(Tuple(I) .+ offset)
+    end
+    return x
 end
 
 # A collection: `f(I)` gives every field's value at the site — a scalar for all

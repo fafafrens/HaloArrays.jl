@@ -380,3 +380,33 @@ end
     @test mapreduce_slices((s, I) -> sitevector(s, I), +, Adapt.adapt(JLArray, c); dims=1) ==
           mapreduce_slices((s, I) -> sitevector(s, I), +, c; dims=1)
 end
+
+# `fill_from_global_indices!` on device storage: one launch, the same cells as on the host.
+@testset "KernelAbstractions extension: fill_from_global_indices! on a device" begin
+    profile(I) = Float32(I[1] + 10 * I[2] + 100 * I[3])
+    host = LocalHaloArray(Float32, (6, 5, 4), (2, 1, 0); boundary_condition=:periodic)
+    dev = adapt(JLArray, host)
+    fill!(parent(dev), -1)
+    @test fill_from_global_indices!(profile, dev) === dev
+    fill!(parent(host), -1); fill_from_global_indices!(profile, host)
+    @test parent(dev) isa JLArray && Array(parent(dev)) == parent(host)          # the ghosts are not touched
+
+    # a table on the device, read at the global coordinate
+    table = Float32[x^2 for x in 1:6]
+    with_table(u, t) = fill_from_global_indices!(I -> t[I[1]], u)
+    @test Array(interior_view(with_table(dev, JLArray(table)))) == interior_view(with_table(host, table))
+
+    # field axes: the index runs over the components too
+    fh = LocalHaloArray(Float32, (5, 4), 1; leading_axes=(3,), boundary_condition=:periodic)
+    fd = adapt(JLArray, fh)
+    comp(I) = Float32(I[1] + 10 * I[2] + 100 * I[3])
+    fill_from_global_indices!(comp, fh); fill_from_global_indices!(comp, fd)
+    @test Array(parent(fd)) == parent(fh)
+
+    # a collection: one value per field
+    ch = MultiHaloArray(LocalHaloArray, Float32, (5, 4), 1; fields=(:a, :b), boundary_condition=:periodic)
+    cd = adapt(JLArray, ch)
+    both(I) = (Float32(I[1]), Float32(2 * I[2]))
+    fill_from_global_indices!(both, ch); fill_from_global_indices!(both, cd)
+    @test all(k -> Array(parent(cd[k])) == parent(ch[k]), 1:2)
+end
