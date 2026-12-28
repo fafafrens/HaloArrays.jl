@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.2] — 2026-12-29
+
 ### Fixed
 
 - `mapreduce_slices` on Metal storage returned wrong sums, without an error,
