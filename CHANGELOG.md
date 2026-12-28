@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.1] — 2026-12-28
+
 ### Added
 
 - `mapreduce_slices(f, op, arrays...; dims, init)` and the in-place
