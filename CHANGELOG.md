@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `mapreduce_slices` on Metal storage returned wrong sums, without an error,
+  when `f` gave a static vector of more than 64 `Float32` and 128 or more
+  cells lay along a removed direction. The device's own
+  `reduce(op, x; dims)` is wrong there (Metal.jl, elements above 256 bytes);
+  the removed directions are now folded by the package's own launches, one
+  direction at a time. Results on other storage are unchanged.
+
 ## [0.22.1] — 2026-12-28
 
 ### Added

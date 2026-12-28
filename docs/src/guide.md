@@ -572,6 +572,12 @@ on device storage, where only the result is copied to the host. In a loop of
 measurements, make the result once and call `mapreduce_slices!(out, f, op, u; dims)`.
 Any operator other than `+` needs `init`.
 
+On a device, build a long result with one `SVector(ntuple(c -> ..., Val(n)))`:
+splatting tuples into the constructor (`SVector(a..., b, modes...)`) does not
+compile in a kernel. Many observables that separate (a few Fourier modes of a
+slice) are cheaper as planes, `dims=(1, 2)`, transformed afterwards, than as one
+long vector per cell.
+
 ### Gather and output
 
 [`gather_haloarray`](@ref)`(u)` assembles the global interior into an `Array` on

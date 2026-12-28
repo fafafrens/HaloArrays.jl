@@ -99,8 +99,8 @@ function _slice_value_type(f::F, blocks::Tuple) where {F}
     N = _spatial_ndims(_grid_block(first(blocks)))
     T = Base.promote_op(f, map(typeof, blocks)..., CartesianIndex{N})
     isconcretetype(T) || throw(ArgumentError(
-        "mapreduce_slices: the type of `f(s, I)` is not inferred (got $T); make `f` type-stable, " *
-        "or pass the result array to `mapreduce_slices!`"))
+        "mapreduce_slices: the type of `f(s, I)` is not inferred (got $T); make `f` type-stable " *
+        "(on host storage, passing the result array to `mapreduce_slices!` is enough)"))
     return T
 end
 @inline _grid_block(b::HaloBlock) = b
