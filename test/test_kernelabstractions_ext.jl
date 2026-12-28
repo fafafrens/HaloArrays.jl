@@ -410,3 +410,30 @@ end
     fill_from_global_indices!(both, ch); fill_from_global_indices!(both, cd)
     @test all(k -> Array(parent(cd[k])) == parent(ch[k]), 1:2)
 end
+
+@testset "KernelAbstractions extension: save_blocks / load_blocks! on a device" begin
+    path = joinpath(mktempdir(), "restart.bin")
+    host = LocalHaloArray(Float32, (6, 5, 4), (2, 1, 0); boundary_condition=:periodic)
+    fill_from_global_indices!(I -> Float32(I[1] + 10 * I[2] + 100 * I[3]), host)
+    dev = adapt(JLArray, host)
+    save_blocks(path, dev)                                   # written from the device
+    @test interior_view(load_blocks!(zero(host), path)) == interior_view(host)
+    back = load_blocks!(zero(dev), path)                     # read onto the device
+    @test parent(back) isa JLArray
+    @test Array(interior_view(back)) == interior_view(host)
+
+    new(T; kw...) = LocalHaloArray(T, (4, 4), 1; boundary_condition=:periodic, kw...)
+    cells = new(SVector{2,Float32})
+    interior_view(cells) .= reshape(SVector{2,Float32}.(1:16, 17:32), 4, 4)
+    save_blocks(path, adapt(JLArray, cells))
+    @test Array(interior_view(load_blocks!(adapt(JLArray, new(SVector{2,Float32})), path))) == interior_view(cells)
+
+    axes = fill!(new(Float64; leading_axes=(3,)), 7)
+    save_blocks(path, adapt(JLArray, axes))
+    @test load_blocks!(new(Float64; leading_axes=(3,)), path) == axes
+    two = MultiHaloArray((; a=fill!(new(Float32), 5), c=fill!(new(Float32), 9)))
+    save_blocks(path, adapt(JLArray, two))
+    read_back = load_blocks!(adapt(JLArray, MultiHaloArray((; a=new(Float32), c=new(Float32)))), path)
+    @test Array(interior_view(read_back.a)) == interior_view(two.a)
+    @test Array(interior_view(read_back.c)) == interior_view(two.c)
+end
