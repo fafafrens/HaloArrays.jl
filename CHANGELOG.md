@@ -21,7 +21,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `w[1, i, j]`), and `field_axes(u)` gives the axes of every field by name.
   All fields at one cell have no single shape there: `sitevector(s, I)` and
   `interior_cell_window(s)` on the collection are refused with a pointer to
-  the field. A collection without field axes is unchanged.
+  the field. `fill_from_global_indices!(f, u)` on the collection calls `f`
+  with the index on the grid for every field; the value of a field with field
+  axes is one number for all its components or the components themselves.
+  A collection without field axes is unchanged.
 
 ## [0.22.2] — 2026-12-29
 

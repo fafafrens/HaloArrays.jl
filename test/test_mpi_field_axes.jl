@@ -76,6 +76,13 @@ using Adapt
             synchronize_halo!(x)
         end
         @test size(u) == size(loc) == (3 + 2 + 1, ((6, 4) .* topo.dims)...)
+        # filled as a collection: the index is that of the grid, on every rank
+        fu, fl = zero(u), zero(loc)
+        per_cell(I) = (SVector(I[1], I[2], I[1] * I[2]), I[1] - I[2], 7)
+        fill_from_global_indices!(per_cell, fu); fill_from_global_indices!(per_cell, fl)
+        Gf = gather_haloarray(fu)
+        is_root(u) && @test all(k -> Gf[k] == interior_view(fl[k]), 1:3)
+        @test sum(fu) ≈ sum(fl)
         @test field_axes(u) == (c=((3,), ()), w=((), (2,)), q=((), ()))
         @test sum(u) ≈ sum(loc) && norm(u) ≈ norm(loc) && dot(u, u) ≈ dot(loc, loc)
         function kernel!(out, state)

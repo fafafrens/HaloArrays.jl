@@ -137,6 +137,10 @@ the idiomatic way to set an initial condition. Returns `u`.
 For a collection, `f(I)` gives the values of all fields at the site: a scalar
 (the same for every field) or a tuple / `SVector` / array with one entry per
 leaf field, in declaration order (the order of the collection's field axis).
+`I` is the index on the grid for every field. The entry of a field that has
+field axes is a number for all its components or the components themselves
+(an `SVector`, an `SMatrix` for two axes): `I -> (rho(I), SVector(mx(I), my(I)))`.
+On a single array with field axes `I` is the full index, components included.
 
 # Example
 ```julia
@@ -175,14 +179,28 @@ end
 # SVector or array in declaration order, e.g. `(ρ, ρu, E)` for a collection of
 # three fields). Each leaf field is filled in turn, so `f` runs once per
 # field per cell — fine for an initial condition, not a kernel.
+# `f` sees the index on the GRID, the same for every field: a field with field
+# axes is filled entry by entry, each from the value of its cell (a number for
+# all its components, or the components themselves, indexed along the field axes).
 function fill_from_global_indices!(f, c::AbstractHaloCollection)
     for k in 1:n_field(c)
-        fill_from_global_indices!(I -> _field_value(f(I), k), _leaf_field(c, k))
+        leaf = _leaf_field(c, k)
+        axes = field_axes(leaf)
+        fill_from_global_indices!(leaf) do I
+            _component_value(_field_value(f(_grid_part(I, axes)), k), _component_part(I, axes))
+        end
     end
     return c
 end
 @inline _field_value(v::Number, k) = v
 @inline _field_value(v, k) = v[k]
+# The entries along the field axes out of one per storage dimension.
+@inline _component_part(t::NTuple{N,Any}, (leading, trailing)::Tuple{NTuple{NL,Int},NTuple{NT,Int}}) where {N,NL,NT} =
+    (ntuple(i -> t[i], Val(NL))..., ntuple(i -> t[N - NT + i], Val(NT))...)
+@inline _component_value(v, ::Tuple{}) = v                    # a field without field axes: the value of the cell
+@inline _component_value(v::Number, ::Tuple{}) = v
+@inline _component_value(v::Number, component::Tuple) = v     # one number for all components
+@inline _component_value(v, component::Tuple) = v[component...]
 
 # Leaf `k` of a collection, the one leaf lookup of the package (site views,
 # scalar indexing, fill_from_global_indices!): the leaves of every field in

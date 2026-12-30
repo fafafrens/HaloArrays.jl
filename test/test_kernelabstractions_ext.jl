@@ -417,6 +417,15 @@ end
     both(I) = (Float32(I[1]), Float32(2 * I[2]))
     fill_from_global_indices!(both, ch); fill_from_global_indices!(both, cd)
     @test all(k -> Array(parent(cd[k])) == parent(ch[k]), 1:2)
+    # fields with field axes: the callback sees the grid index, each field takes its components
+    axes_fields() = MultiHaloArray((; c=LocalHaloArray(Float32, (6, 5), 1; leading_axes=3, boundary_condition=:periodic),
+                                      w=LocalHaloArray(Float32, (6, 5), 1; trailing_axes=2, boundary_condition=:periodic),
+                                      q=LocalHaloArray(Float32, (6, 5), 1; boundary_condition=:periodic)))
+    per_cell(I) = (SVector{3,Float32}(I[1], I[2], I[1] * I[2]), Float32(I[1] - I[2]), 7f0)
+    ah, ad = axes_fields(), adapt(JLArray, axes_fields())
+    fill_from_global_indices!(per_cell, ah); fill_from_global_indices!(per_cell, ad)
+    @test all(k -> Array(parent(ad[k])) == parent(ah[k]), 1:3)
+    @test ah.c[3, 4, 2] == 8 && ah.w[4, 2, 2] == 2 && ah.q[4, 2] == 7
 end
 
 @testset "KernelAbstractions extension: save_blocks / load_blocks! on a device" begin

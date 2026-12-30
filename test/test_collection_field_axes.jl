@@ -74,6 +74,30 @@ field_w(s) = s.w
         @test field_axes(first_block(plain)) == ((), ())
     end
 
+    # `f` of the collection sees the grid index for every field, whatever its field axes.
+    @testset "fill_from_global_indices! on the collection" begin
+        z = zero(u)
+        fill_from_global_indices!(I -> Float64(I[1] + 10 * I[2]), z)                    # one number per cell
+        position = [Float64(i + 10j) for i in 1:8, j in 1:6]
+        @test all(m -> interior_view(z.c)[m, :, :] == position, 1:4)
+        @test all(I -> interior_view(z.w)[I, :, :] == position, CartesianIndices((2, 3)))
+        @test all(m -> interior_view(z.p)[:, :, m] == position, 1:2)
+        @test interior_view(z.q) == position
+        seen = Set{Int}()
+        fill_from_global_indices!(I -> (push!(seen, length(I)); 0.0), z)
+        @test seen == Set(2)                                                            # never the components
+        # the components of a cell, per field
+        cw = MultiHaloArray((; c=zero(arrays.c), w=zero(arrays.w), q=zero(arrays.q)))
+        fill_from_global_indices!(cw) do I
+            (SVector{4}(I[1] .* (1:4)), SMatrix{2,3}(I[2] .+ (1:6)), -1.0)
+        end
+        @test cw.c[3, 5, 2] == 15 && cw.w[2, 3, 5, 2] == 8 && cw.w[1, 2, 5, 2] == 5 && cw.q[5, 2] == -1
+        one = MultiHaloArray((; c=LocalHaloArray(Float64, (5,), 1; leading_axes=2, boundary_condition=:periodic),
+                               q=LocalHaloArray(Float64, (5,), 1; boundary_condition=:periodic)))
+        fill_from_global_indices!(I -> Float64(I[1]), one)
+        @test interior_view(one.c) == [1 2 3 4 5; 1 2 3 4 5] && interior_view(one.q) == 1:5
+    end
+
     @testset "the grid must be shared" begin
         other = LocalHaloArray(Float64, (8, 5), 1; leading_axes=4, boundary_condition=:periodic)
         @test_throws DimensionMismatch MultiHaloArray((; c=arrays.c, other))
