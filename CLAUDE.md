@@ -166,7 +166,7 @@ all of them `sitevector(s, I)` / `siteview(d, I)` as on a collection.
 `(low, high)`: `((Reflecting(), Repeating()), (:periodic, :periodic))`.
 Built-ins: `Periodic`, `Mirror(sign)` (`Reflecting()`, `Antireflecting()`),
 `Repeating`, `Extrapolation(order)`, `NoBoundaryCondition`; on an array with field axes
-`PerComponent(conditions...)`, one per component of a cell (`HaloArrays.component(u)` in a rule).
+`PerComponent(conditions...)`, one per component of a cell (`HaloArrays.component(u)`, `HaloArrays.component_index(u)` in a rule).
 
 A condition is a per-cell rule `bc(u, k) -> value of one ghost cell`: `u` is a
 `FaceCells` accessor (`u(j)` interior cell `j` in from the wall, `far(u)` the same

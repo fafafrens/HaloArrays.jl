@@ -58,6 +58,27 @@ using Adapt
         plain = LocalHaloArray(Float64, (4,), 1; boundary_condition=(u, k) -> Float64(HaloArrays.component(u)))
         synchronize_halo!(plain)
         @test parent(plain)[1] == 1.0                          # no field axes: one component
+
+        # the position along each field axis: a sign (-1)^(m + p), p the parity of the field
+        parity = (0, 1)
+        axis = (u, k) -> begin
+            a, c = HaloArrays.component_index(u)
+            (iseven(c - 1 + parity[a]) ? 1 : -1) * u(k - 1)
+        end
+        for (leading, trailing) in (((2, 3), ()), ((2,), (3,)))
+            w = LocalHaloArray(Float64, (4, 5), 1; leading_axes=leading, trailing_axes=trailing,
+                               boundary_condition=((axis, Repeating()), (:periodic, :periodic)))
+            fill!(w, 2.0)
+            synchronize_halo!(w)
+            ghosts = trailing == () ? parent(w)[:, :, 1, 2] : parent(w)[:, 1, 2, :]
+            @test ghosts == [2.0 -2.0 2.0; -2.0 2.0 -2.0]
+            @test (@allocated synchronize_halo!(w)) == 0
+        end
+        @test begin
+            empty = LocalHaloArray(Float64, (4,), 1; boundary_condition=(u, k) -> Float64(length(HaloArrays.component_index(u))))
+            synchronize_halo!(empty)
+            parent(empty)[1] == 0.0
+        end
     end
 
     @testset "the interior a condition needs" begin

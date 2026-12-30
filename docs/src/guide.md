@@ -230,7 +230,20 @@ u = LocalHaloArray(Float64, (64, 64), 1; leading_axes=(4,),
                    boundary_condition=((wall, wall), (:periodic, :periodic)))
 ```
 
-A rule of your own reads the component with `HaloArrays.component(u)`.
+A rule of your own reads the component with `HaloArrays.component(u)`, or its
+position along each field axis with `HaloArrays.component_index(u)`. Modes
+``m = 0, \dots, M`` of two fields around the axis ``r = 0``, where mode ``m`` of a
+field of parity ``p`` is mirrored with the sign ``(-1)^{m + p}``:
+
+```julia
+parity = (0, 1)                                  # field 1 is even on the axis, field 2 odd
+axis = (u, k) -> begin
+    a, c = HaloArrays.component_index(u)         # field, mode m = c - 1
+    (iseven(c - 1 + parity[a]) ? 1 : -1) * u(k - 1)
+end
+u = LocalHaloArray(ComplexF64, (nr, nz), 2; leading_axes=(2, M + 1),
+                   boundary_condition=((axis, Extrapolation(1)), (:periodic, :periodic)))
+```
 
 `FunctionBC(f)` is the same thing with a name: `FunctionBC((u, k) -> 2u₀ - u(k - 1))`.
 The standard conditions are short, side-independent one-liners, geometry-agnostic

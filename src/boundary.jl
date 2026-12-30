@@ -135,9 +135,29 @@ signs = (1, -1, 1)
 wall = (u, k) -> signs[HaloArrays.component(u)] * u(k - 1)
 ```
 """
-@inline component(u::FaceCells) = _component_number(u.g, u.I)
-@inline _component_number(::FaceGeometry{N,D,S,H,T,Axes}, I::CartesianIndex) where {N,D,S,H,T,Axes} =
-    @inbounds LinearIndices((Axes[1]..., Axes[2]...))[_component_part(Tuple(I), Axes)...]
+@inline component(u::FaceCells) = _component_number(u.g, component_index(u))
+@inline _component_number(::FaceGeometry{N,D,S,H,T,Axes}, index::Tuple) where {N,D,S,H,T,Axes} =
+    @inbounds LinearIndices((Axes[1]..., Axes[2]...))[index...]
+
+"""
+    HaloArrays.component_index(u::FaceCells) -> Tuple
+
+The position of the ghost entry being filled along each field axis, leading
+axes first: `(a, m)` on an array with `leading_axes=(2, 9)`. An empty tuple on
+an array without field axes. For rules that depend on one of several field
+indices; `HaloArrays.component(u)` is the same position as one number.
+
+```julia
+parity = (0, 1)                      # field 1 is even on the axis, field 2 odd
+axis = (u, k) -> begin
+    a, c = HaloArrays.component_index(u)                   # field, mode m = c - 1
+    (iseven(c - 1 + parity[a]) ? 1 : -1) * u(k - 1)
+end
+```
+"""
+@inline component_index(u::FaceCells) = _component_index(u.g, u.I)
+@inline _component_index(::FaceGeometry{N,D,S,H,T,Axes}, I::CartesianIndex) where {N,D,S,H,T,Axes} =
+    _component_part(Tuple(I), Axes)
 
 # ---- the built-ins as rules ------------------------------------
 # The copy conditions return the cell itself, never `1 * cell`: a copy must
