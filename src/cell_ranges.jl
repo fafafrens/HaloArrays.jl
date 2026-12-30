@@ -22,10 +22,10 @@ along which a coloured launch is compressed (`0`: all cells) and the index type
 `T` of the arithmetic in a launched kernel (`Int` until
 [`interior_cell_window`](@ref) picks one).
 """
-struct CellRanges{N,C,T<:Integer,Halo,L}
+struct CellRanges{N,C,T<:Integer,L}
     first::NTuple{N,T}           # storage coordinates of the first owned cell
     extent::NTuple{N,Int}        # owned cells per dimension
-    halo::Halo
+    halo::NTuple{N,Int}          # ghost layers per dimension
     global_offset::NTuple{N,T}   # global index minus storage coordinate, per dimension, for this rank (modulo `T`)
     global_size::NTuple{N,Int}   # cells of the whole domain per dimension: the site number of a cell
     first_face::NTuple{N,T}      # lower cell of the first face of this block, per dimension
@@ -33,7 +33,7 @@ struct CellRanges{N,C,T<:Integer,Halo,L}
     layout::L                    # `nothing`, or `(first, strides)` of one storage array: linear indices in a kernel
 end
 # The ranges of a loop: all cells, no storage layout.
-const _LoopRanges{N,Halo} = CellRanges{N,0,Int,Halo,Nothing}
+const _LoopRanges{N} = CellRanges{N,0,Int,Nothing}
 
 # A whole block owns the face below its first cell (it scatters into a ghost).
 # A chunk of a block does not along the dimension it is cut: that face belongs
@@ -41,7 +41,7 @@ const _LoopRanges{N,Halo} = CellRanges{N,0,Int,Halo,Nothing}
 CellRanges(indices::CartesianIndices, halo, global_offset, global_size) =
     CellRanges(indices, halo, global_offset, global_size, map(r -> first(r) - 1, indices.indices))
 CellRanges(indices::CartesianIndices{N}, halo, global_offset, global_size, first_face) where {N} =
-    CellRanges{N,0,Int,typeof(halo),Nothing}(Tuple(first(indices)), size(indices), halo, global_offset, global_size, first_face, 0, nothing)
+    CellRanges{N,0,Int,Nothing}(Tuple(first(indices)), size(indices), halo, global_offset, global_size, first_face, 0, nothing)
 
 # The owned cells as one box, whatever the ranges are set up for.
 @inline _owned_cells(r::CellRanges{N}) where {N} =

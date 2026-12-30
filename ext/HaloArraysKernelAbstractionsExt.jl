@@ -189,32 +189,25 @@ end
     acc = start
     for k in 1:count
         I = CartesianIndex(ntuple(d -> first[d] + (d == R ? k : J[d]) - 1, Val(N)))
-        acc = op(acc, f(blocks..., I))
+        @inbounds acc = op(acc, f(blocks..., I))
     end
     @inbounds plane[J...] = acc
 end
 
-# What is left of the removed directions is folded by the same kind of launch,
-# one direction at a time. Not the device's own `reduce(op, x; dims)`: on Metal
-# it returns wrong sums for elements above 256 bytes (65 `Float32`).
-@kernel function _fold_kernel!(folded, @Const(x), op, start, count::Int, ::Val{R}) where {R}
-    J = @index(Global, NTuple)
-    acc = start
-    for k in 1:count
-        @inbounds acc = op(acc, x[ntuple(d -> d == R ? k : J[d], Val(length(J)))...])
-    end
-    @inbounds folded[J...] = acc
-end
-
+# What is left of the removed directions is folded by the same launch, one
+# direction at a time, reading the plane in place of the cells. Not the device's
+# own `reduce(op, x; dims)`: Metal.jl before 1.13 returns wrong sums for
+# elements above 256 bytes (65 `Float32`).
 function _fold_direction(x::AbstractGPUArray{T,N}, op::OP, start::T, R::Int) where {T,N,OP}
     folded = similar(x, T, ntuple(d -> d == R ? 1 : size(x, d), N))
-    _fold_kernel!(KA.get_backend(x))(folded, x, op, start, size(x, R), Val(R); ndrange=size(folded))
+    _slices_kernel!(KA.get_backend(x))(folded, getindex, op, start, (x,), ntuple(one, N), size(x, R), Val(R);
+                                       ndrange=size(folded))
     return folded
 end
 
-function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, init, storage::AbstractGPUArray) where {F,OP}
+function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, init, storage::AbstractGPUArray) where {F,OP}
     blocks = HaloArrays._blocks(arrays, ref, 1)
-    block = HaloArrays._grid_block(first(blocks))
+    block = first(blocks)
     cells = HaloArrays.interior_cells(block)
     N = ndims(cells)
     T = HaloArrays._slice_eltype(op, init, HaloArrays._slice_value_type(f, blocks))    # the accumulator on the device
@@ -228,7 +221,7 @@ function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start,
     slices = Array(foldl((x, d) -> _fold_direction(x, op, first_value, d), filter(!=(R), removed); init=plane))
     origin = first(cells)
     for J in CartesianIndices(slices)                                 # size 1 along the removed directions
-        G = CartesianIndex(HaloArrays._kept(Tuple(HaloArrays.global_index(block, origin + J - oneunit(J))), kept))
+        G = HaloArrays._slice_of(block, origin + J - oneunit(J), kept)
         @inbounds out[G] = op(out[G], slices[J])
     end
     return out

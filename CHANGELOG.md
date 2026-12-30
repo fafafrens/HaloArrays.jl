@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Internal simplification of the cell ranges, the kernel windows and
+  `mapreduce_slices` (no change of behaviour). `CellRanges` loses a type
+  parameter (the type of the halo widths, now `NTuple{N,Int}`): it is
+  `CellRanges{N,C,T,L}`; a signature that only names `N`, `C` or `T` is
+  unaffected. On a device the removed directions of `mapreduce_slices` are
+  folded by the kernel that reduces the cells.
+
 ## [0.22.3] — 2026-12-30
 
 ### Added

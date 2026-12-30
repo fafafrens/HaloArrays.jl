@@ -21,16 +21,6 @@
 
 # ---- construction -------------------------------------------------------
 
-@inline function _column_major_strides(::Type{T}, sz::NTuple{N,Int}) where {T,N}
-    ntuple(Val(N)) do d
-        s = 1
-        for k in 1:d-1
-            s *= sz[k]
-        end
-        T(s)
-    end
-end
-
 function _check_linear_index_type(::Type{T}, data::AbstractArray) where {T}
     length(data) <= typemax(T) || throw(ArgumentError(
         "a storage of $(length(data)) elements does not fit index_type=$T; pass index_type=Int"))
@@ -49,12 +39,9 @@ end
 # With field axes a cell is several entries of the storage. The window addresses
 # the FIRST entry of each cell, and its strides are those of the grid dimensions:
 # the leading axes are ahead of them in the storage and multiply in.
-_field_axis_count((leading, trailing)) = length(leading) + length(trailing)
-
-function _check_storage_ndims(::CellRanges{N}, data, axes) where {N}
-    grid = N
-    ndims(data) == grid + _field_axis_count(axes) || throw(ArgumentError(
-        "interior_cell_window: the ranges have $grid grid dimensions and the storage $(ndims(data)); " *
+function _check_storage_ndims(::CellRanges{N}, data, (leading, trailing)) where {N}
+    ndims(data) == N + length(leading) + length(trailing) || throw(ArgumentError(
+        "interior_cell_window: the ranges have $N grid dimensions and the storage $(ndims(data)); " *
         "for an array with field axes build the window from the array or the block, " *
         "interior_cell_window(u) or interior_cell_window(block), or pass field_axes=field_axes(u)"))
     return nothing
@@ -62,8 +49,9 @@ end
 
 @inline _first_entry(data, first_cell::CartesianIndex, (leading, trailing)) =
     LinearIndices(size(data))[map(one, leading)..., first_cell, map(one, trailing)...]
-@inline _grid_strides(::Type{T}, data, (leading, trailing), ::Val{G}) where {T,G} =
-    ntuple(d -> _column_major_strides(T, size(data))[length(leading) + d], Val(G))
+# Column-major strides of the storage, those of the grid dimensions.
+@inline _grid_strides(::Type{T}, data, axes) where {T} =
+    map(T, _grid_part(cumprod((1, Base.front(size(data))...)), axes))
 
 # The compressed dimension as a `Val`: it is in the type of the window. A number
 # is known at run time only; a `Dim(d)` keeps the window type inferred.
@@ -83,8 +71,8 @@ function _cell_window(::Val{C}, storage_color::Integer, ranges::_LoopRanges{N}, 
     _check_storage_ndims(ranges, data, axes)
     _check_linear_index_type(T, data)
     _check_global_index_type(T, ranges)
-    layout = (first=T(_first_entry(data, first(_owned_cells(ranges)), axes)), strides=_grid_strides(T, data, axes, Val(N)))
-    return CellRanges{N,C,T,typeof(ranges.halo),typeof(layout)}(
+    layout = (first=T(_first_entry(data, first(_owned_cells(ranges)), axes)), strides=_grid_strides(T, data, axes))
+    return CellRanges{N,C,T,typeof(layout)}(
         map(T, ranges.first), ranges.extent, ranges.halo,
         # negative on the first block (minus the halo width), which an unsigned
         # type cannot hold: stored modulo `T`, and added back with the same
@@ -200,7 +188,6 @@ the neighbours at `i ± s` with `s` in [`cell_strides`](@ref)`(w)`.
 """
 @inline cell_linear_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
     w.layout.first + _dot_tuple(_cell_offset(w, J), w.layout.strides)
-@inline cell_linear_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = cell_linear_index(w, Tuple(J))
 
 """
     cell_coordinates(w, J)
@@ -210,7 +197,6 @@ as a tuple in the window's index type: [`cell_index`](@ref) without the
 conversion to `Int`, for kernels that work in 32-bit integers throughout.
 """
 @inline cell_coordinates(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} = map(+, w.first, _cell_offset(w, J))
-@inline cell_coordinates(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = cell_coordinates(w, Tuple(J))
 
 """
     cell_index(w, J)
@@ -243,7 +229,6 @@ cell past the interior on half of the rows: guard the kernel body with it.
 """
 @inline is_cell_inbounds(::CellRanges{N,0}, ::NTuple{N,<:Integer}) where {N} = true
 @inline is_cell_inbounds(w::CellRanges{N,C,T}, J::NTuple{N,<:Integer}) where {N,C,T} = _cell_offset(w, J)[C] < T(w.extent[C])
-@inline is_cell_inbounds(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = is_cell_inbounds(w, Tuple(J))
 
 """
     global_cell_index(w, J)
@@ -273,7 +258,6 @@ itself.
 """
 @inline global_cell_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
     map(+, cell_coordinates(w, J), w.global_offset)
-@inline global_cell_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = global_cell_index(w, Tuple(J))
 
 """
     global_cell_linear_index(w, J)
@@ -302,7 +286,11 @@ end
 """
 @inline global_cell_linear_index(w::CellRanges{N}, J::NTuple{N,<:Integer}) where {N} =
     _column_major(map(g -> g % Int, global_cell_index(w, J)), w.global_size)
-@inline global_cell_linear_index(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = global_cell_linear_index(w, Tuple(J))
 # 1 + (g[1] - 1) + n[1] * ((g[2] - 1) + n[2] * (...)), by Horner from the last dimension.
 @inline _column_major(g::Tuple{Int}, n::Tuple{Int}) = g[1]
 @inline _column_major(g::Tuple, n::Tuple) = g[1] + n[1] * (_column_major(Base.tail(g), Base.tail(n)) - 1)
+
+# A launch index is a tuple or a `CartesianIndex` (`cell_index` answers in kind).
+for f in (:cell_linear_index, :cell_coordinates, :is_cell_inbounds, :global_cell_index, :global_cell_linear_index)
+    @eval @inline $f(w::CellRanges{N}, J::CartesianIndex{N}) where {N} = $f(w, Tuple(J))
+end
