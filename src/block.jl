@@ -24,7 +24,7 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | `b.name`, `eachfield(b)` | the block of one field of a collection |
 | `global_index(b, I)` | the global position of a cell |
 | `eltype(b)` | the element type of the cells (the common type of the fields of a collection) |
-| `field_axes(b)` | the lengths of the field axes of the array, `(leading, trailing)`; a component is then `b[m, I]` or `b[I, m]` |
+| `field_axes(b)` | the lengths of the field axes of the array, `(leading, trailing)`; a component is then `b[m, I]` or `b[I, m]`. A field of a collection has its own: `field_axes(b.name)` |
 | `parent(b)` | the storage itself |
 | `interior_cell_window(b[, color])` | the ranges of the block set up for a launched (GPU) kernel; the ranges above are indexed there, `face_pairs(b, dim)[J]` |
 | `CellRanges(b)` | the ranges themselves |
@@ -44,6 +44,8 @@ struct HaloBlock{S,C<:CellRanges,Axes}
 end
 # `Axes` are the field axes of the array, `(leading, trailing)` lengths: the
 # ranges are those of the grid, the storage has these dimensions around them.
+# The block of a collection whose fields have field axes holds one such pair
+# per field, under the field names, and hands each field its own.
 HaloBlock(storage, cells::CellRanges, field_axes=((), ())) = HaloBlock{typeof(storage),typeof(cells),field_axes}(storage, cells)
 @inline field_axes(::HaloBlock{S,C,Axes}) where {S,C,Axes} = Axes
 # the block of other storage laid out like `b`
@@ -80,7 +82,11 @@ interior_faces(b::HaloBlock, dim::Union{Int,Dim}, color::Integer...) = interior_
 
 # The cell window of the block, for a launched kernel.
 @inline interior_cell_window(b::HaloBlock, color::Integer...; kwargs...) =
-    interior_cell_window(_cells(b), _first_array(_storage(b)), color...; field_axes=field_axes(b), kwargs...)
+    interior_cell_window(_cells(b), _first_array(_storage(b)), color...; field_axes=_one_layout(field_axes(b)), kwargs...)
+# A window addresses storage laid out in one way: with field axes per field, that of one field.
+@inline _one_layout(axes::Tuple) = axes
+_one_layout(axes::NamedTuple) = throw(ArgumentError(
+    "the fields of this block have field axes $axes: take the window of one field, `interior_cell_window(s.name)`"))
 @inline _first_array(a::DenseArray) = a
 @inline _first_array(fields::_FieldStorages) = _first_array(first(fields))
 
@@ -103,10 +109,19 @@ Base.@propagate_inbounds Base.setindex!(b::HaloBlock{<:DenseArray}, v, I...) = (
 Base.@propagate_inbounds sitevector(b::HaloBlock, I::_SiteIndex) = sitevector(_site_state(_storage(b), field_axes(b)), I)
 @inline siteview(b::HaloBlock, I::_SiteIndex) = siteview(_site_state(_storage(b), field_axes(b)), I)
 
-# The block of one field of a collection.
-@inline eachfield(b::HaloBlock{<:_FieldStorages}) = map(s -> _like(b, s), _storage(b))
-@inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) = _like(b, getproperty(_storage(b), name))
+# The block of one field of a collection, with the field axes of that field.
+@inline eachfield(b::HaloBlock{<:_FieldStorages}) = _field_blocks(_cells(b), _storage(b), field_axes(b))
+@inline Base.getproperty(b::HaloBlock{<:NamedTuple}, name::Symbol) =
+    HaloBlock(getproperty(_storage(b), name), _cells(b), _axes_of_field(field_axes(b), name))
 Base.propertynames(b::HaloBlock{<:NamedTuple}) = propertynames(_storage(b))
+@inline _axes_of_field(axes::Tuple, name) = axes                           # no field has field axes
+@inline _axes_of_field(axes::NamedTuple, name) = getproperty(axes, name)
+@inline _field_blocks(cells, storage, axes::_NoFieldAxes) = map(s -> HaloBlock(s, cells, axes), storage)
+@inline _field_blocks(cells, storage::NamedTuple{names}, axes::NamedTuple) where {names} =
+    NamedTuple{names}(_each_field_block(cells, Tuple(storage), Tuple(axes)))
+@inline _each_field_block(cells, ::Tuple{}, ::Tuple{}) = ()
+@inline _each_field_block(cells, storage::Tuple, axes::Tuple) =
+    (HaloBlock(first(storage), cells, first(axes)), _each_field_block(cells, Base.tail(storage), Base.tail(axes))...)
 
 # Into a GPU kernel: the storage is converted, the ranges are plain integers.
 Adapt.adapt_structure(to, b::HaloBlock) = _like(b, Adapt.adapt(to, _storage(b)))

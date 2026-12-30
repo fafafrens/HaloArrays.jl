@@ -221,6 +221,10 @@ size(u)          # (16, 64, 64)
 field_axes(u)    # ((16,), ())
 halo_width(u)    # (1, 1)
 ```
+
+On a [`MultiHaloArray`](@ref) whose fields have field axes it is that pair for
+every field, under the field names (`(c = ((4,), ()), w = ((6,), ()))`), and
+`((), ())` when no field has any. The same holds for the block of a block loop.
 """
 @inline field_axes(halo::AbstractSingleHaloArray) = field_axes(typeof(halo))
 
@@ -448,21 +452,28 @@ end
 @inline _spatial_ndims(x::AbstractSingleHaloArray) = length(halo_width(x))
 @inline _spatial_interior_range(x::AbstractSingleHaloArray) = _grid_part(interior_range(x), field_axes(x))
 @inline _spatial_ndims(::AbstractHaloCollection{T,N,S}) where {T,N,S} = S
-@inline _spatial_interior_range(x) = interior_range(_geometry_field(x))
-@inline _spatial_interior_size(x)  = interior_size(_geometry_field(x))
+@inline _spatial_interior_range(x) = _spatial_interior_range(_geometry_field(x))
+@inline _spatial_interior_size(x)  = map(length, _spatial_interior_range(x))
 
 # ---- collection shape / axes -------------------------------------------
-# Every size/axes query on a collection is its one field axis (all leaf fields,
-# `n_field`) followed by the shared spatial geometry of the fields.
+# Every size/axes query on a collection is its one field axis followed by the
+# shared grid of the fields. The field axis lists the COMPONENTS: one per leaf
+# field, and all the entries of its field axes for a leaf that has some, so the
+# length of a collection is the number of values it holds. `n_field` counts the
+# leaf arrays.
 @inline n_field(c::AbstractHaloCollection) = _count_leaves(_fields(c))
 @inline _count_leaves(::Tuple{Vararg{AbstractSingleHaloArray,N}}) where {N} = N
 @inline _count_leaves(fields::Tuple) = _static_mapreduce(_leaf_count, +, fields)
 @inline _leaf_count(::AbstractSingleHaloArray) = 1
 @inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
-@inline interior_size(c::AbstractHaloCollection) = (n_field(c), _spatial_interior_size(c)...)
-@inline storage_size(c::AbstractHaloCollection)  = (n_field(c), storage_size(_geometry_field(c))...)
-@inline Base.size(c::AbstractHaloCollection) = (n_field(c), size(_geometry_field(c))...)
-@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(n_field(c)), axes(_geometry_field(c))...)
+@inline _component_count(a::AbstractSingleHaloArray) = prod(field_axes(a)[1]) * prod(field_axes(a)[2])
+@inline _component_count(c::AbstractHaloCollection) = _static_mapreduce(_component_count, +, _fields(c))
+@inline _on_grid(f, a::AbstractSingleHaloArray) = _grid_part(f(a), field_axes(a))
+@inline _on_grid(f, c::AbstractHaloCollection) = _on_grid(f, _geometry_field(c))
+@inline interior_size(c::AbstractHaloCollection) = (_component_count(c), _on_grid(interior_size, c)...)
+@inline storage_size(c::AbstractHaloCollection)  = (_component_count(c), _on_grid(storage_size, c)...)
+@inline Base.size(c::AbstractHaloCollection) = (_component_count(c), _on_grid(size, c)...)
+@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(_component_count(c)), _on_grid(axes, c)...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 
 # ---- whole-collection data ops via the field container -------------------
@@ -482,7 +493,6 @@ end
 
 @inline halo_width(mha::AbstractHaloCollection)   = halo_width(_geometry_field(mha))
 @inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_geometry_field(mha))
-@inline field_axes(mha::AbstractHaloCollection) = field_axes(_geometry_field(mha))
 @inline is_root(mha::AbstractHaloCollection; root::Integer=0) =
     is_root(_geometry_field(mha); root=root)
 @inline is_active(mha::AbstractHaloCollection) = _static_mapreduce(is_active, &, _fields(mha))

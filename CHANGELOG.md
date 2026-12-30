@@ -6,6 +6,23 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A `MultiHaloArray` accepts fields that have field axes
+  (`MultiHaloArray((; c, w))` with `c` and `w` built with `leading_axes=` or
+  `trailing_axes=`): several objects on one grid, each with its own
+  components per cell, its own boundary conditions and element type. Bulk
+  operations, reductions, the halo refresh, restart files, `gather_haloarray`
+  and the Krylov solvers work field by field as before. In a block loop a
+  field of the block carries its own field axes, so `sitevector(s.c, I)` and
+  `siteview(d.w, I)` read and write the cells of that field. The first axis
+  of such a collection lists the components of every field
+  (`size(u) == (10, nx, ny)` for 4 + 6 components; `u[5, i, j]` is
+  `w[1, i, j]`), and `field_axes(u)` gives the axes of every field by name.
+  All fields at one cell have no single shape there: `sitevector(s, I)` and
+  `interior_cell_window(s)` on the collection are refused with a pointer to
+  the field. A collection without field axes is unchanged.
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed

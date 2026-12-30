@@ -224,6 +224,12 @@ all its leaf fields in declaration order: with 4 fields in `c` and 6 in `w`,
 and the sub-collections are reached by name, `state.c` and `state.w`.
 `eachindex(state)` uses this order.
 
+When a field has field axes of its own, the first axis lists the components:
+each field gives all the entries of its field axes, in array order, before the
+next field. With `c` of 4 components and `w` of 6 per cell,
+`size(state) == (10, size(grid)...)`, `state[5, i, j]` is `w[1, i, j]`, while
+`state[2]` is still the array `w`.
+
 The per-cell accessors take **spatial** indices only: `siteview(state, I)` with
 `I` a storage index, `fill_from_global_indices!(f, state)` with `f(I)` receiving
 the global spatial index and returning one value per field.
