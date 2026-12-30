@@ -16,11 +16,6 @@ end
     "a face loop along dimension $dim requires halo width >= 1 in that dimension: " *
     "the boundary faces scatter into the ghost cells, which it does not have."))
 
-# Every face along `dim` of the owned ranges, by its lower cell: from
-# `first_face[dim]` (one below the first owned cell for a whole block).
-@inline _face_range(owned::NTuple{N,AbstractUnitRange}, dim::Int, first_face::NTuple{N,Int}) where {N} =
-    ntuple(d -> d == dim ? (first_face[d]:last(owned[d])) : (first(owned[d]):last(owned[d])), Val(N))
-
 """
     interior_faces(ranges, dim)
     interior_faces(ranges, dim, color)
@@ -31,9 +26,11 @@ faces, and the high-boundary `interior | ghost` face — one contiguous iterable
 Pair each `IL` with `IL + unit_vector(ranges, dim)`. With a `color` (`0`/`1`)
 argument, returns one race-free checkerboard color (for parallel scatter).
 """
-function interior_faces(cells::CellRanges, dim::Int)
+function interior_faces(cells::CellRanges{N}, dim::Int) where {N}
     _require_face_ghosts(cells.halo, dim)
-    return CartesianIndices(_face_range(_owned_cells(cells).indices, dim, map(Int, cells.first_face)))
+    owned = _owned_cells(cells).indices
+    # by the lower cell: from `first_face[dim]` (one below the first owned cell for a whole block)
+    return CartesianIndices(ntuple(d -> d == dim ? (Int(cells.first_face[d]):last(owned[d])) : owned[d], Val(N)))
 end
 interior_faces(ranges::CellRanges, ::Dim{D}, color::Integer...) where {D} = interior_faces(ranges, D, color...)
 """

@@ -5,11 +5,10 @@
 struct _NoInit end
 
 # The value a slice starts from: it must leave `op` unchanged.
-_slice_neutral(::typeof(+), ::Type{T}) where {T} = zero(T)
-_slice_neutral(op, ::Type) = throw(ArgumentError(
+_slice_init(::_NoInit, ::typeof(+), ::Type{T}) where {T} = zero(T)
+_slice_init(::_NoInit, op, ::Type) = throw(ArgumentError(
     "mapreduce_slices with `$op` needs `init`, the value that leaves a slice unchanged " *
     "(`init = -Inf` for `max`); only `+` has a default."))
-_slice_init(::_NoInit, op, ::Type{T}) where {T} = _slice_neutral(op, T)
 _slice_init(init, op, ::Type{T}) where {T} = convert(T, init)
 
 # The kept directions as a tuple, checked against the grid.
@@ -21,6 +20,8 @@ function _kept_dims(dims::Tuple{Vararg{Integer}}, n)
 end
 
 @inline _kept(t::Tuple, kept::Tuple) = map(d -> t[d], kept)
+# The slice a cell belongs to: its global index along the kept directions.
+@inline _slice_of(s, I, kept) = CartesianIndex(_kept(Tuple(global_index(s, I)), kept))
 
 """
     mapreduce_slices(f, op, arrays...; dims, init)
@@ -77,9 +78,8 @@ function mapreduce_slices!(out::Array, f::F, op::OP, u::_BlockArgument, others::
     kept = _kept_dims(dims, _spatial_ndims(ref))
     size(out) == _kept(_grid_size(ref), kept) || throw(DimensionMismatch(
         "mapreduce_slices!: the result has size $(size(out)), the grid has $(_kept(_grid_size(ref), kept)) along dims = $kept"))
-    start = _slice_init(init, op, eltype(out))
-    fill!(out, start)
-    _reduce_slices!(out, f, op, arrays, ref, kept, start, init, parent(ref))
+    fill!(out, _slice_init(init, op, eltype(out)))
+    _reduce_slices!(out, f, op, arrays, ref, kept, init, parent(ref))
     return _global_slices!(out, op, communicator(ref))
 end
 
@@ -96,15 +96,13 @@ end
 # The type of `f(blocks..., I)`, from inference: on device storage no cell can
 # be read on the host to find out.
 function _slice_value_type(f::F, blocks::Tuple) where {F}
-    N = _spatial_ndims(_grid_block(first(blocks)))
+    N = ndims(interior_cells(first(blocks)))
     T = Base.promote_op(f, map(typeof, blocks)..., CartesianIndex{N})
     isconcretetype(T) || throw(ArgumentError(
         "mapreduce_slices: the type of `f(s, I)` is not inferred (got $T); make `f` type-stable " *
         "(on host storage, passing the result array to `mapreduce_slices!` is enough)"))
     return T
 end
-@inline _grid_block(b::HaloBlock) = b
-@inline _grid_block(g::CellGeometry) = parent(g)
 # The type the values accumulate in: what `op` makes of them (`Bool + Bool` is
 # an `Int`, so a predicate counts), and of `init` when there is one.
 _slice_eltype(op, ::_NoInit, ::Type{T}) where {T} = Base.promote_op(op, T, T)
@@ -114,7 +112,7 @@ _slice_eltype(op, init, ::Type{T}) where {T} = Base.promote_op(op, typeof(init),
 function _accumulate_slices!(out, f::F, op::OP, blocks::Tuple, kept) where {F,OP}
     s = first(blocks)
     @inbounds for I in interior_cells(s)
-        J = CartesianIndex(_kept(Tuple(global_index(s, I)), kept))
+        J = _slice_of(s, I, kept)
         out[J] = op(out[J], f(blocks..., I))
     end
     return out
@@ -123,8 +121,9 @@ end
 # Host storage. Chunks are cut along the last grid dimension: when it is kept
 # they own different slices and share `out`; when it is not, each fills its
 # own array and the arrays are combined.
-function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, init, ::AbstractArray) where {F,OP}
+function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, init, ::AbstractArray) where {F,OP}
     loop = ref.loop
+    start = _slice_init(init, op, eltype(out))
     if loop.count == 1 || _spatial_ndims(ref) in kept
         _foreach_chunk(b -> (_accumulate_slices!(out, f, op, _blocks(arrays, ref, b), kept); nothing), loop)
     else
