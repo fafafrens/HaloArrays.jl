@@ -184,16 +184,22 @@ end
 # all its components, or the components themselves, indexed along the field axes).
 function fill_from_global_indices!(f, c::AbstractHaloCollection)
     for k in 1:n_field(c)
-        leaf = _leaf_field(c, k)
-        axes = field_axes(leaf)
-        fill_from_global_indices!(leaf) do I
-            _component_value(_field_value(f(_grid_part(I, axes)), k), _component_part(I, axes))
-        end
+        _fill_leaf!(f, _leaf_field(c, k), Val(k))
     end
     return c
 end
-@inline _field_value(v::Number, k) = v
-@inline _field_value(v, k) = v[k]
+# The position of the field is a constant of the function that fills it: the
+# values of the fields may have different types (a number, a static vector),
+# and a device kernel must know which one it reads.
+function _fill_leaf!(f::F, leaf::AbstractSingleHaloArray, position::Val) where {F}
+    axes = field_axes(leaf)
+    fill_from_global_indices!(leaf) do I
+        _component_value(_field_value(f(_grid_part(I, axes)), position), _component_part(I, axes))
+    end
+    return leaf
+end
+@inline _field_value(v::Number, ::Val) = v
+@inline _field_value(v, ::Val{k}) where {k} = v[k]
 # The entries along the field axes out of one per storage dimension.
 @inline _component_part(t::NTuple{N,Any}, (leading, trailing)::Tuple{NTuple{NL,Int},NTuple{NT,Int}}) where {N,NL,NT} =
     (ntuple(i -> t[i], Val(NL))..., ntuple(i -> t[N - NT + i], Val(NT))...)
