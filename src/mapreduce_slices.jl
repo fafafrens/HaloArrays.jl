@@ -136,8 +136,12 @@ function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, start, init, ::Ab
 end
 
 # Across the ranks: numbers with an operator of MPI are reduced in place; any
-# other element type or operator is gathered and folded in rank order.
+# other element type or operator is gathered and folded in rank order (`map`,
+# not a broadcast: the result of one slice, `dims=()`, stays an array).
 _global_slices!(out, op, ::Nothing) = out
-_global_slices!(out::Array{<:Number}, op::_MPIOperator, comm::MPI.Comm) = MPI.Allreduce!(out, op, comm)
-_global_slices!(out::Array, op, comm::MPI.Comm) =
-    copyto!(out, _allreduce(Val(false), out, (a, b) -> op.(a, b), comm; iscommutative=true))
+_global_slices!(out::Array{T}, op, comm::MPI.Comm) where {T} = _global_slices!(Val(isbitstype(T)), out, op, comm)
+_global_slices!(::Val{true}, out::Array{<:Number}, op::_MPIOperator, comm::MPI.Comm) = MPI.Allreduce!(out, op, comm)
+_global_slices!(::Val{true}, out::Array, op, comm::MPI.Comm) =
+    copyto!(out, _allreduce(Val(false), out, (a, b) -> map(op, a, b), comm; iscommutative=true))
+_global_slices!(::Val{false}, out::Array, op, comm::MPI.Comm) = throw(ArgumentError(
+    "on an MPI array the slices must have a bits element type to cross the ranks, got $(eltype(out))"))

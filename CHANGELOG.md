@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `save_blocks` and `load_blocks!` threw a `FieldError` on a one-dimensional
+  `LocalHaloArray`, and on device storage whose interior is contiguous (one
+  dimension, or leading dimensions of halo width 0). The header of a block is
+  now built from its global range, not from the indices of a view.
+- `save_blocks` on several processes: when one process could not write its
+  file (or the root the name of the save) and the caller caught the error, the
+  others waited for it forever. The outcome is now shared: every process
+  throws an `ArgumentError` and the previous restart point stays the one that
+  loads.
+- A save that fails or is refused no longer leaves its `.tmp` file behind.
+- `mapreduce_slices(...; dims=())` on an MPI array threw when the result was
+  not a number (a static vector, or a tuple with its own operator).
+- `mapreduce_slices!` into an array whose element type is not a bits type
+  (`BigFloat`) on an MPI array now says so in an `ArgumentError`; such values
+  cannot cross the ranks.
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed

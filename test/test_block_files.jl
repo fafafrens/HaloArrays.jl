@@ -47,6 +47,23 @@ using StaticArrays
         @test t.rho == s.rho && t.w.x == s.w.x && t.w.y == s.w.y
     end
 
+    # The interior of a one-dimensional array is a contiguous view: its header is that of any block.
+    @testset "one dimension" begin
+        line(T=Float64; kw...) = LocalHaloArray(T, (9,), 1; boundary_condition=:periodic, kw...)
+        u = fill_from_global_indices!(I -> Float64(I[1]^2), line())
+        save_blocks(path, u)
+        @test load_blocks!(line(), path) == u
+        @test_throws ArgumentError load_blocks!(LocalHaloArray(Float64, (8,), 1; boundary_condition=:periodic), path)
+        cells = line(SVector{2,Float64}); interior_view(cells) .= SVector.(1.0:9.0, 10.0:18.0)
+        pair = MultiHaloArray((; u, cells))
+        save_blocks(path, pair)
+        back = load_blocks!(MultiHaloArray((; u=line(), cells=line(SVector{2,Float64}))), path)
+        @test back.u == u && interior_view(back.cells) == interior_view(cells)
+        no_ghosts = fill_from_global_indices!(I -> Float64(I[1]), LocalHaloArray(Float64, (9,), 0; boundary_condition=:periodic))
+        save_blocks(path, no_ghosts)
+        @test load_blocks!(line(), path) == no_ghosts
+    end
+
     @testset "refused before a cell is written" begin
         new(T, n=(4, 4)) = LocalHaloArray(T, n, 1; boundary_condition=:periodic)
         save_blocks(path, MultiHaloArray((; a=new(Float64), b=new(Float64))))
@@ -60,6 +77,8 @@ using StaticArrays
         write(path, "something else")
         @test_throws ArgumentError load_blocks!(new(Float64), path)
         @test_throws ArgumentError save_blocks(path, new(BigFloat))                     # not bits
+        @test !any(endswith(".tmp"), readdir(dir))                                      # and nothing left behind
+        @test_throws ArgumentError save_blocks(joinpath(dir, "no such directory", "a"), new(Float64))
         @test_throws ArgumentError load_blocks!(new(Float64), joinpath(dir, "missing"))
         # a file cut inside the cells of its last array: nothing is read
         pair() = MultiHaloArray((; a=fill!(new(Float64), 1), b=fill!(new(Float64), 2)))

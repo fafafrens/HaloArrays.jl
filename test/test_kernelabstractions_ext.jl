@@ -436,6 +436,14 @@ end
     save_blocks(path, adapt(JLArray, cells))
     @test Array(interior_view(load_blocks!(adapt(JLArray, new(SVector{2,Float32})), path))) == interior_view(cells)
 
+    # an interior that is contiguous on the device (one dimension, a width-0 dimension first)
+    line = fill_from_global_indices!(I -> Float32(I[1]), LocalHaloArray(Float32, (9,), 1; boundary_condition=:periodic))
+    save_blocks(path, adapt(JLArray, line))
+    @test load_blocks!(zero(line), path) == line
+    flat = fill_from_global_indices!(I -> Float32(I[1] + 10 * I[2]), LocalHaloArray(Float32, (8, 4), (0, 1); boundary_condition=:periodic))
+    save_blocks(path, adapt(JLArray, flat))
+    @test Array(interior_view(load_blocks!(adapt(JLArray, zero(flat)), path))) == interior_view(flat)
+
     axes = fill!(new(Float64; leading_axes=(3,)), 7)
     save_blocks(path, adapt(JLArray, axes))
     @test load_blocks!(new(Float64; leading_axes=(3,)), path) == axes
