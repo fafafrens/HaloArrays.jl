@@ -71,8 +71,7 @@ function build_haloarray_from_data(data::AbstractArray, halo::NTuple{G,Int},
     field_axes = (_axis_lengths(leading_axes), _axis_lengths(trailing_axes))
     _require_nonnegative_widths(halo)
     _check_field_axes(size(data), field_axes)
-    bc = _with_field_axes(normalize_boundary_condition(boundary_condition_raw, G), field_axes,
-                          (NoBoundaryCondition(), NoBoundaryCondition()))
+    bc = _storage_boundary_condition(boundary_condition_raw, G, field_axes)
     return _haloarray(data, halo, field_axes, _storage_topology(topology, field_axes), bc, _LoopChunks(chunks, thread_backend))
 end
 

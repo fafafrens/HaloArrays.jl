@@ -20,6 +20,10 @@
 # defines its own `Adapt.adapt_structure` method, like any other struct.
 
 Adapt.adapt_structure(to, bc::FunctionBC) = FunctionBC(Adapt.adapt(to, bc.f))
+function Adapt.adapt_structure(to, bc::PerComponent)
+    rules = map(rule -> Adapt.adapt(to, rule), bc.rules)
+    return PerComponent{typeof(rules)}(rules)
+end
 
 # The chunks follow the storage: a device array runs as one (`_storage_loop`).
 function Adapt.adapt_structure(to, h::AbstractSingleHaloArray)

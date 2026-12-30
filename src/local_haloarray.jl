@@ -73,7 +73,7 @@ function _local_haloarray(data::AbstractArray{T,N}, halo::_HaloSpec, boundary_co
     field_axes = (leading, trailing)
     widths = _require_nonnegative_widths(_halo_widths(halo, Val(N - NL - NT)))
     _check_field_axes(size(data), field_axes)
-    bc = _with_field_axes(normalize_boundary_condition(boundary_condition, N - NL - NT), field_axes, (NoBoundaryCondition(), NoBoundaryCondition()))
+    bc = _storage_boundary_condition(boundary_condition, N - NL - NT, field_axes)
     _check_periodic_extent(size(data), _with_field_axes(widths, field_axes, 0), bc)
     _check_chunk_rows(loop, size(data), widths, field_axes)
     _check_chunk_storage(loop, data)

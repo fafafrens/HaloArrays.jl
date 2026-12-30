@@ -68,6 +68,18 @@ end
     synchronize_halo!(dev2)
     @test Array(parent(dev2)) == parent(ref)
 
+    # one condition per component of a cell: the rule picks it inside the kernel
+    wall = PerComponent(Repeating(), Antireflecting(), Extrapolation(1))
+    for kw in ((; leading_axes=(3,)), (; trailing_axes=(3,)))
+        xc = haskey(kw, :leading_axes) ? rand(3, 8, 9) : rand(8, 9, 3)
+        bcc = ((wall, wall), (Periodic(), Periodic()))
+        refc = LocalHaloArray(copy(xc), 1, bcc; kw...)
+        synchronize_halo!(refc)
+        devc = LocalHaloArray(JLArray(copy(xc)), 1, bcc; kw...)
+        synchronize_halo!(devc)
+        @test Array(parent(devc)) == parent(refc)
+    end
+
     # NoBoundaryCondition faces are skipped by the fused launch: their ghosts keep the sentinel
     x = rand(7, 6, 5); x[1, :, :] .= -7.0; x[end, :, :] .= -7.0
     bcn = ((NoBoundaryCondition(), NoBoundaryCondition()), (Mirror(1), Extrapolation(1)), (Periodic(), Periodic()))

@@ -23,10 +23,10 @@ One face of a block as the fill sees it, built once per face by
 the interior cell touching the wall, the interior extent along the normal and
 the offset from storage to global indices. Type parameters: `N` dimensions,
 `D` the normal, `S` the side (1 low, 2 high), `H` the halo width along `D`, `T` the
-field's element type. A prepared rule ([`prepare_boundary`](@ref)) is built
+field's element type, `Axes` the field axes of the array (`field_axes`). A prepared rule ([`prepare_boundary`](@ref)) is built
 from it.
 """
-struct FaceGeometry{N,D,S,H,T}         # T: the field's element type (the stencil weights follow it)
+struct FaceGeometry{N,D,S,H,T,Axes}    # T: the field's element type (the stencil weights follow it)
     ghosts::CartesianIndices{N,NTuple{N,UnitRange{Int}}}   # the face's ghost cells
     wall::Int                   # storage index along D of the interior cell touching the wall
     n::Int                      # interior cells along D
@@ -42,18 +42,18 @@ end
 
 # `Val(W)`: the widths of every dimension; the face keeps the one along its normal.
 function FaceGeometry(a::AbstractArray{T,N}, ::Side{S}, ::Dim{D}, ::Val{W},
-        origin::CartesianIndex{N}) where {T,N,S,D,W}
+        origin::CartesianIndex{N}, ::Val{Axes}=Val(_no_field_axes)) where {T,N,S,D,W,Axes}
     H  = W[D]
     sd = size(a, D)
     ghosts = CartesianIndices(ntuple(i -> i == D ? _ghost_window(Side(S), sd, H) : (W[i]+1):(size(a, i)-W[i]), Val(N)))
     wall = S == 1 ? H + 1 : sd - H
-    return FaceGeometry{N,D,S,H,T}(ghosts, wall, sd - 2H, origin - first(ghosts))
+    return FaceGeometry{N,D,S,H,T,Axes}(ghosts, wall, sd - 2H, origin - first(ghosts))
 end
 
 # the same face with no ghost cells: a face the fill does not own, in a form
 # of the same type (so a tuple of faces stays concrete)
-@inline _empty_face(g::FaceGeometry{N,D,S,H,T}) where {N,D,S,H,T} =
-    FaceGeometry{N,D,S,H,T}(CartesianIndices(ntuple(_ -> 1:0, Val(N))), g.wall, g.n, g.shift)
+@inline _empty_face(g::FaceGeometry{N,D,S,H,T,Axes}) where {N,D,S,H,T,Axes} =
+    FaceGeometry{N,D,S,H,T,Axes}(CartesianIndices(ntuple(_ -> 1:0, Val(N))), g.wall, g.n, g.shift)
 
 @inline face_dim(::FaceGeometry{N,D}) where {N,D} = D
 @inline halo_width(::FaceGeometry{N,D,S,H}) where {N,D,S,H} = H
@@ -111,8 +111,8 @@ meaningful on a [`LocalHaloArray`](@ref) only.
 """
 @inline far(u::FaceCells) = FaceCells(u.a, _far_geometry(u.g), u.I)
 # the same face seen from the opposite wall: side flipped, wall moved across the interior
-@inline _far_geometry(g::FaceGeometry{N,D,S,H,T}) where {N,D,S,H,T} =
-    FaceGeometry{N,D,3 - S,H,T}(g.ghosts, _far_wall(g), g.n, g.shift)
+@inline _far_geometry(g::FaceGeometry{N,D,S,H,T,Axes}) where {N,D,S,H,T,Axes} =
+    FaceGeometry{N,D,3 - S,H,T,Axes}(g.ghosts, _far_wall(g), g.n, g.shift)
 
 """
     global_index(u::FaceCells) -> CartesianIndex
@@ -121,6 +121,23 @@ The global index of the ghost cell being filled (the MPI-rank offset
 included), for position-dependent rules.
 """
 @inline global_index(u::FaceCells) = u.I + u.g.shift
+
+"""
+    HaloArrays.component(u::FaceCells) -> Int
+
+The component of the cell that the ghost entry being filled belongs to, on an
+array with field axes: its number in `sitevector(s, I)` (for one field axis,
+the position along it). `1` on an array without field axes. For rules that
+treat the components differently; [`PerComponent`](@ref) is built on it.
+
+```julia
+signs = (1, -1, 1)
+wall = (u, k) -> signs[HaloArrays.component(u)] * u(k - 1)
+```
+"""
+@inline component(u::FaceCells) = _component_number(u.g, u.I)
+@inline _component_number(::FaceGeometry{N,D,S,H,T,Axes}, I::CartesianIndex) where {N,D,S,H,T,Axes} =
+    @inbounds LinearIndices((Axes[1]..., Axes[2]...))[_component_part(Tuple(I), Axes)...]
 
 # ---- the built-ins as rules ------------------------------------
 # The copy conditions return the cell itself, never `1 * cell`: a copy must
@@ -151,6 +168,12 @@ end
 
 # FunctionBC: the rule as a plain function (see the docstring in haloarray.jl).
 @inline (bc::FunctionBC)(u::FaceCells, k) = bc.f(u, k)
+# PerComponent: the rule of the entry's component. A recursion on the tuple, one
+# branch per component, each with its concrete rule (it compiles in a kernel).
+@inline (bc::PerComponent)(u::FaceCells, k) = _component_rule(bc.rules, component(u), u, k)
+@inline _component_rule(rules::Tuple{Any}, m, u, k) = first(rules)(u, k)
+@inline _component_rule(rules::Tuple, m, u, k) =
+    m == 1 ? first(rules)(u, k) : _component_rule(Base.tail(rules), m - 1, u, k)
 # NoBoundaryCondition: keep the ghost as it is. Never applied (its faces are
 # skipped), defined so a face tuple holding it compiles.
 @inline (::NoBoundaryCondition)(u::FaceCells, k) = @inbounds u.a[u.I]
@@ -166,6 +189,10 @@ face per refresh, so a condition may do per-face work here (tables depending
 on the halo width and the geometry) rather than per cell.
 """
 @inline prepare_boundary(bc, ::FaceGeometry) = bc
+@inline function prepare_boundary(bc::PerComponent, g::FaceGeometry)
+    rules = map(rule -> prepare_boundary(rule, g), bc.rules)
+    return PerComponent{typeof(rules)}(rules)
+end
 
 """
     Stencil{H,C,W}
@@ -230,6 +257,7 @@ end
 @inline _cells_needed(::Mirror, ::Val{H}) where {H} = H                 # u(k - 1), k = 1:H
 @inline _cells_needed(::Periodic, ::Val{H}) where {H} = H               # the far wall's k - 1
 @inline _cells_needed(::Extrapolation{P}, ::Val{H}) where {P,H} = P + 1
+@inline _cells_needed(bc::PerComponent, h::Val) = maximum(map(rule -> _cells_needed(rule, h), bc.rules))
 
 # ---- the fill: every rule, every single-block backend ----------
 @inline function boundary_condition!(h::AbstractSingleHaloArray, s::Side, d::Dim,
@@ -246,7 +274,7 @@ end
 # the stencil specialise on them without relying on constant propagation.
 @inline function _face_geometry(h::AbstractSingleHaloArray, s::Side, d::Dim,
         bc::AbstractBoundaryCondition)
-    g = FaceGeometry(parent(h), s, d, Val(_storage_halo_width(h)), ghost_origin(h, s, d))
+    g = FaceGeometry(parent(h), s, d, Val(_storage_halo_width(h)), ghost_origin(h, s, d), Val(field_axes(h)))
     isempty(g.ghosts) && return g
     need = _cells_needed(bc, Val(halo_width(g)))
     g.n >= need || throw(ArgumentError(
@@ -502,6 +530,23 @@ function normalize_boundary_condition(bc::Tuple, N::Int)
     return ntuple(i -> normalize_one_dim(bc[i]), N)
 end
 normalize_boundary_condition(bc, N::Int) = ntuple(_ -> normalize_one_dim(bc), N)
+
+# The conditions of the grid on an array with these field axes: checked against
+# the components of a cell, then one pair per STORAGE dimension (none along a field axis).
+function _storage_boundary_condition(raw, G::Int, field_axes)
+    bc = normalize_boundary_condition(raw, G)
+    components = prod(field_axes[1]; init=1) * prod(field_axes[2]; init=1)
+    foreach(pair -> foreach(face -> _check_component_count(face, components), pair), bc)
+    return _with_field_axes(bc, field_axes, (NoBoundaryCondition(), NoBoundaryCondition()))
+end
+_component_condition(bc) = bc
+_component_condition(::Periodic) = throw(ArgumentError(
+    "PerComponent: `Periodic` is a property of the grid, the same for every component; " *
+    "give it as the condition of the face"))
+_check_component_count(bc, components) = nothing
+_check_component_count(bc::PerComponent, components) =
+    length(bc.rules) == components || throw(ArgumentError(
+        "PerComponent has $(length(bc.rules)) conditions, a cell of this array has $components component(s)"))
 
 function infer_periodicity(boundary_condition::NTuple{N,NTuple{2,AbstractBoundaryCondition}}) where {N}
     ntuple(i -> boundary_condition[i][1] isa Periodic && boundary_condition[i][2] isa Periodic, Val(N))

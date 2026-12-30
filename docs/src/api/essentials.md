@@ -38,7 +38,7 @@ common API isn't buried among the advanced kernel and threading internals.
   conditions and exchanging between ranks — in one call
 - Boundary-condition types: [`Periodic`](@ref), [`Mirror`](@ref) (constructed by
   [`Reflecting`](@ref) and [`Antireflecting`](@ref)), [`Repeating`](@ref),
-  [`Extrapolation`](@ref), and [`NoBoundaryCondition`](@ref)
+  [`Extrapolation`](@ref), [`PerComponent`](@ref), and [`NoBoundaryCondition`](@ref)
   (opt out so you can fill an edge yourself)
 
 ## Finite-volume kernels

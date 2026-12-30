@@ -219,6 +219,19 @@ defines its own `Adapt.adapt_structure`).
 `global_index(u)` gives the ghost cell's global index for position-dependent
 rules. See [`AbstractBoundaryCondition`](@ref) and [`FaceCells`](@ref).
 
+On an array with field axes the components of a cell may need different
+conditions: [`PerComponent`](@ref) takes one per component, in the order of
+`sitevector(s, I)`.
+
+```julia
+# density, normal velocity, tangential velocity, energy at a solid wall in x
+wall = PerComponent(Repeating(), Antireflecting(), Reflecting(), Repeating())
+u = LocalHaloArray(Float64, (64, 64), 1; leading_axes=(4,),
+                   boundary_condition=((wall, wall), (:periodic, :periodic)))
+```
+
+A rule of your own reads the component with `HaloArrays.component(u)`.
+
 `FunctionBC(f)` is the same thing with a name: `FunctionBC((u, k) -> 2u₀ - u(k - 1))`.
 The standard conditions are short, side-independent one-liners, geometry-agnostic
 (pass any grid spacing `Δ` yourself):
