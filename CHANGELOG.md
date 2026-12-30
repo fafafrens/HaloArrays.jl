@@ -6,6 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `PerComponent(conditions...)`: one boundary condition per component of a cell
+  on an array with field axes (`PerComponent(Repeating(), Antireflecting(), ...)`
+  as the condition of a face). It is a rule like the others: CPU, GPU kernel,
+  physical faces of an MPI array. `HaloArrays.component(u)` gives a custom rule
+  the component of the ghost entry it fills, `HaloArrays.component_index(u)`
+  its position along each field axis. `FaceGeometry` gained a type
+  parameter, the field axes of the array.
+
 ### Changed
 
 - Internal simplification of the cell ranges, the kernel windows and

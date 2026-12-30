@@ -98,6 +98,41 @@ struct Extrapolation{P} <: AbstractBoundaryCondition
     end
 end
 Extrapolation(order::Integer = 1) = Extrapolation{Int(order)}()
+
+"""
+    PerComponent(conditions...)
+
+One boundary condition per component of a cell, for an array with field axes
+([`field_axes`](@ref)): component `m` of every ghost cell of the face is filled
+by the `m`-th condition. The components are numbered as in `sitevector(s, I)`
+(for one field axis, the position along it). Each entry is anything
+`boundary_condition=` accepts for a face, except `Periodic`: periodicity
+belongs to the grid, not to a component. `NoBoundaryCondition()` leaves the
+ghosts of its component as they are.
+
+```julia
+# density, normal velocity, tangential velocity, energy at a solid wall in x
+wall = PerComponent(Repeating(), Antireflecting(), Reflecting(), Repeating())
+u = LocalHaloArray(Float64, (64, 64), 1; leading_axes=(4,),
+                   boundary_condition=((wall, wall), (:periodic, :periodic)))
+```
+
+The number of conditions must be the number of components of a cell (checked
+when the array is built). It is a rule like every other condition (see
+[`AbstractBoundaryCondition`](@ref)): the same method runs on the CPU, in a GPU
+kernel and on the physical faces of an MPI array. A custom rule that depends on
+the component reads it with `HaloArrays.component(u)`.
+"""
+struct PerComponent{R<:Tuple} <: AbstractBoundaryCondition
+    rules::R
+    PerComponent{R}(rules::R) where {R<:Tuple} = new{R}(rules)      # as given: also the prepared rules of a face
+end
+function PerComponent(conditions::Tuple)
+    isempty(conditions) && throw(ArgumentError("PerComponent needs one condition per component"))
+    rules = map(_component_condition, map(to_bc, conditions))
+    return PerComponent{typeof(rules)}(rules)
+end
+PerComponent(conditions...) = PerComponent(conditions)
 Base.show(io::IO, ::Extrapolation{P}) where {P} = print(io, "Extrapolation(", P, ")")
 "Ghost cells wrap around from the opposite side of the domain (periodic)."
 struct Periodic        <: AbstractBoundaryCondition end

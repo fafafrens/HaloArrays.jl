@@ -117,3 +117,34 @@ using Adapt
         @test occursin("field axes: leading (3,), trailing ()", sprint(show, u))
     end
 end
+
+# One condition per component on the physical faces; the other faces are
+# exchanged. The reference is the LocalHaloArray of the whole domain.
+@testset "PerComponent on a HaloArray" begin
+    comm = MPI.COMM_WORLD
+    wall = PerComponent(Repeating(), Antireflecting(), Extrapolation(1))
+    side = PerComponent(Reflecting(), Repeating(), Antireflecting())
+    f(I) = Float64(sum(I[d] * 10^(d - 1) for d in eachindex(I)))
+    function stencil!(du, u)
+        foreach_block(du, u) do d, s
+            e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+            @inbounds for I in interior_cells(s)
+                siteview(d, I) .= sitevector(s, I + e1) .- 2 .* sitevector(s, I - e1) .+ 3 .* sitevector(s, I + e2) .- sitevector(s, I - e2)
+            end
+        end
+        return du
+    end
+    for kw in ((; leading_axes=(3,)), (; trailing_axes=(3,))), bc in (((wall, side), (side, wall)), ((wall, wall), (:periodic, :periodic)))
+        topo = CartesianTopology(comm, (0, 0); periodic=(false, bc[2][1] === :periodic))
+        u = HaloArray(Float64, (8, 12) .÷ topo.dims, (2, 1), topo; kw..., boundary_condition=bc)
+        loc = LocalHaloArray(Float64, (8, 12), (2, 1); kw..., boundary_condition=bc)
+        fill_from_global_indices!(f, u); fill_from_global_indices!(f, loc)
+        synchronize_halo!(u); synchronize_halo!(loc)
+        G = gather_haloarray(stencil!(similar(u), u))
+        is_root(u) && @test G == gather_haloarray(stencil!(similar(loc), loc))
+        r(u) = (synchronize_halo!(u); nothing); r(u)
+        @test (@allocated r(u)) == 0
+    end
+    topo = CartesianTopology(comm, (0, 0); periodic=(false, false))
+    @test_throws ArgumentError HaloArray(Float64, (4, 4), 1, topo; leading_axes=(2,), boundary_condition=wall)
+end
