@@ -27,11 +27,16 @@ _block_file(path::AbstractString, comm::MPI.Comm, stamp::UInt64) =
     string(_rank_prefix(path, comm), string(stamp; base=16))
 _rank_prefix(path::AbstractString, comm::MPI.Comm) = string(path, ".rank", MPI.Comm_rank(comm), ".")
 
-# A file appears under its name only when it is complete.
+# A file appears under its name only when it is complete; a write that fails leaves nothing behind.
 function _write_complete(write_to, file::AbstractString)
     temporary = file * ".tmp"
-    open(write_to, temporary, "w")
-    mv(temporary, file; force=true)
+    try
+        open(write_to, temporary, "w")
+        mv(temporary, file; force=true)
+    catch
+        rm(temporary; force=true)
+        rethrow()
+    end
     return nothing
 end
 
@@ -40,14 +45,16 @@ function _expect_magic(io::IO, magic::String, file::AbstractString)
     return nothing
 end
 
-# Naming the generation: the one step that makes a save on several processes the restart point.
+# Naming the generation: the one step that makes a save on several processes
+# the restart point. It comes after every block file is complete, and every
+# process learns whether the root could write the name.
 _name_generation(path::AbstractString, ::Nothing, stamp::UInt64) = nothing
 function _name_generation(path::AbstractString, comm::MPI.Comm, stamp::UInt64)
-    MPI.Barrier(comm)                                  # every block file is complete
-    MPI.Comm_rank(comm) == 0 && _write_complete(path) do io
-        write(io, _GENERATION_MAGIC, stamp)
+    _everywhere("save_blocks", comm) do
+        MPI.Comm_rank(comm) == 0 && _write_complete(path) do io
+            write(io, _GENERATION_MAGIC, stamp)
+        end
     end
-    MPI.Barrier(comm)
     return nothing
 end
 
@@ -86,12 +93,13 @@ _result(r::_Refused) = throw(ArgumentError(r.reason))
 _is_generation(saved::UInt64, ::Nothing) = true
 _is_generation(saved::UInt64, named::UInt64) = saved == named
 
-# A check run on every process: when it fails on one, all of them throw.
-function _check_everywhere(check, comm)
-    outcome = _attempt(check)
+# A step run on every process: when it fails on one, all of them throw, so
+# none is left waiting for the others.
+function _everywhere(step, what::String, comm)
+    outcome = _attempt(step)
     _refused_anywhere(_is_refused(outcome), comm) || return nothing
     _result(outcome)
-    throw(ArgumentError("`load_blocks!` was refused on another process."))
+    throw(ArgumentError("`$what` failed on another process."))
 end
 _refused_anywhere(refused::Bool, ::Nothing) = refused
 _refused_anywhere(refused::Bool, comm::MPI.Comm) = MPI.Allreduce(Int(refused), max, comm) == 1
@@ -110,6 +118,9 @@ header and the raw bytes of the cells.
 - A [`MultiHaloArray`](@ref) writes its arrays one after the other into the
   same file, nested collections included.
 - Device storage is copied to the host one array at a time.
+- A save that cannot write (disk full, a path one process does not see)
+  throws an `ArgumentError` on every process and keeps the previous restart
+  point.
 - A job stopped in the middle of a save keeps the previous restart point: a
   file appears under its name only when it is complete, and on several
   processes `path` is rewritten, in one step, only when every block is on
@@ -128,9 +139,12 @@ synchronize_halo!(state)                   # ghosts are not stored
 function save_blocks(path::AbstractString, u::AbstractHaloArray)
     comm = communicator(u)
     stamp = _shared_stamp(comm)
-    _write_complete(_block_file(path, comm, stamp)) do io
-        write(io, _BLOCK_MAGIC, stamp, Int64(_process_count(comm)))
-        _write_blocks(io, u)
+    file = _block_file(path, comm, stamp)
+    _everywhere("save_blocks", comm) do
+        _write_complete(file) do io
+            write(io, _BLOCK_MAGIC, stamp, Int64(_process_count(comm)))
+            _write_blocks(io, u)
+        end
     end
     _name_generation(path, comm, stamp)
     _remove_older_generations(path, comm, stamp)
@@ -155,7 +169,7 @@ function load_blocks!(u::AbstractHaloArray, path::AbstractString)
     comm = communicator(u)
     named = _named_generation(path, comm)
     file = _block_file(path, comm, named)
-    _check_everywhere(comm) do
+    _everywhere("load_blocks!", comm) do
         open(file, "r") do io
             _read_file_header(io, file, named, comm)
             _check_blocks(io, u)
@@ -212,7 +226,7 @@ end
 function _record_header(u::AbstractSingleHaloArray)
     T = eltype(u)
     isbitstype(T) || throw(ArgumentError("a restart file holds bits types only, got $T."))
-    owned = map(r -> (Int64(first(r)), Int64(last(r))), eachindex(u).indices)
+    owned = map((first, n) -> (Int64(first), Int64(first + n - 1)), _block_origin(u), interior_size(u))   # global range, per storage dimension
     return (_type_name(T), Int64(sizeof(T)), collect(owned))
 end
 

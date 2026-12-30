@@ -28,5 +28,15 @@ using StaticArrays
         out = zeros(size(u, 1))
         @test mapreduce_slices!(out, value, +, u; dims=1) === out
         @test out ≈ mapreduce_slices(value, +, ref; dims=1)
+        # no direction kept: one value, also when it is not a number or the operator is one's own
+        @test mapreduce_slices(value, +, u; dims=()) ≈ mapreduce_slices(value, +, ref; dims=())
+        @test mapreduce_slices(obs, +, u; dims=()) ≈ mapreduce_slices(obs, +, ref; dims=())
+        where_max(s, I) = (s[I], Tuple(global_index(s, I)))
+        larger(a, b) = a[1] >= b[1] ? a : b
+        start = (-Inf, map(_ -> 0, size(u)))
+        @test mapreduce_slices(where_max, larger, u; dims=(), init=start)[][1] == mapreduce_slices(where_max, larger, ref; dims=(), init=start)[][1]
+        @test first.(mapreduce_slices(where_max, larger, u; dims=1, init=start)) == first.(mapreduce_slices(where_max, larger, ref; dims=1, init=start))
+        # what cannot cross the ranks is refused, the same on every rank
+        @test_throws ArgumentError mapreduce_slices!(zeros(BigFloat, size(u, 1)), value, +, u; dims=1)
     end
 end

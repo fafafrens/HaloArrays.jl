@@ -54,4 +54,26 @@ using HaloArrays
     @test_throws ArgumentError load_blocks!(target, path)            # a missing file
     @test_throws ArgumentError load_blocks!(target, joinpath(dir, "nothing.bin"))
     @test all(==(7), interior_view(target))
+
+    # A save that one process cannot write: every process throws, none waits,
+    # and the previous restart point is the one that loads.
+    good = joinpath(dir, "again.bin")
+    first_save = numbered!(new(Float64))
+    save_blocks(good, first_save)
+    last_rank = nranks - 1
+    blocked = rank == last_rank ? joinpath(dir, "no such directory", "again.bin") : good
+    @test_throws ArgumentError save_blocks(blocked, fill!(new(Float64), 3))
+    MPI.Barrier(comm)                                                # all processes are here together
+    @test load_blocks!(new(Float64), good) == first_save
+    # the root cannot name the save
+    @test_throws ArgumentError save_blocks(rank == 0 ? joinpath(dir, "no such directory", "x.bin") : joinpath(dir, "x.bin"), first_save)
+    MPI.Barrier(comm)
+    @test !any(endswith(".tmp"), listing())
+
+    # one dimension
+    line_topo = CartesianTopology(comm, (0,); periodic=(true,))
+    line() = HaloArray(Float64, (5,), 1, line_topo; boundary_condition=:periodic)
+    l = fill_from_global_indices!(I -> Float64(I[1]^2), line())
+    save_blocks(joinpath(dir, "line.bin"), l)
+    @test load_blocks!(line(), joinpath(dir, "line.bin")) == l
 end
