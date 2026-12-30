@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.3] — 2026-12-30
+
 ### Added
 
 - A `MultiHaloArray` accepts fields that have field axes
