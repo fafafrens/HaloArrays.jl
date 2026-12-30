@@ -147,8 +147,6 @@ LinearAlgebra.mul!(y, A::_FieldAxisOperator, x) = A.apply!(y, x)
         @test interior_view(out) == 2 .* interior_view(lead)
         other = LocalHaloArray(Float64, (8, 5), (1, 2); leading_axes=3, boundary_condition=:periodic)
         @test_throws DimensionMismatch foreach_block((d, s) -> nothing, other, lead)
-        # a collection takes fields without field axes
-        @test_throws ArgumentError MultiHaloArray((; a=lead, b=similar(lead)))
         @test occursin("(8, 6) cells", sprint(show, HaloArrays._block(lead, CellRanges(lead), 1)))
     end
 

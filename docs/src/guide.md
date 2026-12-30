@@ -462,8 +462,28 @@ A `MultiHaloArray` keeps one array per field, each with its own boundary
 conditions. A field is reached by name (`state.rho`) or by position
 (`state[k]`), and `fields=ntuple(k -> Symbol(:f, k), n)` names `n` of them. It
 holds at most 31 arrays, counting those of fields that are collections; more
-components go on a field axis. A field of a collection cannot itself have
-field axes.
+components go on a field axis.
+
+The two combine: a field of a collection may have field axes of its own. That
+is the layout for several objects on one grid, each with its own components,
+for example conserved variables `c` and auxiliary ones `w`:
+
+```julia
+c = LocalHaloArray(Float64, (64, 64), 1; leading_axes=4, boundary_condition=:periodic)
+w = LocalHaloArray(Float64, (64, 64), 1; leading_axes=6, boundary_condition=:periodic)
+u = MultiHaloArray((; c, w))          # size(u) == (10, 64, 64)
+
+foreach_block(du, u) do d, s
+    for I in interior_cells(s)
+        siteview(d.c, I) .= source(sitevector(s.c, I), sitevector(s.w, I))
+    end
+end
+```
+
+The collection keeps the names, the boundary conditions per field and the bulk
+operations (`u .+ dt .* du`, `norm(u)`, a solver state); the cells are read and
+written per field, `sitevector(s.c, I)`. All fields at one cell have no single
+shape, so `sitevector(s, I)` on such a block is refused.
 
 Static cells keep the type of the object: `U[I] * U[I + e]` multiplies two
 matrices. Two limits come with them:

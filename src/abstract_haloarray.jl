@@ -137,6 +137,10 @@ the idiomatic way to set an initial condition. Returns `u`.
 For a collection, `f(I)` gives the values of all fields at the site: a scalar
 (the same for every field) or a tuple / `SVector` / array with one entry per
 leaf field, in declaration order (the order of the collection's field axis).
+`I` is the index on the grid for every field. The entry of a field that has
+field axes is a number for all its components or the components themselves
+(an `SVector`, an `SMatrix` for two axes): `I -> (rho(I), SVector(mx(I), my(I)))`.
+On a single array with field axes `I` is the full index, components included.
 
 # Example
 ```julia
@@ -175,14 +179,34 @@ end
 # SVector or array in declaration order, e.g. `(ρ, ρu, E)` for a collection of
 # three fields). Each leaf field is filled in turn, so `f` runs once per
 # field per cell — fine for an initial condition, not a kernel.
+# `f` sees the index on the GRID, the same for every field: a field with field
+# axes is filled entry by entry, each from the value of its cell (a number for
+# all its components, or the components themselves, indexed along the field axes).
 function fill_from_global_indices!(f, c::AbstractHaloCollection)
     for k in 1:n_field(c)
-        fill_from_global_indices!(I -> _field_value(f(I), k), _leaf_field(c, k))
+        _fill_leaf!(f, _leaf_field(c, k), Val(k))
     end
     return c
 end
-@inline _field_value(v::Number, k) = v
-@inline _field_value(v, k) = v[k]
+# The position of the field is a constant of the function that fills it: the
+# values of the fields may have different types (a number, a static vector),
+# and a device kernel must know which one it reads.
+function _fill_leaf!(f::F, leaf::AbstractSingleHaloArray, position::Val) where {F}
+    axes = field_axes(leaf)
+    fill_from_global_indices!(leaf) do I
+        _component_value(_field_value(f(_grid_part(I, axes)), position), _component_part(I, axes))
+    end
+    return leaf
+end
+@inline _field_value(v::Number, ::Val) = v
+@inline _field_value(v, ::Val{k}) where {k} = v[k]
+# The entries along the field axes out of one per storage dimension.
+@inline _component_part(t::NTuple{N,Any}, (leading, trailing)::Tuple{NTuple{NL,Int},NTuple{NT,Int}}) where {N,NL,NT} =
+    (ntuple(i -> t[i], Val(NL))..., ntuple(i -> t[N - NT + i], Val(NT))...)
+@inline _component_value(v, ::Tuple{}) = v                    # a field without field axes: the value of the cell
+@inline _component_value(v::Number, ::Tuple{}) = v
+@inline _component_value(v::Number, component::Tuple) = v     # one number for all components
+@inline _component_value(v, component::Tuple) = v[component...]
 
 # Leaf `k` of a collection, the one leaf lookup of the package (site views,
 # scalar indexing, fill_from_global_indices!): the leaves of every field in
@@ -221,6 +245,10 @@ size(u)          # (16, 64, 64)
 field_axes(u)    # ((16,), ())
 halo_width(u)    # (1, 1)
 ```
+
+On a [`MultiHaloArray`](@ref) whose fields have field axes it is that pair for
+every field, under the field names (`(c = ((4,), ()), w = ((6,), ()))`), and
+`((), ())` when no field has any. The same holds for the block of a block loop.
 """
 @inline field_axes(halo::AbstractSingleHaloArray) = field_axes(typeof(halo))
 
@@ -448,21 +476,28 @@ end
 @inline _spatial_ndims(x::AbstractSingleHaloArray) = length(halo_width(x))
 @inline _spatial_interior_range(x::AbstractSingleHaloArray) = _grid_part(interior_range(x), field_axes(x))
 @inline _spatial_ndims(::AbstractHaloCollection{T,N,S}) where {T,N,S} = S
-@inline _spatial_interior_range(x) = interior_range(_geometry_field(x))
-@inline _spatial_interior_size(x)  = interior_size(_geometry_field(x))
+@inline _spatial_interior_range(x) = _spatial_interior_range(_geometry_field(x))
+@inline _spatial_interior_size(x)  = map(length, _spatial_interior_range(x))
 
 # ---- collection shape / axes -------------------------------------------
-# Every size/axes query on a collection is its one field axis (all leaf fields,
-# `n_field`) followed by the shared spatial geometry of the fields.
+# Every size/axes query on a collection is its one field axis followed by the
+# shared grid of the fields. The field axis lists the COMPONENTS: one per leaf
+# field, and all the entries of its field axes for a leaf that has some, so the
+# length of a collection is the number of values it holds. `n_field` counts the
+# leaf arrays.
 @inline n_field(c::AbstractHaloCollection) = _count_leaves(_fields(c))
 @inline _count_leaves(::Tuple{Vararg{AbstractSingleHaloArray,N}}) where {N} = N
 @inline _count_leaves(fields::Tuple) = _static_mapreduce(_leaf_count, +, fields)
 @inline _leaf_count(::AbstractSingleHaloArray) = 1
 @inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
-@inline interior_size(c::AbstractHaloCollection) = (n_field(c), _spatial_interior_size(c)...)
-@inline storage_size(c::AbstractHaloCollection)  = (n_field(c), storage_size(_geometry_field(c))...)
-@inline Base.size(c::AbstractHaloCollection) = (n_field(c), size(_geometry_field(c))...)
-@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(n_field(c)), axes(_geometry_field(c))...)
+@inline _component_count(a::AbstractSingleHaloArray) = prod(field_axes(a)[1]) * prod(field_axes(a)[2])
+@inline _component_count(c::AbstractHaloCollection) = _static_mapreduce(_component_count, +, _fields(c))
+@inline _on_grid(f, a::AbstractSingleHaloArray) = _grid_part(f(a), field_axes(a))
+@inline _on_grid(f, c::AbstractHaloCollection) = _on_grid(f, _geometry_field(c))
+@inline interior_size(c::AbstractHaloCollection) = (_component_count(c), _on_grid(interior_size, c)...)
+@inline storage_size(c::AbstractHaloCollection)  = (_component_count(c), _on_grid(storage_size, c)...)
+@inline Base.size(c::AbstractHaloCollection) = (_component_count(c), _on_grid(size, c)...)
+@inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(_component_count(c)), _on_grid(axes, c)...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 
 # ---- whole-collection data ops via the field container -------------------
@@ -482,7 +517,6 @@ end
 
 @inline halo_width(mha::AbstractHaloCollection)   = halo_width(_geometry_field(mha))
 @inline _storage_halo_width(mha::AbstractHaloCollection) = _storage_halo_width(_geometry_field(mha))
-@inline field_axes(mha::AbstractHaloCollection) = field_axes(_geometry_field(mha))
 @inline is_root(mha::AbstractHaloCollection; root::Integer=0) =
     is_root(_geometry_field(mha); root=root)
 @inline is_active(mha::AbstractHaloCollection) = _static_mapreduce(is_active, &, _fields(mha))

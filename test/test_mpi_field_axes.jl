@@ -62,6 +62,52 @@ using Adapt
         @test interior_view(dw) == interior_view(du)
     end
 
+    # A collection of arrays with field axes: each field its own components, one grid.
+    @testset "a collection of arrays with field axes" begin
+        topo = CartesianTopology(comm, (0, 0); periodic=(true, true))
+        topo_loc = CartesianTopology(MPI.COMM_SELF, (1, 1); periodic=(true, true))
+        build(topology, size) = MultiHaloArray((;
+            c=HaloArray(Float64, size, 1, topology; leading_axes=3, boundary_condition=:periodic),
+            w=HaloArray(Float64, size, 1, topology; trailing_axes=2, boundary_condition=:periodic),
+            q=HaloArray(Float64, size, 1, topology; boundary_condition=:periodic)))
+        u = build(topo, (6, 4)); loc = build(topo_loc, (6, 4) .* topo.dims)
+        for x in (u, loc)
+            foreach(a -> fill_from_global_indices!(f, a), eachfield(x))
+            synchronize_halo!(x)
+        end
+        @test size(u) == size(loc) == (3 + 2 + 1, ((6, 4) .* topo.dims)...)
+        # filled as a collection: the index is that of the grid, on every rank
+        fu, fl = zero(u), zero(loc)
+        per_cell(I) = (SVector(I[1], I[2], I[1] * I[2]), I[1] - I[2], 7)
+        fill_from_global_indices!(per_cell, fu); fill_from_global_indices!(per_cell, fl)
+        Gf = gather_haloarray(fu)
+        is_root(u) && @test all(k -> Gf[k] == interior_view(fl[k]), 1:3)
+        @test sum(fu) ≈ sum(fl)
+        @test field_axes(u) == (c=((3,), ()), w=((), (2,)), q=((), ()))
+        @test sum(u) ≈ sum(loc) && norm(u) ≈ norm(loc) && dot(u, u) ≈ dot(loc, loc)
+        function kernel!(out, state)
+            foreach_block(out, state) do d, s
+                e1, e2 = unit_vector(s, 1), unit_vector(s, 2)
+                @inbounds for I in interior_cells(s)
+                    siteview(d.c, I) .= sitevector(s.c, I + e1) .- sitevector(s.c, I - e2)
+                    siteview(d.w, I) .= s.q[I + e2] .* sitevector(s.w, I - e1)
+                    d.q[I] = sum(sitevector(s.c, I)) + sum(sitevector(s.w, I))
+                end
+            end
+            return out
+        end
+        du = kernel!(zero(u), u); dl = kernel!(zero(loc), loc)
+        @test sum(du) ≈ sum(dl) && norm(du) ≈ norm(dl)
+        G = gather_haloarray(du)
+        is_root(u) && @test all(k -> G[k] == interior_view(dl[k]), 1:3)
+        profile = mapreduce_slices((s, I) -> sum(sitevector(s.c, I)) * s.q[I], +, u; dims=2)
+        @test profile ≈ mapreduce_slices((s, I) -> sum(sitevector(s.c, I)) * s.q[I], +, loc; dims=2)
+        path = joinpath(mktempdir(), "collection")          # one directory for the ranks of this run
+        path = MPI.bcast(path, comm)
+        save_blocks(path, du); back = zero(du); load_blocks!(back, path)
+        @test back == du
+    end
+
     @testset "what is refused" begin
         topo = CartesianTopology(comm, (0, 0); periodic=(true, true))
         @test_throws ArgumentError HaloArray(Float64, (4, 4), 1, topo; leading_axes=0)

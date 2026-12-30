@@ -133,6 +133,8 @@ s[2] === s.mom                                        # a field by position
 # fields may be collections: one field axis over all leaves, in declaration order
 u = MultiHaloArray((; c, w))                          # 4 + 6 fields: size(u) == (10, nx, ny)
 u.c, u.w, u[5] === u.w[1]                             # sitevector(u.c, I): site access takes one level
+# a field may have field axes: MultiHaloArray((; c, w)) with leading_axes=4 and 6 has size (10, nx, ny);
+# a cell is then read per field, sitevector(s.c, I), not on the collection
 # at most 31 arrays in a collection (nested ones counted); more components: one array, as below
 # components used together at a cell: one array with static cells
 U = LocalHaloArray(SVector{4,Float32}, (16, 16, 16), 1; boundary_condition=:periodic)

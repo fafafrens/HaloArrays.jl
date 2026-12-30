@@ -176,11 +176,14 @@ Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex)
 # `sitevector(state.c, I)`. One level has one possible component order, the
 # order of the fields.
 @inline _site_storage(u::AbstractSingleHaloArray) = _site_state(parent(u), field_axes(u))
-@inline _site_storage(c::AbstractHaloCollection) = field_storages(c)
+@inline _site_storage(c::AbstractHaloCollection) = _site_state(field_storages(c), field_axes(c))
 
 # With field axes the storage carries them (`_AxisSite`); without, it is the array.
 @inline _site_state(storage, ::_NoFieldAxes) = storage
 @inline _site_state(storage, axes) = _AxisSite(storage, axes)
+# A collection whose fields have field axes: a cell of ONE field is a site.
+_site_state(storage, axes::NamedTuple) = throw(ArgumentError(
+    "the fields of this collection have field axes $axes: take the field first, `sitevector(s.name, I)`"))
 
 const _FieldStorages = Union{Tuple,NamedTuple}
 const _BlockStorage = Union{DenseArray,_FieldStorages}
