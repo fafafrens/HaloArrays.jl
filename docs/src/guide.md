@@ -236,14 +236,18 @@ position along each field axis with `HaloArrays.component_index(u)`. Modes
 field of parity ``p`` is mirrored with the sign ``(-1)^{m + p}``:
 
 ```julia
-parity = (0, 1)                                  # field 1 is even on the axis, field 2 odd
-axis = (u, k) -> begin
+axis(parity) = (u, k) -> begin
     a, c = HaloArrays.component_index(u)         # field, mode m = c - 1
     (iseven(c - 1 + parity[a]) ? 1 : -1) * u(k - 1)
 end
+low = axis((0, 1))                               # field 1 is even on the axis, field 2 odd
 u = LocalHaloArray(ComplexF64, (nr, nz), 2; leading_axes=(2, M + 1),
-                   boundary_condition=((axis, Extrapolation(1)), (:periodic, :periodic)))
+                   boundary_condition=((low, Extrapolation(1)), (:periodic, :periodic)))
 ```
+
+The rule captures its table (`parity` is an argument of the function that
+builds it): a rule reading a global variable is slow on the host and does not
+compile in a GPU kernel.
 
 `FunctionBC(f)` is the same thing with a name: `FunctionBC((u, k) -> 2u₀ - u(k - 1))`.
 The standard conditions are short, side-independent one-liners, geometry-agnostic

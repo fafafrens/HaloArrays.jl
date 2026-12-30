@@ -265,6 +265,45 @@ end
     end
 end
 
+# Two fields with different field axes in one launch: each has its own window,
+# the same launch index gives the cell of each in its own storage.
+@kernel function _ka_two_windows!(dc, dw, c, w, wc, ww)
+    J = @index(Global, NTuple)
+    if is_cell_inbounds(wc, J)
+        i, j = cell_linear_index(wc, J), cell_linear_index(ww, J)
+        e = cell_strides(wc)[1]
+        @inbounds siteview(dc, i) .= sitevector(c, i + e) .- sitevector(c, i) .+ sum(sitevector(w, j))
+        @inbounds siteview(dw, j) .= 2 .* sitevector(w, j) .+ sitevector(c, i)[1]
+    end
+end
+
+@testset "KernelAbstractions: one launch on two fields with different field axes" begin
+    new(; kw...) = LocalHaloArray(Float32, (9, 8), 1; boundary_condition=:periodic, kw...)
+    host = MultiHaloArray((; c=new(leading_axes=(4,)), w=new(leading_axes=(2,), trailing_axes=(3,))))
+    fill_from_global_indices!(I -> Float32(sin(I[1] + 3I[2])), host); synchronize_halo!(host)
+    expected = zero(host)
+    foreach_block(expected, host) do d, s
+        e = unit_vector(s, 1)
+        for I in interior_cells(s)
+            siteview(d.c, I) .= sitevector(s.c, I + e) .- sitevector(s.c, I) .+ sum(sitevector(s.w, I))
+            siteview(d.w, I) .= 2 .* sitevector(s.w, I) .+ sitevector(s.c, I)[1]
+        end
+    end
+    dev = adapt(JLArray, host)
+    @testset "index_type = $T" for T in (Int32, Int64)
+        out = zero(dev)
+        for color in 0:1
+            foreach_block(out, dev) do d, s
+                wc, ww = interior_cell_window(s.c, color; index_type=T), interior_cell_window(s.w, color; index_type=T)
+                @test size(wc) == size(ww) && cell_strides(wc) != cell_strides(ww)
+                _ka_two_windows!(KA.get_backend(parent(s.c)))(d.c, d.w, s.c, s.w, wc, ww; ndrange=size(wc))
+            end
+        end
+        @test Array(interior_view(out.c)) ≈ interior_view(expected.c)
+        @test Array(interior_view(out.w)) ≈ interior_view(expected.w)
+    end
+end
+
 @testset "KernelAbstractions: a lattice kernel for every index type" begin
     host = MultiHaloArray(LocalHaloArray, Float32, (9, 8, 5), 1; fields=(:a, :b), boundary_condition=:periodic)
     fill_from_global_indices!(I -> (I[1] + 10I[2] + 100I[3], sin(I[1] * I[2]) + I[3]), host); synchronize_halo!(host)
