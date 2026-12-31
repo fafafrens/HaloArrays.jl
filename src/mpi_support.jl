@@ -187,12 +187,12 @@ end
 # on GPU storage)
 @inline function _pack_face!(halo, s::Side{S}, d::Dim{D}) where {S,D}
     _exchanges_face(halo, s, d) || return nothing
-    _copy_slab!(halo.send_bufs[D][S], edge_view(halo, s, d))
+    _copy_slab!(halo.send_bufs[D][S], edge_view(parent(halo), s, d, _storage_halo_width(halo)))
     return nothing
 end
 @inline function _unpack_face!(halo, s::Side{S}, d::Dim{D}) where {S,D}
     _exchanges_face(halo, s, d) || return nothing
-    _copy_slab!(ghost_view(halo, s, d), halo.receive_bufs[D][S])
+    _copy_slab!(ghost_view(parent(halo), s, d, _storage_halo_width(halo)), halo.receive_bufs[D][S])
     return nothing
 end
 

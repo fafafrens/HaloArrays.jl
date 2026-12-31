@@ -78,6 +78,47 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
         @test !is_physical_boundary(state, Side(1), Dim(2)) && is_physical_boundary(state, Side(2), Dim(1))
     end
 
+    # A direction given to the driver, to `edge_view`, `ghost_view` and
+    # `is_physical_boundary` is a direction of the GRID, wherever the field axes
+    # sit in the storage.
+    # The ghost layers of grid direction `g`, over the owned cells of the other directions.
+    function grid_ghosts(x, g, side)
+        lead, w, p = length(field_axes(x)[1]), halo_width(x), parent(x)
+        view(p, ntuple(ndims(p)) do k
+            1 <= k - lead <= length(w) || return Colon()                 # a field axis: all of it
+            n, h = size(p, k), w[k - lead]
+            k - lead == g ? (side == 1 ? (1:h) : (n-h+1:n)) : (h+1:n-h)
+        end...)
+    end
+    layouts = ("no field axes" => (;), "leading (3,)" => (; leading_axes=(3,)),
+               "trailing (3,)" => (; trailing_axes=(3,)), "leading (2, 3)" => (; leading_axes=(2, 3)),
+               "leading (2,), trailing (3,)" => (; leading_axes=(2,), trailing_axes=(3,)))
+    conditions = ("x" => ((:noboundary, :noboundary), (:periodic, :periodic)),
+                  "y" => ((:periodic, :periodic), (:noboundary, :noboundary)),
+                  "x and y" => ((:noboundary, :noboundary), (:noboundary, :noboundary)))
+    kinds = ("one block" => (kw, bc) -> LocalHaloArray(Float64, (6, 5), 2; kw..., boundary_condition=bc),
+             "chunks" => (kw, bc) -> LocalHaloArray(Float64, (6, 5), 2; kw..., boundary_condition=bc, chunks=2),
+             "MPI array" => (kw, bc) -> HaloArray(Float64, (6, 5), 2,
+                 CartesianTopology(MPI.COMM_WORLD, (0, 0); periodic=map(c -> c[1] == :periodic, bc));
+                 kw..., boundary_condition=bc))
+    @testset "coupled along $coupled, $layout, $kind" for (coupled, bc) in conditions, (layout, kw) in layouts, (kind, make) in kinds
+        a, b = make(kw, bc), make(kw, bc)
+        fill!(a, 1.0); fill!(b, 2.0)
+        state = MultiHaloArray((; a, b))
+        synchronize_halo!(state)
+        apply_coupled_bc!(SwapBC(), state)
+        for g in 1:2, side in 1:2
+            physical = bc[g][1] == :noboundary
+            @test is_physical_boundary(state, Side(side), Dim(g)) == physical
+            # coupled: the other field's value; periodic: the field's own, from the refresh
+            @test all(==(physical ? 2.0 : 1.0), grid_ghosts(a, g, side))
+            @test all(==(physical ? 1.0 : 2.0), grid_ghosts(b, g, side))
+            @test ghost_view(a, Side(side), Dim(g)) == grid_ghosts(a, g, side)
+            @test size(edge_view(a, Side(side), Dim(g))) == size(grid_ghosts(a, g, side))
+        end
+        @test all(==(1.0), interior_view(a)) && all(==(2.0), interior_view(b))
+    end
+
     @testset "helpers + unimplemented error" begin
         u = LocalHaloArray(Float64, (4,), 1; boundary_condition=:noboundary)
         @test is_physical_boundary(u, Side(1), Dim(1))

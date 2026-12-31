@@ -458,11 +458,13 @@ with another rank and not a periodic face, whose ghosts are the cells of the
 opposite side. For a collection, delegates to its first field. Use it to apply
 a physical boundary condition only where one belongs.
 """
-@inline is_physical_boundary(halo::LocalHaloArray, ::Side{S}, ::Dim{D}) where {S,D} =
+@inline is_physical_boundary(halo::AbstractSingleHaloArray, s::Side, d::Dim) =
+    _is_domain_edge(halo, s, _storage_dim(halo, d))
+@inline _is_domain_edge(halo::LocalHaloArray, ::Side{S}, ::Dim{D}) where {S,D} =
     _is_domain_edge(halo.boundary_condition[D][S])
+@inline _is_domain_edge(halo::HaloArray, s::Side, d::Dim) = !_has_neighbor(halo, s, d)
 @inline _is_domain_edge(::Periodic) = false
 @inline _is_domain_edge(bc) = true
-@inline is_physical_boundary(halo::HaloArray, s::Side, d::Dim) = !_has_neighbor(halo, s, d)
 @inline is_physical_boundary(state::AbstractHaloCollection, s::Side, d::Dim) =
     is_physical_boundary(first(eachfield(state)), s, d)
 

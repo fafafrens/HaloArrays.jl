@@ -396,6 +396,9 @@ A view of the band of interior cells, as wide as the halo of `dim`, adjacent to 
 `(side, dim)` boundary — the cells a halo exchange reads (and sends), and the
 interior edge a boundary condition reads. Paired with [`ghost_view`](@ref)
 (same shape) when writing a boundary condition.
+
+`dim` is a direction of the grid: on an array with field axes the view holds
+every component of those cells, in storage order.
 """
 function edge_view end
 
@@ -408,10 +411,14 @@ the cells a halo exchange (or a boundary condition) writes. Same shape as
 """
 function ghost_view end
 
+# A direction of the grid as a dimension of the storage: the leading field axes
+# come first there. A `Dim` given by the caller is a grid direction; the loops
+# over the storage (exchange, boundary fill) keep their own numbering.
+@inline _storage_dim(u, ::Dim{D}) where {D} = Dim(D + length(field_axes(u)[1]))
 @inline edge_view(a::AbstractSingleHaloArray, s::Side, d::Dim) =
-    edge_view(parent(a), s, d, _storage_halo_width(a))
+    edge_view(parent(a), s, _storage_dim(a, d), _storage_halo_width(a))
 @inline ghost_view(a::AbstractSingleHaloArray, s::Side, d::Dim) =
-    ghost_view(parent(a), s, d, _storage_halo_width(a))
+    ghost_view(parent(a), s, _storage_dim(a, d), _storage_halo_width(a))
 
 # Plain-array dispatch (used during buffer construction, before the HaloArray exists).
 @inline edge_view(arr::AbstractArray{<:Any,N}, s::Side, ::Dim{D}, halo::NTuple{N,Int}) where {N,D} =
