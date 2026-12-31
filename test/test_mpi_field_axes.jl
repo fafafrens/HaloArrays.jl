@@ -148,3 +148,40 @@ end
     topo = CartesianTopology(comm, (0, 0); periodic=(false, false))
     @test_throws ArgumentError HaloArray(Float64, (4, 4), 1, topo; leading_axes=(2,), boundary_condition=wall)
 end
+
+# A coupled condition names a direction of the grid: with leading field axes
+# the faces at the edge of the domain are filled along every grid direction,
+# the faces shared with another rank keep the neighbour's cells.
+struct _AxesSwapBC <: AbstractCoupledBoundaryCondition end
+function HaloArrays.apply_coupled_bc!(::_AxesSwapBC, state, s::Side, d::Dim)
+    a, b = eachfield(state)
+    ghost_view(a, s, d) .= edge_view(b, s, d)
+    ghost_view(b, s, d) .= edge_view(a, s, d)
+    return nothing
+end
+@testset "a coupled condition on fields with field axes" begin
+    comm = MPI.COMM_WORLD
+    function grid_ghosts(x, g, side)          # the ghost layers of grid direction g, owned cells elsewhere
+        lead, w, p = length(field_axes(x)[1]), halo_width(x), parent(x)
+        view(p, ntuple(ndims(p)) do k
+            1 <= k - lead <= length(w) || return Colon()
+            n, h = size(p, k), w[k - lead]
+            k - lead == g ? (side == 1 ? (1:h) : (n-h+1:n)) : (h+1:n-h)
+        end...)
+    end
+    for kw in ((; leading_axes=(3,)), (; leading_axes=(2, 3)), (; trailing_axes=(3,)), (; leading_axes=(2,), trailing_axes=(3,)))
+        topo = CartesianTopology(comm, (0, 0); periodic=(false, false))
+        make() = HaloArray(Float64, (4, 6), (2, 1), topo; kw..., boundary_condition=:noboundary)
+        a, b = make(), make()
+        fill!(a, 1.0); fill!(b, 2.0)
+        state = MultiHaloArray((; a, b))
+        synchronize_halo!(state)
+        apply_coupled_bc!(_AxesSwapBC(), state)
+        for g in 1:2, side in 1:2
+            edge = topo.cart_coords[g] == (side == 1 ? 0 : topo.dims[g] - 1)
+            @test is_physical_boundary(state, Side(side), Dim(g)) == edge
+            @test all(==(edge ? 2.0 : 1.0), grid_ghosts(a, g, side))
+            @test all(==(edge ? 1.0 : 2.0), grid_ghosts(b, g, side))
+        end
+    end
+end

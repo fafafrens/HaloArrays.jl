@@ -6,6 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Coupled boundary conditions on fields with **leading field axes**:
+  `edge_view`, `ghost_view` and `is_physical_boundary` read their `Dim` as a
+  dimension of the storage, so `Dim(1)` was the component axis (an empty view)
+  and the driver `apply_coupled_bc!(bc, state)` never reached the last grid
+  directions. The coupled ghosts stayed unfilled, without an error. A `Dim` is
+  now a direction of the grid for every layout; trailing field axes and arrays
+  without field axes were already right.
+
 ## [0.22.5] — 2026-12-31
 
 ### Changed
