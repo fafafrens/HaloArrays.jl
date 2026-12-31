@@ -13,7 +13,7 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [compat]
 DiffEqBase = "6, 7"
-KernelAbstractions = "0.9"
+KernelAbstractions = "0.9, 0.10"
 LinearSolve = "5"
 MPI = "0.20, 0.21"
 Metal = "1"

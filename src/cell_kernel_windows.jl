@@ -55,12 +55,11 @@ end
 
 # The compressed dimension as a `Val`: it is in the type of the window. A number
 # is known at run time only; a `Dim(d)` keeps the window type inferred.
-@inline _compressed(cells::CellRanges, compressed_dim::Integer) = Val(_check_compressed_dim(cells, Int(compressed_dim)))
-@inline _compressed(cells::CellRanges, ::Dim{D}) where {D} = Val(_check_compressed_dim(cells, D))
-@inline function _check_compressed_dim(::CellRanges{N}, dim::Int) where {N}
-    1 <= dim <= N ||
-        throw(ArgumentError("compressed_dim must be a spatial dimension in 1:$N, got $dim"))
-    return dim
+@inline _compressed(cells::CellRanges, compressed_dim::Integer) = _compressed(cells, Dim(Int(compressed_dim)))
+@inline function _compressed(::CellRanges{N}, ::Dim{D}) where {N,D}
+    1 <= D <= N ||
+        throw(ArgumentError("compressed_dim must be a spatial dimension in 1:$N, got $D"))
+    return Val(D)
 end
 
 # `storage_color` is the parity, in storage coordinates, of the cells to visit.

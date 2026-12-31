@@ -6,6 +6,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Internal cleanup, no behaviour change: site access on a field-axis array has
+  one form for a cell of the grid and a linear storage index; `SiteView` drops
+  its `similar` and `copy` methods (Base's are the same); the chunked
+  broadcast cuts along `_storage_dim`; one `_compressed` method checks the
+  compressed dimension.
+- `benchmark/gpu_linear_cell_window.jl` is renamed `benchmark/gpu_cell_window.jl`
+  (the window type it names was removed in 0.22.0).
+- The `examples` environment accepts KernelAbstractions 0.10, which Metal.jl
+  1.13 needs.
+
 ### Fixed
 
 - Coupled boundary conditions on fields with **leading field axes**:

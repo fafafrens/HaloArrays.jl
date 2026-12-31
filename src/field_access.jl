@@ -86,13 +86,12 @@ Base.@propagate_inbounds function Base.setindex!(q::SiteView, value, k::Int)
     return q
 end
 
-Base.similar(::SiteView, ::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
-Base.copy(q::SiteView) = copyto!(similar(q), q)
 Base.unaliascopy(::SiteView) = throw(ArgumentError(
     "overlapping site-view operations require an explicit copy of the source; use copy(source)"))
 
 # Expose backing storage identity to Julia's alias handling, including SubArrays
-# of site views and collections that share fields in different orders.
+# of site views and collections that share fields in different orders. (Base's
+# `mightalias` on the `dataids` alone gives the same answers but allocates.)
 Base.mightalias(q::SiteView, a::AbstractArray) = _site_mightalias(q, a)
 Base.mightalias(a::AbstractArray, q::SiteView) = _site_mightalias(q, a)
 Base.mightalias(q::SiteView, r::SiteView) = _site_mightalias(q, r)
@@ -249,10 +248,6 @@ end
     nl = length(leading)
     return Tuple((Tuple(c)[1:nl], Tuple(c)[nl+1:end]) for c in CartesianIndices((leading..., trailing...)))
 end
-Base.@propagate_inbounds _entry(site::_AxisSite, (leading, trailing), I::CartesianIndex) = site.storage[leading..., I, trailing...]
-Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I::CartesianIndex) =
-    (site.storage[leading..., I, trailing...] = v; nothing)
-
 # The shape of a site: the field axes, leading then trailing.
 @inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = (Axes[1]..., Axes[2]...)
 @inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{Axes[1]...,Axes[2]...},eltype(A)}
@@ -271,23 +266,25 @@ end
 @inline _linear_entry(site::_AxisSite, (leading, trailing), i::T) where {T<:Integer} =
     i + (leading % T) + (trailing % T) * _trailing_stride(site, T)
 
+# The entries of the cell `I`, and one of them read or written: `I` is a cell of
+# the grid or a linear storage index.
+@inline _cell_entries(site::_AxisSite, ::CartesianIndex) = _site_entries(site)
+@inline _cell_entries(site::_AxisSite, ::Integer) = _linear_entries(site)
+Base.@propagate_inbounds _entry(site::_AxisSite, (leading, trailing), I::CartesianIndex) = site.storage[leading..., I, trailing...]
+Base.@propagate_inbounds _entry(site::_AxisSite, entry, i::Integer) = site.storage[_linear_entry(site, entry, i)]
+Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I::CartesianIndex) =
+    (site.storage[leading..., I, trailing...] = v; nothing)
+Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, entry, i::Integer) =
+    (site.storage[_linear_entry(site, entry, i)] = v; nothing)
+
 @inline siteview(site::_AxisSite, I::_SiteIndex) =
     SiteView{eltype(site.storage),length(_site_size(site)),typeof(site),typeof(I)}(site, I)
-Base.@propagate_inbounds function sitevector(site::_AxisSite, I::CartesianIndex)
-    entries = _site_entries(site)
-    return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), entries))
-end
-Base.@propagate_inbounds function sitevector(site::_AxisSite, i::Integer)
-    entries = _linear_entries(site)
-    return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> site.storage[_linear_entry(site, entry, i)]), entries))
-end
+Base.@propagate_inbounds sitevector(site::_AxisSite, I::_SiteIndex) =
+    _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), _cell_entries(site, I)))
 
 # One component per entry.
-Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I::CartesianIndex) = _entry(site, _site_entries(site)[k], I)
-Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I::CartesianIndex) = _set_entry!(site, v, _site_entries(site)[k], I)
-Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, i::Integer) = site.storage[_linear_entry(site, _linear_entries(site)[k], i)]
-Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, i::Integer) =
-    (site.storage[_linear_entry(site, _linear_entries(site)[k], i)] = v; nothing)
+Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _entry(site, _cell_entries(site, I)[k], I)
+Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_entry!(site, v, _cell_entries(site, I)[k], I)
 
 # One store per entry; the source is read at the position of the entry in the site.
 @inline function Base.copyto!(q::SiteView{T,N,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,N}
