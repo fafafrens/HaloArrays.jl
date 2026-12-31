@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `HaloArray` whose block has fewer cells than the halo width along a
+  dimension with a neighbour (another rank, or itself across a periodic face)
+  is refused at construction. It was accepted and its ghosts were left
+  unfilled or filled from ghosts; `LocalHaloArray` already refused it.
+
+### Fixed
+
 - Coupled boundary conditions on fields with **leading field axes**:
   `edge_view`, `ghost_view` and `is_physical_boundary` read their `Dim` as a
   dimension of the storage, so `Dim(1)` was the component axis (an empty view)
