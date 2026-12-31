@@ -6,6 +6,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- HDF5.jl 0.18 is accepted (compat `0.16, 0.17, 0.18`).
+
 ## [0.22.4] — 2026-12-31
 
 ### Added
