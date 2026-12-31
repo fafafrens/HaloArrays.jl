@@ -9,6 +9,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - HDF5.jl 0.18 is accepted (compat `0.16, 0.17, 0.18`).
+- Documentation: *The shape of the launch* in the manual page on loops. On
+  Metal a kernel launch whose first dimension exceeds 1024 is 1.5 to 3 times
+  slower per cell; the split launch and the flat launch range, with
+  measurements of both.
 
 ## [0.22.4] — 2026-12-31
 

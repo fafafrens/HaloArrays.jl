@@ -476,6 +476,73 @@ memory. An O(4) Metropolis sweep on an A100 ran 7 times slower that way (0.45
 against 0.06 ns per site), with no error or warning; `@device_code_llvm` shows
 the calls and the `alloca`s.
 
+### The shape of the launch
+
+`ndrange=size(w)` gives the launch the shape of the window. On Metal that
+shape has a threshold: a thread group holds at most 1024 threads, and a launch
+whose FIRST dimension is longer runs 1.5 to 3 times slower per cell. The
+symptom shows only when sizes are compared: a red-black sweep of one array
+took 0.19 ns per cell at 2048×256² (a colour is 1024 cells long) and 0.53 at
+2056×256². Which direction the window compresses does not matter, and neither
+does an explicit `workgroupsize`. It is a property of the launch, not of the
+window, so the remedy is in the launch; both forms below give the same field,
+bit for bit, as the plain one.
+
+**Split the launch.** The cells of one colour do not read each other, so a
+colour may be launched in pieces along the first direction, each at most 1024
+long. The kernel adds the offset of its piece to the launch index; nothing
+else changes, and no ghost refresh is needed between the pieces:
+
+```julia
+@kernel function update!(x, w, offset)
+    J = @index(Global, NTuple) .+ offset
+    if is_cell_inbounds(w, J)
+        i = cell_linear_index(w, J)
+        ...
+    end
+end
+n = size(w)
+step = cld(n[1], cld(n[1], 1024))                            # equal pieces, each at most 1024
+for lo in 0:step:n[1]-1
+    update!(backend)(x, w, (Int32(lo), Int32(0), Int32(0)); ndrange=(min(step, n[1] - lo), n[2], n[3]))
+end
+```
+
+**Launch a flat range.** One launch over the number of cells; the kernel
+rebuilds the launch index of the window from the flat one:
+
+```julia
+@kernel function update!(x, w, n1, n2)                       # n1, n2: the first two sizes of the window, Int32
+    k = Int32(@index(Global, Linear)) - Int32(1)
+    J = (k % n1 + Int32(1), (k ÷ n1) % n2 + Int32(1), k ÷ (n1 * n2) + Int32(1))
+    if is_cell_inbounds(w, J)
+        i = cell_linear_index(w, J)
+        ...
+    end
+end
+n = map(Int32, size(w))
+update!(backend)(x, w, n[1], n[2]; ndrange=prod(size(w)))
+```
+
+The number of cells of the launch must fit the index type.
+
+Which of the two is faster depends on the kernel, so measure both. Metal,
+M4 Max, ns per cell, shape of the window / split / flat:
+
+| kernel | lattice | shape of the window | split | flat |
+|---|---|---|---|---|
+| red-black average of one `Float32` array | 2048×256² | 0.19 | 0.19 | 0.15 |
+| | 2056×256² | 0.53 | 0.20 | 0.15 |
+| | 3072×256² | 0.36 | 0.19 | 0.16 |
+| O(4) Metropolis and overrelaxation, four fields (a user's code) | 1536×256² | 2.06 | 2.00 | 1.99 |
+| | 3072×256² | 2.71 | 2.10 | 2.40 |
+
+A light stencil gains from the flat range at every size, below the threshold
+too. A kernel that reads many neighbours of several fields is as fast with
+either below the threshold and faster split above it. Making the long
+direction the last one of the grid avoids the threshold without touching the
+launch. Other devices were not measured.
+
 ## Which form
 
 | sweep | on a block `s` |

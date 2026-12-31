@@ -181,6 +181,9 @@ between them falls back to scalar indexing.
   (`sum(map(@inline(s -> x[i + s] + x[i - s]), cell_strides(w)))`): the
   compiler may otherwise leave a call in the kernel, which one project
   measured as 7 times slower on an A100.
+- On Metal keep the first dimension of a launch at 1024 or below: a longer one
+  is 1.5 to 3 times slower per cell. Split the launch or launch a flat range
+  ([The shape of the launch](loops.md#The-shape-of-the-launch)).
 - Keep the ghost refresh on the device. With a GPU array package loaded,
   `synchronize_halo!` fills all rule faces in one launch and the MPI exchange
   packs its buffers with kernels. One MPI rank per GPU, with a GPU-aware MPI,
