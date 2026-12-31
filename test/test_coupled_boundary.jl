@@ -16,6 +16,17 @@ function HaloArrays.apply_coupled_bc!(::SwapBC, state, s::Side{S}, d::Dim{D}) wh
     return nothing
 end
 
+# Coupling between the components of ONE array: each component takes the edge of the other.
+struct ComponentSwapBC{A} <: AbstractCoupledBoundaryCondition end     # A: the storage dimension of the field axis
+_component_slab(x, ::Val{1}, m) = view(x, m, :, :)
+_component_slab(x, ::Val{3}, m) = view(x, :, :, m)
+function HaloArrays.apply_coupled_bc!(::ComponentSwapBC{A}, u, s::Side, d::Dim) where {A}
+    ghost, edge = ghost_view(u, s, d), edge_view(u, s, d)
+    _component_slab(ghost, Val(A), 1) .= _component_slab(edge, Val(A), 2)
+    _component_slab(ghost, Val(A), 2) .= _component_slab(edge, Val(A), 1)
+    return nothing
+end
+
 struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
 _drive_coupled!(bc, state) = (apply_coupled_bc!(bc, state); nothing)    # a function barrier for @allocated
 
@@ -125,6 +136,25 @@ _drive_coupled!(bc, state) = (apply_coupled_bc!(bc, state); nothing)    # a func
         @inferred is_physical_boundary(state, Side(1), Dim(2))
         _drive_coupled!(SwapBC(), state)                      # compiled: Julia 1.10 counts the compilation
         @test (@allocated _drive_coupled!(SwapBC(), state)) == 0
+    end
+
+    # One array with a field axis: the ghosts of a component are filled from the
+    # other component, through the same driver.
+    @testset "one array, components swapped: $layout, $kind" for (layout, kw, axis) in (
+            ("leading (2,)", (; leading_axes=(2,)), 1), ("trailing (2,)", (; trailing_axes=(2,)), 3)), (kind, make) in kinds
+        bc = ((:noboundary, :noboundary), (:periodic, :periodic))
+        u = make(kw, bc)
+        selectdim(interior_view(u), axis, 1) .= 1.0
+        selectdim(interior_view(u), axis, 2) .= 2.0
+        synchronize_halo!(u)
+        swap = ComponentSwapBC{axis}()
+        apply_coupled_bc!(swap, u)
+        for side in 1:2
+            @test all(==(2.0), selectdim(grid_ghosts(u, 1, side), axis, 1))    # coupled: the other component
+            @test all(==(1.0), selectdim(grid_ghosts(u, 1, side), axis, 2))
+            @test all(==(1.0), selectdim(grid_ghosts(u, 2, side), axis, 1))    # periodic: its own, from the refresh
+        end
+        @test (@allocated _drive_coupled!(swap, u)) == 0
     end
 
     @testset "helpers + unimplemented error" begin

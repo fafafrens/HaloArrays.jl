@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The driver `apply_coupled_bc!(bc, u)` takes one array as well as a
+  collection: on an array with field axes a coupled condition fills the ghosts
+  of a component from the other components.
+
 ### Fixed
 
 - Coupled boundary conditions on fields with **leading field axes**:
