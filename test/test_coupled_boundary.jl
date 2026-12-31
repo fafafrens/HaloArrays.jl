@@ -17,6 +17,7 @@ function HaloArrays.apply_coupled_bc!(::SwapBC, state, s::Side{S}, d::Dim{D}) wh
 end
 
 struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
+_drive_coupled!(bc, state) = (apply_coupled_bc!(bc, state); nothing)    # a function barrier for @allocated
 
 @testset "Coupled boundary conditions" begin
     nx = 6
@@ -117,6 +118,13 @@ struct UnimplementedBC <: AbstractCoupledBoundaryCondition end
             @test size(edge_view(a, Side(side), Dim(g))) == size(grid_ghosts(a, g, side))
         end
         @test all(==(1.0), interior_view(a)) && all(==(2.0), interior_view(b))
+        # the storage dimension is a constant of the array type
+        @test (@inferred HaloArrays._storage_dim(a, Dim(2))) isa Dim
+        @inferred edge_view(a, Side(1), Dim(2))
+        @inferred ghost_view(a, Side(2), Dim(1))
+        @inferred is_physical_boundary(state, Side(1), Dim(2))
+        _drive_coupled!(SwapBC(), state)                      # compiled: Julia 1.10 counts the compilation
+        @test (@allocated _drive_coupled!(SwapBC(), state)) == 0
     end
 
     @testset "helpers + unimplemented error" begin
