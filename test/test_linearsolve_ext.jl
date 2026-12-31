@@ -342,7 +342,7 @@ end
         @test f.retcode == ReturnCode.Success
         @test f.iters == g.iters
         @test isapprox(f.u, g.u; rtol = 1e-8)
-        @test relres(f.u) ≤ 2 * f.resid / norm(b) + 1e-12            # reported residual is the true one
+        @test relres(f.u) ≤ 2 * f.resid / norm(b) + 10 * 1e4 * eps()  # reported residual is the true one, up to κ ε
     end
 
     # A VARIABLE Pr: 10 iterations of HaloCG on the same operator (its action

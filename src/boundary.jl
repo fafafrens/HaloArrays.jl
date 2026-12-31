@@ -131,8 +131,8 @@ the position along it). `1` on an array without field axes. For rules that
 treat the components differently; [`PerComponent`](@ref) is built on it.
 
 ```julia
-signs = (1, -1, 1)
-wall = (u, k) -> signs[HaloArrays.component(u)] * u(k - 1)
+wall(signs) = (u, k) -> signs[HaloArrays.component(u)] * u(k - 1)     # the table is captured, not a global
+boundary_condition = wall((1, -1, 1))
 ```
 """
 @inline component(u::FaceCells) = _component_number(u.g, component_index(u))
@@ -148,11 +148,11 @@ an array without field axes. For rules that depend on one of several field
 indices; `HaloArrays.component(u)` is the same position as one number.
 
 ```julia
-parity = (0, 1)                      # field 1 is even on the axis, field 2 odd
-axis = (u, k) -> begin
+axis(parity) = (u, k) -> begin
     a, c = HaloArrays.component_index(u)                   # field, mode m = c - 1
     (iseven(c - 1 + parity[a]) ? 1 : -1) * u(k - 1)
 end
+boundary_condition = axis((0, 1))    # field 1 is even on the axis, field 2 odd
 ```
 """
 @inline component_index(u::FaceCells) = _component_index(u.g, u.I)

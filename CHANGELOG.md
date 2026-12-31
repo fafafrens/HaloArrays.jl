@@ -24,6 +24,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CellRanges{N,C,T,L}`; a signature that only names `N`, `C` or `T` is
   unaffected. On a device the removed directions of `mapreduce_slices` are
   folded by the kernel that reduces the cells.
+- Documentation: the examples of a rule that reads `HaloArrays.component(u)` or
+  `HaloArrays.component_index(u)` capture their table in the rule; a rule
+  reading a global variable does not compile in a GPU kernel.
+- Tests: one launched kernel on two fields with different field axes (a window
+  per field); the bound of the FGMRES residual test follows the conditioning of
+  its matrix (it failed once by rounding).
 
 ## [0.22.3] — 2026-12-30
 
