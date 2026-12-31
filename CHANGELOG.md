@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.4] — 2026-12-31
+
 ### Added
 
 - `PerComponent(conditions...)`: one boundary condition per component of a cell
