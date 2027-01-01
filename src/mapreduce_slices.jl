@@ -134,12 +134,20 @@ function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, init, ::AbstractA
     return out
 end
 
-# Across the ranks: numbers with an operator of MPI are reduced in place; any
-# other element type or operator is gathered and folded in rank order (`map`,
-# not a broadcast: the result of one slice, `dims=()`, stays an array).
+# Across the ranks: numbers with an operator of MPI are reduced in place, and
+# so is a sum of static arrays of such numbers, which is the sum of their
+# numbers (`min`/`max` of two static arrays compare them whole, so they are
+# not). Any other element type or operator is gathered and folded in rank
+# order (`map`, not a broadcast: the result of one slice, `dims=()`, stays an
+# array).
 _global_slices!(out, op, ::Nothing) = out
 _global_slices!(out::Array{T}, op, comm::MPI.Comm) where {T} = _global_slices!(Val(isbitstype(T)), out, op, comm)
 _global_slices!(::Val{true}, out::Array{<:Number}, op::_MPIOperator, comm::MPI.Comm) = MPI.Allreduce!(out, op, comm)
+function _global_slices!(::Val{true}, out::Array{<:StaticArray{<:Tuple,T}}, ::typeof(+), comm::MPI.Comm) where {T<:Number}
+    numbers = unsafe_wrap(Array, Ptr{T}(pointer(out)), length(out) * length(eltype(out)))   # the same memory
+    GC.@preserve out MPI.Allreduce!(numbers, +, comm)
+    return out
+end
 _global_slices!(::Val{true}, out::Array, op, comm::MPI.Comm) =
     copyto!(out, _allreduce(Val(false), out, (a, b) -> map(op, a, b), comm; iscommutative=true))
 _global_slices!(::Val{false}, out::Array, op, comm::MPI.Comm) = throw(ArgumentError(
