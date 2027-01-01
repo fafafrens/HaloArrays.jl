@@ -193,6 +193,7 @@ start_halo_exchange!(u); work!(u); finish_halo_exchange!(u); boundary_condition!
 | call | meaning |
 |---|---|
 | `size(u)`, `axes(u)` | whole domain (global) |
+| `grid_size(u)`, `component_size(u)` | the cells of the domain per direction, and the shape of the components of a cell; also on a block |
 | `interior_size(u)`, `interior_view(u)` | cells this block owns, ghost-free |
 | `storage_size(u)`, `parent(u)` | padded backing array |
 | `interior_range(u)` | owned cells in storage coordinates |

@@ -137,7 +137,7 @@ boundary_condition = wall((1, -1, 1))
 """
 @inline component(u::FaceCells) = _component_number(u.g, component_index(u))
 @inline _component_number(::FaceGeometry{N,D,S,H,T,Axes}, index::Tuple) where {N,D,S,H,T,Axes} =
-    @inbounds LinearIndices((Axes[1]..., Axes[2]...))[index...]
+    @inbounds LinearIndices(_component_size(Axes))[index...]
 
 """
     HaloArrays.component_index(u::FaceCells) -> Tuple
@@ -556,7 +556,7 @@ normalize_boundary_condition(bc, N::Int) = ntuple(_ -> normalize_one_dim(bc), N)
 # the components of a cell, then one pair per STORAGE dimension (none along a field axis).
 function _storage_boundary_condition(raw, G::Int, field_axes)
     bc = normalize_boundary_condition(raw, G)
-    components = prod(field_axes[1]; init=1) * prod(field_axes[2]; init=1)
+    components = prod(_component_size(field_axes))
     foreach(pair -> foreach(face -> _check_component_count(face, components), pair), bc)
     return _with_field_axes(bc, field_axes, (NoBoundaryCondition(), NoBoundaryCondition()))
 end

@@ -339,6 +339,8 @@ conditions then describe the grid alone:
 u = LocalHaloArray(Float64, (64, 64), 1; leading_axes=(16,), boundary_condition=:periodic)
 size(u)          # (16, 64, 64): one array of numbers
 field_axes(u)    # ((16,), ()): leading and trailing lengths, part of the type
+grid_size(u)     # (64, 64): the cells of the domain
+component_size(u)  # (16,): the shape of one cell, the size of `sitevector(s, I)`
 halo_width(u)    # (1, 1)
 ```
 

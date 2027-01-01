@@ -249,8 +249,8 @@ end
     return Tuple((Tuple(c)[1:nl], Tuple(c)[nl+1:end]) for c in CartesianIndices((leading..., trailing...)))
 end
 # The shape of a site: the field axes, leading then trailing.
-@inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = (Axes[1]..., Axes[2]...)
-@inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{Axes[1]...,Axes[2]...},eltype(A)}
+@inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = _component_size(Axes)
+@inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{_component_size(Axes)...},eltype(A)}
 
 # With a linear storage index `i` (`cell_linear_index` of a window built from
 # the array or the block) the site is addressed from the first component of the

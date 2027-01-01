@@ -19,6 +19,8 @@ common API isn't buried among the advanced kernel and threading internals.
 - [`interior_view`](@ref) — a view of the ghost-free cells this process owns
   (read or write the owned region directly)
 - Sizes: [`interior_size`](@ref) (owned), `size` (whole domain),
+  [`grid_size`](@ref) and [`component_size`](@ref) (the domain without the
+  components of a cell, and the shape of those components),
   [`storage_size`](@ref) (padded backing); index ranges with
   [`interior_range`](@ref)
 - `parent` — the field container of a collection; `field_storages` —

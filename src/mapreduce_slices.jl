@@ -76,8 +76,8 @@ function mapreduce_slices!(out::Array, f::F, op::OP, u::_BlockArgument, others::
     arrays = (u, others...)
     ref = _geometry_field(_checked_block_reference(arrays))
     kept = _kept_dims(dims, _spatial_ndims(ref))
-    size(out) == _kept(_grid_size(ref), kept) || throw(DimensionMismatch(
-        "mapreduce_slices!: the result has size $(size(out)), the grid has $(_kept(_grid_size(ref), kept)) along dims = $kept"))
+    size(out) == _kept(grid_size(ref), kept) || throw(DimensionMismatch(
+        "mapreduce_slices!: the result has size $(size(out)), the grid has $(_kept(grid_size(ref), kept)) along dims = $kept"))
     fill!(out, _slice_init(init, op, eltype(out)))
     _reduce_slices!(out, f, op, arrays, ref, kept, init, parent(ref))
     return _global_slices!(out, op, communicator(ref))
@@ -89,7 +89,7 @@ function mapreduce_slices(f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopA
     ref = _geometry_field(_checked_block_reference(arrays))
     kept = _kept_dims(dims, _spatial_ndims(ref))
     T = _slice_eltype(op, init, _slice_value_type(f, _blocks(arrays, ref, 1)))
-    out = Array{T}(undef, _kept(_grid_size(ref), kept))
+    out = Array{T}(undef, _kept(grid_size(ref), kept))
     return mapreduce_slices!(out, f, op, u, others...; dims=kept, init)
 end
 

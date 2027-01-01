@@ -259,7 +259,7 @@ function cell_geometry(u::AbstractHaloArray, axes::Tuple;
     N   = _spatial_ndims(ref)
     length(axes) == N || throw(DimensionMismatch("$(length(axes)) axes for a $N-dimensional grid"))
     all(a -> a isa AbstractAxis, axes) || throw(ArgumentError("axes must be AbstractAxis values"))
-    n = _grid_part(size(ref), field_axes(ref))
+    n = grid_size(ref)
     foreach(d -> _axis_count(axes[d], n[d]), 1:N)
     names = coordinate_names(system, Val(N))
     fields = ntuple(Val(2N)) do k
