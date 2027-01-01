@@ -4,7 +4,7 @@ include(joinpath(@__DIR__, "..", "examples", "hydro", "common.jl"))
 using Printf
 using Test
 
-# 2-D ideal hydro on a MultiHaloArray: local, threaded (the local array with
+# 2-D ideal hydro, the state one array with four components per cell: local, threaded (the local array with
 # its loops in `--chunks` pieces on `ThreadsBackend()`) and MPI. The case
 # `<backend>_steps` times `--steps` fixed Tsit5 steps and nothing else: the
 # state, the ODE problem and the integrator are built once, and before every
@@ -19,13 +19,12 @@ function _option_cases(options)
 end
 
 function _ideal_hydro_local_state(nx, ny, halo, boundary_condition)
-    return MultiHaloArray(LocalHaloArray, Float64, (nx, ny), halo;
-        boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
+    return LocalHaloArray(Float64, (nx, ny), halo; leading_axes=HYDRO_COMPONENTS, boundary_condition)
 end
 
 function _ideal_hydro_threaded_state(nx, ny, halo, chunks, boundary_condition)
-    return MultiHaloArray(LocalHaloArray, Float64, (nx, ny), halo; chunks, thread_backend=ThreadsBackend(),
-        boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
+    return LocalHaloArray(Float64, (nx, ny), halo; leading_axes=HYDRO_COMPONENTS, boundary_condition,
+        chunks, thread_backend=ThreadsBackend())
 end
 
 function _ideal_hydro_mpi_state(nx, ny, halo, boundary_condition)
@@ -38,12 +37,11 @@ function _ideal_hydro_mpi_state(nx, ny, halo, boundary_condition)
         error("--ny=$ny must be divisible by MPI topology dim $(topology.dims[2])")
 
     owned_cells = (nx ÷ topology.dims[1], ny ÷ topology.dims[2])
-    return MultiHaloArray(HaloArray, Float64, owned_cells, halo, topology;
-        boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
+    return HaloArray(Float64, owned_cells, halo, topology; leading_axes=HYDRO_COMPONENTS, boundary_condition)
 end
 
 function _ideal_hydro_integrator(u; steps, cfl, gamma)
-    nx, ny = size(u[:rho])
+    nx, ny = grid_size(u)
     p = (; gamma, dx=1 / nx, dy=1 / ny)
     dt = cfl * min(p.dx, p.dy) / max_signal_speed(u, gamma)
     problem = ODEProblem{true}(ideal_hydro_rhs!, u, (0.0, steps * dt), p)
@@ -71,7 +69,7 @@ end
 function _diagnose_ideal_hydro(label, make_state, gamma; comm=nothing, rank=0)
     u = make_state()
     du = similar(u)
-    nx, ny = size(u[:rho])
+    nx, ny = grid_size(u)
     p = (; gamma, dx=1 / nx, dy=1 / ny)
 
     fill_pressure_bump!(u; gamma)
@@ -105,7 +103,7 @@ function _benchmark_ideal_hydro_case!(rows, name, make_state, metadata, options;
     gamma = parse(Float64, option_string(options, "gamma", "1.4"))
 
     u = make_state()
-    nx, ny = size(u[:rho])
+    nx, ny = grid_size(u)
     fill_pressure_bump!(u; gamma)
     u0 = copy(u)
     initial = hydro_diagnostics(u; gamma, dx=1 / nx, dy=1 / ny)

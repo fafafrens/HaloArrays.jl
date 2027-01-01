@@ -27,11 +27,11 @@ function color_hex(value, lo, hi)
 end
 
 function density_snapshot(u)
-    return Array(interior_view(u[:rho]))
+    return interior_view(u)[1, :, :]                     # component 1 of every cell
 end
 
 function pressure_snapshot(u; gamma=1.4)
-    pressure = Matrix{Float64}(undef, size(u[:rho]))
+    pressure = Matrix{Float64}(undef, grid_size(u))
 
     foreach_block(u) do s
         @inbounds for I in interior_cells(s)
@@ -190,7 +190,7 @@ end
 function main()
     output = isempty(ARGS) ? joinpath(tempdir(), "ideal_hydro_initial_final.svg") : ARGS[1]
     filename, u, info, initial, final = run_ideal_hydro_plot_2d(; output)
-    print_hydro_summary("MultiHaloArray(LocalHaloArray)", u, info, initial, final)
+    print_hydro_summary("LocalHaloArray, 4 components", u, info, initial, final)
     println("Wrote ", filename)
 end
 

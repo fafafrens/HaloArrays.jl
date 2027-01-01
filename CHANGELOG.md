@@ -15,6 +15,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a `MultiHaloArray`. Defined on arrays, collections, the block of a block loop
   and, for `grid_size`, a `CellRanges`.
 
+### Changed
+
+- The ideal-hydro example (`examples/hydro/`, `benchmark/ideal_hydro.jl`) keeps
+  its state in one array with a leading field axis of four components, in
+  place of a `MultiHaloArray` of four fields. Same kernel and same results;
+  128², 6 steps: local 15.8 → 15.1 ms, 8 chunks 9.5 → 5.4 ms, MPI on 4 ranks
+  6.7 → 4.8 ms.
+
 ## [0.22.6] — 2027-01-01
 
 ### Added
