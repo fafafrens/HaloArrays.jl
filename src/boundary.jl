@@ -473,8 +473,9 @@ a physical boundary condition only where one belongs.
     apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition, state)
     apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition, state, Side(s), Dim(d))
 
-Apply a coupled boundary condition to a multi-field `state` (a
-[`MultiHaloArray`](@ref)).
+Apply a coupled boundary condition to a `state`: a [`MultiHaloArray`](@ref)
+(the ghosts of one field depend on the others), or one array with field axes
+(the ghosts of one component depend on the others).
 
 You implement **the four-argument method** for your `bc` type — the same method
 runs on every backend. It receives the face: read each field's interior edge with [`edge_view`](@ref) and
@@ -495,9 +496,8 @@ end
 The **two-argument** driver dispatches your method on every *physical* boundary
 ([`is_physical_boundary`](@ref)): it skips periodic faces and, under MPI,
 the faces shared with another rank.
-The spatial dimension is taken from the collection's type
-(`AbstractHaloCollection{T,N,S}`), so the loop unrolls and the call is
-allocation-free. Mark the coupled edges [`NoBoundaryCondition`](@ref) so
+The number of grid directions is a constant of the state's type, so the loop
+unrolls and the call is allocation-free. Mark the coupled edges [`NoBoundaryCondition`](@ref) so
 `synchronize_halo!` leaves them for this call; for a *mix* of coupled and
 ordinary boundaries, call the per-face form on the specific `(side, dim)`.
 """
@@ -505,11 +505,10 @@ function apply_coupled_bc! end
 
 # One physical face goes straight to the user's `apply_coupled_bc!(bc, state,
 # side, dim)`. A condition without that method is a plain MethodError.
-# `S` is the spatial dimension carried in the collection's type, so the Val
+# The number of grid directions is a constant of the state's type, so the Val
 # loops unroll and Side(s)/Dim(d) are compile-time → no allocation.
-function apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition,
-        state::AbstractHaloCollection{T,N,S}) where {T,N,S}
-    ntuple(Val(S)) do d
+function apply_coupled_bc!(bc::AbstractCoupledBoundaryCondition, state::AbstractHaloArray)
+    ntuple(Val(_spatial_ndims(state))) do d
         ntuple(Val(2)) do s
             is_physical_boundary(state, Side(s), Dim(d)) && apply_coupled_bc!(bc, state, Side(s), Dim(d))
         end

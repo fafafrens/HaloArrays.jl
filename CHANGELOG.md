@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The driver `apply_coupled_bc!(bc, u)` takes one array as well as a
+  collection: on an array with field axes a coupled condition fills the ghosts
+  of a component from the other components.
+
 ### Changed
 
 - `u == v` on halo arrays is 2 to 4 times faster on CPU storage (256²:
@@ -18,8 +24,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dimension with a neighbour (another rank, or itself across a periodic face)
   is refused at construction. It was accepted and its ghosts were left
   unfilled or filled from ghosts; `LocalHaloArray` already refused it.
-
-### Fixed
 
 - Coupled boundary conditions on fields with **leading field axes**:
   `edge_view`, `ghost_view` and `is_physical_boundary` read their `Dim` as a
