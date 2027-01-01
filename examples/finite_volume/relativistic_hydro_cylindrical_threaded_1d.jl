@@ -184,22 +184,30 @@ function blast_state(eos, r, r_mid)
     return cons_from_prim(eos, T, μ, 0.0)
 end
 
+# The initial state, cell by cell: `f` gets the global index of a cell and
+# returns its conserved variables.
+function fill_cells!(f::F, u) where {F}
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            siteview(s, I) .= f(global_index(s, I))
+        end
+    end
+    return u
+end
+
 function run_cylindrical_blast_threaded(; A=1.0, nx=400, chunks=max(1, Threads.nthreads()),
         cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, t_end=0.40)
     eos = UltraRelGas(A)
     dr  = (r_max - r_min) / nx
 
     # Axis (inner): N, E even → reflecting; M odd → antireflecting. Outer: outflow.
-    u  = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; chunks, thread_backend=ThreadsBackend(),
-        boundary_conditions=(
-            N=((:reflecting, :repeating),),
-            M=((:antireflecting, :repeating),),
-            E=((:reflecting, :repeating),),
-        ))
+    u  = LocalHaloArray(Float64, (nx,), 1; leading_axes=(3,),             # N, M, E per cell
+        chunks, thread_backend=ThreadsBackend(),
+        boundary_condition=((PerComponent(:reflecting, :antireflecting, :reflecting), :repeating),))
     u1 = similar(u)
     du = similar(u)
 
-    fill_from_global_indices!(I -> blast_state(eos, r_min + (I[1] - 0.5) * dr, r_mid), u)
+    fill_cells!(I -> blast_state(eos, r_min + (I[1] - 0.5) * dr, r_mid), u)
     synchronize_halo!(u)
 
     q0, e0, _ = diagnostics(u, eos, r_min, dr)

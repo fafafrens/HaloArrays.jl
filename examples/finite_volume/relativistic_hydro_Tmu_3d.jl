@@ -168,9 +168,8 @@ function diagnostics(u, eos, dV)
 end
 
 function probe_n(u, eos, i, j, k)
-    d = field_storages(u)
-    h = halo_width(u.E)
-    T, μ, _, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex((i, j, k) .+ h)))
+    h = halo_width(u)
+    T, μ, _, _, _ = prim_from_cons(eos, sitevector(u, CartesianIndex((i, j, k) .+ h)))
     return charge_density(eos, T, μ)
 end
 
@@ -181,17 +180,27 @@ function rest_state(eos, n, p)
     return cons_from_prim(eos, T, μ, 0.0, 0.0, 0.0)
 end
 
+# The initial state, cell by cell: `f` gets the global index of a cell and
+# returns its conserved variables.
+function fill_cells!(f::F, u) where {F}
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            siteview(s, I) .= f(global_index(s, I))
+        end
+    end
+    return u
+end
+
 function run_Tmu_blast_3d(; A=1.0, n=32, cfl=0.3, t_end=0.14,
         n_in=1.0, p_in=1.0, n_out=0.125, p_out=0.1, radius=0.15)
     eos = UltraRelGas(A)
     dx = 1.0 / n;  dy = dx;  dz = dx;  dV = dx * dy * dz
 
-    u  = MultiHaloArray(LocalHaloArray, Float64, (n, n, n), 1;
-        fields=(:N, :Mx, :My, :Mz, :E), boundary_condition=:repeating)
+    u  = LocalHaloArray(Float64, (n, n, n), 1; leading_axes=(5,), boundary_condition=:repeating)   # N, Mx, My, Mz, E per cell
     u1 = similar(u)
     du = similar(u)
 
-    fill_from_global_indices!(u) do I
+    fill_cells!(u) do I
         x = (I[1] - 0.5) * dx;  y = (I[2] - 0.5) * dy;  z = (I[3] - 0.5) * dz
         sqrt((x - 0.5)^2 + (y - 0.5)^2 + (z - 0.5)^2) < radius ?
             rest_state(eos, n_in, p_in) : rest_state(eos, n_out, p_out)
@@ -228,7 +237,7 @@ end
 u = run_Tmu_blast_3d()
 
 # To visualize (e.g. with n=64):
-#N, Mx,My, Mz,E = interior_view.(eachfield(u))
+#N, Mx, My, Mz, E = eachslice(interior_view(u); dims=1)
 
 #heatmap(N[16,:,:])
 #surface(N[16,:,:])

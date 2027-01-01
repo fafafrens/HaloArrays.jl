@@ -208,16 +208,26 @@ function sod_state(eos, x)
     return cons_from_prim(eos, T, μ, 0.0)
 end
 
+# The initial state, cell by cell: `f` gets the global index of a cell and
+# returns its conserved variables.
+function fill_cells!(f::F, u) where {F}
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            siteview(s, I) .= f(global_index(s, I))
+        end
+    end
+    return u
+end
+
 function run_Tmu_sod(; A=1.0, nx=400, cfl=0.4, t_end=0.4)
     eos = UltraRelGas(A)
     dx  = 1.0 / nx
 
-    u  = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1;
-        fields=(:N, :M, :E), boundary_condition=:repeating)
+    u  = LocalHaloArray(Float64, (nx,), 1; leading_axes=(3,), boundary_condition=:repeating)   # N, M, E per cell
     u1 = similar(u)
     du = similar(u)
 
-    fill_from_global_indices!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
+    fill_cells!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
     synchronize_halo!(u)
 
     q0, e0, _ = diagnostics(u, eos, dx)
@@ -236,10 +246,9 @@ function run_Tmu_sod(; A=1.0, nx=400, cfl=0.4, t_end=0.4)
         q1, e1, vmax, step, t)
 
     # round-trip + shock checks at x ≈ 0.75 (originally the low-density right state)
-    d = field_storages(u)
-    h = halo_width(u.N, 1)
+    h = halo_width(u, 1)
     i_probe = h + round(Int, 0.75 * nx)
-    T_p, μ_p, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
+    T_p, μ_p, _ = prim_from_cons(eos, sitevector(u, CartesianIndex(i_probe)))
     n_probe = charge_density(eos, T_p, μ_p)
     @printf("  n at x≈0.75 = %.4f  (initial right = 0.125, shock raises it)\n", n_probe)
     @printf("  vmax        = %.4f  (> 0 confirms bulk motion)\n", vmax)

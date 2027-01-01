@@ -71,7 +71,7 @@ end
 
 # ── RHS: geometric source, then the Rusanov flux divergence. The same kernels
 # for the serial and the threaded state (a block is the whole storage, or one
-# chunk of it), reading and writing all fields through sitevector / siteview.
+# chunk of it), reading and writing all components of a cell through sitevector / siteview.
 # The chunks share their storage: the source writes the cell it visits, and the
 # flux, which writes the two cells of a face, goes one face colour at a time
 # (two faces of one colour have no cell in common).
@@ -139,16 +139,15 @@ function run_bench(; A=1.0, nx=12000, cfl=0.4, r_min=0.0, r_max=1.0, r_mid=0.3, 
                cons_from_prim(eos, T, T * log(n / (A * T^3)), 0.0))
 
     # serial state
-    us = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; boundary_conditions=(
-        N=((:reflecting, :repeating),), M=((:antireflecting, :repeating),),
-        E=((:reflecting, :repeating),)))
+    # (N, M, E) of a cell on a leading field axis; at the axis N and E are even, M is odd
+    state = (; leading_axes=(3,),
+        boundary_condition=((PerComponent(:reflecting, :antireflecting, :reflecting), :repeating),))
+    us = LocalHaloArray(Float64, (nx,), 1; state...)
     fill_ic!(us, ic)
     serial_ms = 1e3 * time_steps(rel_rhs!, us, similar(us), similar(us), eos, r_min, dr, dt, nsteps)
 
     # threaded state (nt chunks of the same block)
-    ut = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1; chunks=nt, thread_backend=ThreadsBackend(), boundary_conditions=(
-        N=((:reflecting, :repeating),), M=((:antireflecting, :repeating),),
-        E=((:reflecting, :repeating),)))
+    ut = LocalHaloArray(Float64, (nx,), 1; chunks=nt, thread_backend=ThreadsBackend(), state...)
     fill_ic!(ut, ic)
     threaded_ms = 1e3 * time_steps(rel_rhs!, ut, similar(ut), similar(ut), eos, r_min, dr, dt, nsteps)
 

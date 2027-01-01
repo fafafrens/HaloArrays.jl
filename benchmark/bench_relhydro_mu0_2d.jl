@@ -6,7 +6,8 @@
 #   julia --project=benchmark benchmark/run_mpi.jl 8 bench_relhydro_mu0_2d.jl        # serial vs MPI
 #
 # Conformal (Stefan–Boltzmann, μ=0) gas, p=aT⁴, e=3p, c_s²=1/3, on a periodic
-# square. Conserved variables are the raw stress-energy components (Mx, My, E);
+# square. Conserved variables are the raw stress-energy components (Mx, My, E),
+# the three components of a cell of one array (a leading field axis);
 # conserved→primitive is closed form (M²=Mx²+My²). One SSP-RK2 step = two RHS
 # evals, each a Rusanov flux divergence in x and y: an explicit face loop over
 # `sitevector` / `siteview` on the blocks `foreach_block` hands out.
@@ -82,12 +83,13 @@ end
 
 function fill_ic!(u)
     nx, ny = grid_size(u)
-    fill_from_global_indices!(_ -> 0.0, u.Mx)
-    fill_from_global_indices!(_ -> 0.0, u.My)
-    fill_from_global_indices!(u.E) do I              # at-rest hot spot ⇒ E = 3p = 3aT⁴
-        x = (I[1] - 0.5) / nx; y = (I[2] - 0.5) / ny
-        T = 1.0 + 0.5 * exp(-((x - 0.5)^2 + (y - 0.5)^2) / 0.02)
-        3.0 * A * T^4
+    foreach_block(u) do s
+        for I in interior_cells(s)                   # at-rest hot spot ⇒ E = 3p = 3aT⁴
+            G = global_index(s, I)
+            x = (G[1] - 0.5) / nx; y = (G[2] - 0.5) / ny
+            T = 1.0 + 0.5 * exp(-((x - 0.5)^2 + (y - 0.5)^2) / 0.02)
+            siteview(s, I) .= SVector(0.0, 0.0, 3.0 * A * T^4)
+        end
     end
     synchronize_halo!(u)
     return u
@@ -108,7 +110,8 @@ function time_step(rhs!, u, dx, dy, dt; reps=3, sync=false)
     return best / NSTEPS
 end
 
-bcs = (Mx=:periodic, My=:periodic, E=:periodic)
+# (Mx, My, E) of a cell on a leading field axis of one array
+const STATE = (; leading_axes=(3,), boundary_condition=:periodic)
 
 function main(; G=(1024, 1024))
     comm = MPI.COMM_WORLD
@@ -120,22 +123,21 @@ function main(; G=(1024, 1024))
         topo = CartesianTopology(comm, (0, 0); periodic=(true, true))
         all(G .% topo.dims .== 0) || error("grid $G not divisible by ranks $(topo.dims)")
         owned = G .÷ topo.dims
-        u = MultiHaloArray(HaloArray, Float64, owned, 1, topo; boundary_conditions=bcs)
+        u = HaloArray(Float64, owned, 1, topo; STATE...)
         fill_ic!(u)
         t_mpi = MPI.Allreduce(time_step(rhs!, u, dx, dy, dt; sync=true), max, comm)
         if rank == 0
-            us = MultiHaloArray(LocalHaloArray, Float64, G, 1; boundary_conditions=bcs); fill_ic!(us)
+            us = LocalHaloArray(Float64, G, 1; STATE...); fill_ic!(us)
             t_ser = time_step(rhs!, us, dx, dy, dt)
             @printf("MPI  ranks=%-2d dims=%-7s  serial=%7.3f ms  MPI=%7.3f ms  speedup=%.2fx  (grid %dx%d)\n",
                 P, string(topo.dims), 1e3 * t_ser, 1e3 * t_mpi, t_ser / t_mpi, G...)
         end
     else
         # ── single process: serial baseline (+ threaded if -t>1) ──
-        us = MultiHaloArray(LocalHaloArray, Float64, G, 1; boundary_conditions=bcs); fill_ic!(us)
+        us = LocalHaloArray(Float64, G, 1; STATE...); fill_ic!(us)
         t_ser = time_step(rhs!, us, dx, dy, dt)
         if T > 1
-            ut = MultiHaloArray(LocalHaloArray, Float64, G, 1; chunks=T, thread_backend=ThreadsBackend(),
-                boundary_conditions=bcs)
+            ut = LocalHaloArray(Float64, G, 1; chunks=T, thread_backend=ThreadsBackend(), STATE...)
             fill_ic!(ut)
             t_thr = time_step(rhs!, ut, dx, dy, dt)
             @printf("THR  threads=%-2d           serial=%7.3f ms  threaded=%7.3f ms  speedup=%.2fx  (grid %dx%d)\n",

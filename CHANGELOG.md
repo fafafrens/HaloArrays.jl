@@ -17,6 +17,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The relativistic finite-volume examples (`examples/finite_volume/relativistic_*.jl`)
+  and their two benchmarks keep the conserved variables of a cell on a leading
+  field axis of one array, in place of a `MultiHaloArray`: the axis condition
+  of the cylindrical runs is a `PerComponent`, the coupled outflow fills all
+  components of the wall cells at once. Same kernels and identical output;
+  1024² μ=0 step 152 → 146 ms serial, 22.8 → 21.9 ms on 8 threads.
 - The ideal-hydro example (`examples/hydro/`, `benchmark/ideal_hydro.jl`) keeps
   its state in one array with a leading field axis of four components, in
   place of a `MultiHaloArray` of four fields. Same kernel and same results;
