@@ -27,7 +27,7 @@ struct CellRanges{N,C,T<:Integer,L}
     extent::NTuple{N,Int}        # owned cells per dimension
     halo::NTuple{N,Int}          # ghost layers per dimension
     global_offset::NTuple{N,T}   # global index minus storage coordinate, per dimension, for this rank (modulo `T`)
-    global_size::NTuple{N,Int}   # cells of the whole domain per dimension: the site number of a cell
+    global_size::NTuple{N,Int}   # cells of the whole domain per dimension: the number of a cell in the domain
     first_face::NTuple{N,T}      # lower cell of the first face of this block, per dimension
     color::T                     # the storage parity of the cells of a coloured launch (`C != 0`)
     layout::L                    # `nothing`, or `(first, strides)` of one storage array: linear indices in a kernel

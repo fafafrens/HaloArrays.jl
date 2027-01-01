@@ -174,7 +174,7 @@ function _fill_entries!(f::F, x::AbstractArray, range, offset) where {F}
     return x
 end
 
-# A collection: `f(I)` gives every field's value at the site — a scalar for all
+# A collection: `f(I)` gives every field's value at the cell — a scalar for all
 # fields alike, or anything indexable by the linear field index (a tuple,
 # SVector or array in declaration order, e.g. `(ρ, ρu, E)` for a collection of
 # three fields). Each leaf field is filled in turn, so `f` runs once per
@@ -208,7 +208,7 @@ end
 @inline _component_value(v::Number, component::Tuple) = v     # one number for all components
 @inline _component_value(v, component::Tuple) = v[component...]
 
-# Leaf `k` of a collection, the one leaf lookup of the package (site views,
+# Leaf `k` of a collection, the one leaf lookup of the package (cell views,
 # scalar indexing, fill_from_global_indices!): the leaves of every field in
 # declaration order. A flat collection takes one direct lookup (the path
 # Julia 1.10 keeps allocation-free); a nested one walks its fields.
@@ -583,7 +583,7 @@ end
 # A field tuple is heterogeneous (boundary conditions and element types are
 # type parameters) and holds up to `MAX_FIELDS` = 31 arrays; the entries of a
 # site with field axes are a tuple of any length. Base's `map` on a tuple is
-# specialised only below 32 elements (a site of 48 entries: 21 ms and 40 MB in
+# specialised only below 32 elements (a cell of 48 entries: 21 ms and 40 MB in
 # place of 127 us), and both `map` and `ntuple(i -> f(a[i]), Val(N))` are twice
 # as slow in a face scatter on a few fields. So the map over a tuple is the one
 # generated function here: one call per element, with the position as a literal. The reduction is a plain recursion on the tail.
