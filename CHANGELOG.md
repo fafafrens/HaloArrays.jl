@@ -8,6 +8,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Internal names only: one number of a cell along the field axes is a *component* everywhere in the
+  source (the site-access helpers said "entry").
+
 - Internal cleanup, no behaviour change: site access on a field-axis array has
   one form for a cell of the grid and a linear storage index; `SiteView` drops
   its `similar` and `copy` methods (Base's are the same); the chunked
