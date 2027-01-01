@@ -15,6 +15,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a `MultiHaloArray`. Defined on arrays, collections, the block of a block loop
   and, for `grid_size`, a `CellRanges`.
 
+### Fixed
+
+- `mapreduce_slices` with `+` on several ranks reduces slices of static arrays
+  in place, as it does slices of numbers. They were gathered from every rank
+  and folded on the host: a `768×464` plane of `SVector{5,Float32}` on 4 ranks
+  took 38 ms, now 2.4 ms (a plane of `Float32`: 1.3 ms).
+
 ### Changed
 
 - The relativistic finite-volume examples (`examples/finite_volume/relativistic_*.jl`)

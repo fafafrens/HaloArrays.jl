@@ -25,6 +25,13 @@ using StaticArrays
         @test mapreduce_slices(value, max, u; dims=1, init=-Inf) == mapreduce_slices(value, max, ref; dims=1, init=-Inf)
         obs(s, I) = SVector(s[I], s[I] * s[I + unit_vector(s, 1)])         # static values, a neighbour across ranks
         @test mapreduce_slices(obs, +, u; dims=2) ≈ mapreduce_slices(obs, +, ref; dims=2)
+        plane = mapreduce_slices(obs, +, u; dims=(1, 2))                   # reduced in place, as numbers are
+        @test plane ≈ mapreduce_slices(obs, +, ref; dims=(1, 2))
+        @test mapreduce_slices!(plane, obs, +, u; dims=(1, 2)) === plane
+        wide(s, I) = SMatrix{2,2}(s[I], 1, 2, 3)
+        @test mapreduce_slices(wide, +, u; dims=3) ≈ mapreduce_slices(wide, +, ref; dims=3)
+        lexmin = mapreduce_slices(obs, min, u; dims=1, init=SVector(Inf, Inf))   # static arrays compared whole
+        @test lexmin == mapreduce_slices(obs, min, ref; dims=1, init=SVector(Inf, Inf))
         out = zeros(size(u, 1))
         @test mapreduce_slices!(out, value, +, u; dims=1) === out
         @test out ≈ mapreduce_slices(value, +, ref; dims=1)
