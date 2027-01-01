@@ -9,12 +9,13 @@ if !MPI.Initialized()
     MPI.Init()
 end
 
-ideal_hydro_boundary_conditions(boundary_condition) = (;
-    rho=boundary_condition,
-    mx=boundary_condition,
-    my=boundary_condition,
-    energy=boundary_condition,
-)
+# The state is ONE array with a leading component axis: the four conserved
+# variables of a cell, (rho, mx, my, energy), are stored next to each other and
+# read together with `sitevector(s, I)`. Sizes, halo width and boundary
+# conditions are those of the grid.
+const HYDRO_COMPONENTS = (4,)
+
+hydro_grid_size(u) = size(u)[2:3]
 
 function primitive(U, gamma)
     rho = max(U[1], eps(eltype(U)))
@@ -51,7 +52,7 @@ end
 
 # Conservative face sweep along `dim` on one block: each face of one colour
 # subtracts its Rusanov flux from the cell below it and adds it to the cell
-# above, for all four conserved fields at once.
+# above, for the four conserved variables at once.
 function apply_hydro_fluxes!(d, s, dim, color, scale, gamma)
     @inbounds for (IL, IR) in face_pairs(s, dim, color)
         F = scale * rusanov_flux(sitevector(s, IL), sitevector(s, IR), dim, gamma)
@@ -94,47 +95,33 @@ function initial_hydro_state(global_i, global_j, nx, ny, gamma)
     return rho, rho * vx, rho * vy, energy
 end
 
+# `fill_from_global_indices!` visits every number of the storage: `I` is
+# (component, i, j).
 function fill_pressure_bump!(u; gamma=1.4)
-    nx, ny = size(u[:rho])
-    fill_from_global_indices!(I -> initial_hydro_state(I[1], I[2], nx, ny, gamma), u)
+    nx, ny = hydro_grid_size(u)
+    fill_from_global_indices!(I -> initial_hydro_state(I[2], I[3], nx, ny, gamma)[I[1]], u)
     synchronize_halo!(u)
     return u
 end
 
-function max_signal_speed(u, gamma)
-    return mapreduce(
-        (rho, mx, my, energy) -> begin
-            U = SVector(rho, mx, my, energy)
-            max(max_wave_speed(U, 1, gamma), max_wave_speed(U, 2, gamma))
-        end,
-        max,
-        u[:rho],
-        u[:mx],
-        u[:my],
-        u[:energy],
-    )
+# A global reduction over the cells: `f` gets the conserved variables of a cell.
+function reduce_cells(f::F, op::Op, u) where {F,Op}
+    return mapreduce_block(op, u) do s
+        mapreduce(I -> f(@inbounds sitevector(s, I)), op, interior_cells(s))
+    end
 end
 
-function min_pressure(u, gamma)
-    return mapreduce(
-        (rho, mx, my, energy) -> begin
-            _, _, _, pressure, _ = primitive(SVector(rho, mx, my, energy), gamma)
-            pressure
-        end,
-        min,
-        u[:rho],
-        u[:mx],
-        u[:my],
-        u[:energy],
-    )
-end
+max_signal_speed(u, gamma) =
+    reduce_cells(U -> max(max_wave_speed(U, 1, gamma), max_wave_speed(U, 2, gamma)), max, u)
+
+min_pressure(u, gamma) = reduce_cells(U -> primitive(U, gamma)[4], min, u)
 
 function hydro_diagnostics(u; gamma, dx, dy)
     cell_volume = dx * dy
     return (;
-        mass=cell_volume * sum(u[:rho]),
-        energy=cell_volume * sum(u[:energy]),
-        min_rho=minimum(u[:rho]),
+        mass=cell_volume * reduce_cells(U -> U[1], +, u),
+        energy=cell_volume * reduce_cells(U -> U[4], +, u),
+        min_rho=reduce_cells(U -> U[1], min, u),
         min_pressure=min_pressure(u, gamma),
         max_speed=max_signal_speed(u, gamma),
     )
@@ -149,7 +136,7 @@ function solve_ideal_hydro!(
         reltol=1e-5,
         abstol=1e-7,
 )
-    nx, ny = size(u[:rho])
+    nx, ny = hydro_grid_size(u)
     dx = 1 / nx
     dy = 1 / ny
     dt = cfl * min(dx, dy) / max_signal_speed(u, gamma)
@@ -174,7 +161,7 @@ function solve_ideal_hydro!(
 end
 
 function run_ideal_hydro_2d!(u; gamma=1.4, cfl=0.25, steps=80, adaptive=true, reltol=1e-5, abstol=1e-7)
-    nx, ny = size(u[:rho])
+    nx, ny = hydro_grid_size(u)
     dx = 1 / nx
     dy = 1 / ny
 
@@ -193,8 +180,8 @@ function print_hydro_summary(label, u, info, initial, final)
             label,
             String(info.method),
             string(info.adaptive),
-            size(u[:rho])[1],
-            size(u[:rho])[2],
+            hydro_grid_size(u)[1],
+            hydro_grid_size(u)[2],
             info.time,
             info.dt,
             info.steps,

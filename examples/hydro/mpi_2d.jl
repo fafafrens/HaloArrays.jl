@@ -10,8 +10,7 @@ function mpi_ideal_hydro_state(nx, ny; halo=1, boundary_condition=:periodic)
         throw(ArgumentError("ny=$ny must be divisible by topology.dims[2]=$(topology.dims[2])"))
 
     owned_cells = (nx ÷ topology.dims[1], ny ÷ topology.dims[2])
-    return MultiHaloArray(HaloArray, Float64, owned_cells, halo, topology;
-        boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
+    return HaloArray(Float64, owned_cells, halo, topology; leading_axes=HYDRO_COMPONENTS, boundary_condition)
 end
 
 function run_mpi_ideal_hydro_2d(; nx=64, ny=64, halo=1, boundary_condition=:periodic, kwargs...)
@@ -21,7 +20,7 @@ end
 
 function main()
     u, info, initial, final = run_mpi_ideal_hydro_2d()
-    print_hydro_summary("MPI MultiHaloArray", u, info, initial, final)
+    print_hydro_summary("HaloArray, 4 components", u, info, initial, final)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

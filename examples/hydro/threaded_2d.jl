@@ -5,8 +5,8 @@ include(joinpath(@__DIR__, "common.jl"))
 # those of the serial array of local_2d.jl; the kernel is the same too, since
 # it scatters its faces one colour at a time (common.jl).
 function threaded_ideal_hydro_state(nx, ny; chunks=min(Base.Threads.nthreads(), ny), halo=1, boundary_condition=:periodic)
-    return MultiHaloArray(LocalHaloArray, Float64, (nx, ny), halo; chunks, thread_backend=ThreadsBackend(),
-        boundary_conditions=ideal_hydro_boundary_conditions(boundary_condition))
+    return LocalHaloArray(Float64, (nx, ny), halo; leading_axes=HYDRO_COMPONENTS, boundary_condition,
+        chunks, thread_backend=ThreadsBackend())
 end
 
 function run_threaded_ideal_hydro_2d(;
@@ -23,7 +23,7 @@ end
 
 function main()
     u, info, initial, final = run_threaded_ideal_hydro_2d()
-    print_hydro_summary("MultiHaloArray(LocalHaloArray; chunks)", u, info, initial, final)
+    print_hydro_summary("LocalHaloArray; chunks", u, info, initial, final)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
