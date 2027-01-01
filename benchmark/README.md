@@ -205,11 +205,14 @@ julia --project=benchmark benchmark/run_mpi.jl 8 bench_relhydro_mu0_2d.jl     # 
 julia --project=benchmark -t 8 benchmark/bench_cylindrical_threaded.jl
 ```
 
-Reference (8 threads/ranks): 1024² 2-D μ=0 serial
-~153 ms/step, threaded 6.7× (22.8 ms), MPI 6.7× (22.4 ms, 4×2 ranks, measured
-on 2026-12-17);
-cylindrical, `nx=12000`: serial 8.0 ms/step, threaded 5.4× (1.50 ms) —
-compute-heavy steps scale, unlike thin sweeps.
+The state is one array with a leading field axis (three components per cell).
+
+Reference (8 threads/ranks; single runs on 2027-01-01, machine not idle):
+1024² 2-D μ=0 serial ~146 ms/step, threaded 6.7× (21.9 ms), MPI 6.8×
+(21.5 ms, 4×2 ranks); cylindrical, `nx=12000`: serial 7.8 ms/step, threaded
+5.6× (1.40 ms) — compute-heavy steps scale, unlike thin sweeps. The same runs
+with the state as a `MultiHaloArray` of three fields, as it was until 0.22.6:
+152 / 22.8 / 22.8 ms and 8.1 / 1.51 ms.
 
 ## Gather And HDF5
 

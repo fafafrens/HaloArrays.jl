@@ -128,7 +128,7 @@ end
 # Rusanov flux with opposite signs onto the two cells. The loop is written for
 # one block; `foreach_block` runs it on every block of the state.
 #
-# `apply_bc!` is the caller's boundary strategy.  For a per-field BC
+# `apply_bc!` is the caller's boundary strategy.  For a per-component BC
 # (e.g. :repeating) `synchronize_halo!` already fills the ghosts, so pass a
 # no-op.  For a coupled BC mark the edges :noboundary and pass a closure that
 # fills them (see relativistic_hydro_1d.jl).
@@ -189,9 +189,21 @@ function diagnostics(u, eos, dx)
     return mapreduce_block(s -> block_diagnostics(s, eos, dx), sum_sum_max, u)
 end
 
+# The initial state, cell by cell: `f` gets the global index of a cell and
+# returns its conserved variables.
+function fill_cells!(f::F, u) where {F}
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            siteview(s, I) .= f(global_index(s, I))
+        end
+    end
+    return u
+end
+
 # ─── Shared driver: relativistic Sod shock tube ───────────────────────────────
 #
-# `make_state(nx)` builds the MultiHaloArray with the chosen boundary
+# `make_state(nx)` builds the state, one array with the three conserved
+# variables (D, S, τ) of a cell on a leading field axis, with the chosen boundary
 # condition; `apply_bc!(u)` is the per-step boundary strategy (see above);
 # `eos` is any AbstractEOS (defaults to a γ=5/3 ideal gas).
 
@@ -205,7 +217,7 @@ function run_relativistic_sod(make_state, apply_bc!;
     u1 = similar(u)
     du = similar(u)
 
-    fill_from_global_indices!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
+    fill_cells!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
     synchronize_halo!(u)
 
     mass0, energy0, _ = diagnostics(u, eos, dx)
@@ -225,10 +237,9 @@ function run_relativistic_sod(make_state, apply_bc!;
         mass1, energy1, vmax, step, t)
 
     # The right-going shock compresses the originally low-density right state.
-    d = field_storages(u)
-    h = halo_width(u.D, 1)
+    h = halo_width(u, 1)
     i_probe = h + round(Int, 0.75 * nx)
-    ρ_probe, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
+    ρ_probe, _, _ = prim_from_cons(eos, sitevector(u, CartesianIndex(i_probe)))
     @printf("  ρ at x≈0.75 = %.4f  (initial right = 0.125, shock raises it)\n", ρ_probe)
     println(ρ_probe > 0.125 && vmax > 0.0 ?
         "  ✓ shock formed: right side compressed and flow is moving" :

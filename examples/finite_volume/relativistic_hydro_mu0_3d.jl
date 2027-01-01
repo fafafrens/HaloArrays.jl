@@ -135,9 +135,8 @@ function diagnostics(u, eos, dV)
 end
 
 function probe_T(u, eos, i, j, k)
-    d = field_storages(u)
-    h = halo_width(u.E)
-    T, _, _, _ = prim_from_cons(eos, sitevector(d, CartesianIndex((i, j, k) .+ h)))
+    h = halo_width(u)
+    T, _, _, _ = prim_from_cons(eos, sitevector(u, CartesianIndex((i, j, k) .+ h)))
     return T
 end
 
@@ -147,17 +146,27 @@ function blast_state(eos, x, y, z, radius, p_in, p_out)
     return cons_from_prim(eos, temperature(eos, p), 0.0, 0.0, 0.0)
 end
 
+# The initial state, cell by cell: `f` gets the global index of a cell and
+# returns its conserved variables.
+function fill_cells!(f::F, u) where {F}
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            siteview(s, I) .= f(global_index(s, I))
+        end
+    end
+    return u
+end
+
 function run_mu0_blast_3d(; a=1.0, n=64, cfl=0.3, t_end=0.16,
         p_in=1.0, p_out=0.05, radius=0.15)
     eos = ConformalGas(a)
     dx = 1.0 / n;  dy = dx;  dz = dx;  dV = dx * dy * dz
 
-    u  = MultiHaloArray(LocalHaloArray, Float64, (n, n, n), 1;
-        fields=(:Mx, :My, :Mz, :E), boundary_condition=:repeating)
+    u  = LocalHaloArray(Float64, (n, n, n), 1; leading_axes=(4,), boundary_condition=:repeating)   # Mx, My, Mz, E per cell
     u1 = similar(u)
     du = similar(u)
 
-    fill_from_global_indices!(u) do I
+    fill_cells!(u) do I
         blast_state(eos, (I[1] - 0.5) * dx, (I[2] - 0.5) * dy, (I[3] - 0.5) * dz, radius, p_in, p_out)
     end
     synchronize_halo!(u)

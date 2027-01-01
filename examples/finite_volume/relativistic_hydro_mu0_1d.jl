@@ -148,16 +148,26 @@ end
 # Sod-like states given as pressure; T = (p/a)^{1/4}, v = 0.
 sod_state(eos, x) = cons_from_prim(eos, temperature(eos, x < 0.5 ? 1.0 : 0.1), 0.0)
 
+# The initial state, cell by cell: `f` gets the global index of a cell and
+# returns its conserved variables.
+function fill_cells!(f::F, u) where {F}
+    foreach_block(u) do s
+        @inbounds for I in interior_cells(s)
+            siteview(s, I) .= f(global_index(s, I))
+        end
+    end
+    return u
+end
+
 function run_mu0_sod(; a=1.0, nx=400, cfl=0.4, t_end=0.4)
     eos = ConformalGas(a)
     dx  = 1.0 / nx
 
-    u  = MultiHaloArray(LocalHaloArray, Float64, (nx,), 1;
-        fields=(:M, :E), boundary_condition=:repeating)
+    u  = LocalHaloArray(Float64, (nx,), 1; leading_axes=(2,), boundary_condition=:repeating)   # M, E per cell
     u1 = similar(u)
     du = similar(u)
 
-    fill_from_global_indices!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
+    fill_cells!(I -> sod_state(eos, (I[1] - 0.5) * dx), u)
     synchronize_halo!(u)
 
     e0, _, _ = diagnostics(u, eos, dx)
@@ -175,10 +185,9 @@ function run_mu0_sod(; a=1.0, nx=400, cfl=0.4, t_end=0.4)
     @printf("  final    energy=%.6f  vmax=%.4f  steps=%d  t=%.4f\n", e1, vmax, step, t)
 
     # The shock reheats the originally cool right state (x ≈ 0.75).
-    d = field_storages(u)
-    h = halo_width(u.E, 1)
+    h = halo_width(u, 1)
     i_probe = h + round(Int, 0.75 * nx)
-    T_probe, _ = prim_from_cons(eos, sitevector(d, CartesianIndex(i_probe)))
+    T_probe, _ = prim_from_cons(eos, sitevector(u, CartesianIndex(i_probe)))
     T_right0 = temperature(eos, 0.1)
     @printf("  T at x≈0.75 = %.4f  (initial right = %.4f, shock heats it)\n", T_probe, T_right0)
     @printf("  vmax        = %.4f  (> 0 confirms bulk motion)\n", vmax)

@@ -155,6 +155,13 @@ other variants are self-contained. Conserved→primitive recovery is the crux:
 closed-form for μ=0, a 1-D Newton on pressure for the mass-based scheme, and a
 2-D Newton in (T, μ) when a conserved charge is present.
 
+The state of every variant is one array with a leading field axis: the
+conserved variables of a cell are its components (`leading_axes=(3,)` for
+(D, S, τ)), read with `sitevector(s, I)` and written through `siteview(d, I)`.
+A condition that differs between the variables is a `PerComponent` (the axis
+of the cylindrical runs: N and E even, M odd), and the coupled outflow reads
+and fills all components of the wall cells at once.
+
 ```bash
 # 1-D
 julia --project=examples examples/finite_volume/relativistic_hydro_1d.jl            # mass-based (D,S,τ), coupled outflow

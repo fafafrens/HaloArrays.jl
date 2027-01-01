@@ -17,6 +17,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The relativistic finite-volume examples (`examples/finite_volume/relativistic_*.jl`)
+  and their two benchmarks keep the conserved variables of a cell on a leading
+  field axis of one array, in place of a `MultiHaloArray`: the axis condition
+  of the cylindrical runs is a `PerComponent`, the coupled outflow fills all
+  components of the wall cells at once. Same kernels and identical output;
+  1024² μ=0 step 152 → 146 ms serial, 22.8 → 21.9 ms on 8 threads.
 - Internal names only: the helpers of `sitevector` / `siteview` say *cell*
   (`_AxisCell`, `_cell_state`, `_cell_arrays`, ...), as the rest of the source
   does; the shape of a cell is the one `_component_size`.
