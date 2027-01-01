@@ -148,7 +148,7 @@ _drive_coupled!(bc, state) = (apply_coupled_bc!(bc, state); nothing)    # a func
         selectdim(interior_view(u), axis, 2) .= 2.0
         synchronize_halo!(u)
         swap = ComponentSwapBC{axis}()
-        apply_coupled_bc!(swap, u)
+        _drive_coupled!(swap, u)                                              # also the warm call of the measurement below
         for side in 1:2
             @test all(==(2.0), selectdim(grid_ghosts(u, 1, side), axis, 1))    # coupled: the other component
             @test all(==(1.0), selectdim(grid_ghosts(u, 1, side), axis, 2))
