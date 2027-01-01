@@ -4,8 +4,8 @@
 # neighbours at `i ± sμ`). Both variants do the same arithmetic in the same
 # order, so the results are checked to be bit-identical.
 #
-#   julia --project=examples benchmark/gpu_linear_cell_window.jl                  # Metal
-#   julia --project=@haloarrays-cuda benchmark/gpu_linear_cell_window.jl --backend=cuda --eltypes=Float32,Float64
+#   julia --project=examples benchmark/gpu_cell_window.jl                  # Metal
+#   julia --project=@haloarrays-cuda benchmark/gpu_cell_window.jl --backend=cuda --eltypes=Float32,Float64
 #
 # Options: --backend=metal|cuda, --dims=2,3,4, --sizes=1024,128,48 (one per dim),
 # --eltypes=Float32[,Float64], --steps=20, --samples=10, --warmups=3, --csv=path.
@@ -150,7 +150,7 @@ function run_case!(rows, ::Val{N}, L, ::Type{T}; steps, samples, warmups) where 
                                 "size" => L, "eltype" => string(T), "steps_per_sample" => steps)
     for (name, times) in (("colored_cartesian", t_cart), ("colored_linear", t_lin),
                           ("full_cartesian", t_fcart), ("full_linear", t_flin))
-        push!(rows, benchmark_record("gpu_linear_cell_window", name, times; metadata))
+        push!(rows, benchmark_record("gpu_cell_window", name, times; metadata))
     end
     return rows
 end

@@ -87,7 +87,7 @@ function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
     # of its storage) is copied here, against the whole interior: chunk by
     # chunk it would read rows another chunk has already written.
     tree = _map_operands(x -> Broadcast.broadcast_unalias(interior, x), views, HaloArrayStyle)
-    dim = _last_grid_dim(dest)
+    dim = _storage_dim(dest, Dim(_spatial_ndims(dest)))                   # the last direction of the grid: the chunks cut it
     loop = dest.loop
     function assign_chunk(b)
         rows = _chunk_rows(axes(interior, _value(dim)), b, loop.count)
@@ -97,10 +97,9 @@ function _broadcast!(dest::AbstractSingleHaloArray, bc::Broadcasted)
     _foreach_chunk(assign_chunk, loop)
     return dest
 end
-@inline _last_grid_dim(u) = Val(ndims(u) - length(field_axes(u)[2]))
-@inline _value(::Val{D}) where {D} = D
+@inline _value(::Dim{D}) where {D} = D
 @inline _rows(x, rows, dim) = x
-@inline function _rows(x::AbstractArray{<:Any,N}, rows, ::Val{D}) where {N,D}
+@inline function _rows(x::AbstractArray{<:Any,N}, rows, ::Dim{D}) where {N,D}
     N < D && return x                                                    # does not span the cut dimension
     along = size(x, D) == 1 ? (firstindex(x, D):firstindex(x, D)) : rows    # a size-1 dimension is expanded, not cut
     return view(x, ntuple(d -> d == D ? along : Colon(), Val(N))...)

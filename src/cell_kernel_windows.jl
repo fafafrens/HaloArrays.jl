@@ -36,8 +36,8 @@ function _check_global_index_type(::Type{T}, ranges::_LoopRanges) where {T}
     return nothing
 end
 
-# With field axes a cell is several entries of the storage. The window addresses
-# the FIRST entry of each cell, and its strides are those of the grid dimensions:
+# With field axes a cell is several components in the storage. The window addresses
+# the FIRST component of each cell, and its strides are those of the grid dimensions:
 # the leading axes are ahead of them in the storage and multiply in.
 function _check_storage_ndims(::CellRanges{N}, data, (leading, trailing)) where {N}
     ndims(data) == N + length(leading) + length(trailing) || throw(ArgumentError(
@@ -47,7 +47,7 @@ function _check_storage_ndims(::CellRanges{N}, data, (leading, trailing)) where 
     return nothing
 end
 
-@inline _first_entry(data, first_cell::CartesianIndex, (leading, trailing)) =
+@inline _first_component(data, first_cell::CartesianIndex, (leading, trailing)) =
     LinearIndices(size(data))[map(one, leading)..., first_cell, map(one, trailing)...]
 # Column-major strides of the storage, those of the grid dimensions.
 @inline _grid_strides(::Type{T}, data, axes) where {T} =
@@ -55,12 +55,11 @@ end
 
 # The compressed dimension as a `Val`: it is in the type of the window. A number
 # is known at run time only; a `Dim(d)` keeps the window type inferred.
-@inline _compressed(cells::CellRanges, compressed_dim::Integer) = Val(_check_compressed_dim(cells, Int(compressed_dim)))
-@inline _compressed(cells::CellRanges, ::Dim{D}) where {D} = Val(_check_compressed_dim(cells, D))
-@inline function _check_compressed_dim(::CellRanges{N}, dim::Int) where {N}
-    1 <= dim <= N ||
-        throw(ArgumentError("compressed_dim must be a spatial dimension in 1:$N, got $dim"))
-    return dim
+@inline _compressed(cells::CellRanges, compressed_dim::Integer) = _compressed(cells, Dim(Int(compressed_dim)))
+@inline function _compressed(::CellRanges{N}, ::Dim{D}) where {N,D}
+    1 <= D <= N ||
+        throw(ArgumentError("compressed_dim must be a spatial dimension in 1:$N, got $D"))
+    return Val(D)
 end
 
 # `storage_color` is the parity, in storage coordinates, of the cells to visit.
@@ -71,7 +70,7 @@ function _cell_window(::Val{C}, storage_color::Integer, ranges::_LoopRanges{N}, 
     _check_storage_ndims(ranges, data, axes)
     _check_linear_index_type(T, data)
     _check_global_index_type(T, ranges)
-    layout = (first=T(_first_entry(data, first(_owned_cells(ranges)), axes)), strides=_grid_strides(T, data, axes))
+    layout = (first=T(_first_component(data, first(_owned_cells(ranges)), axes)), strides=_grid_strides(T, data, axes))
     return CellRanges{N,C,T,typeof(layout)}(
         map(T, ranges.first), ranges.extent, ranges.halo,
         # negative on the first block (minus the halo width), which an unsigned
@@ -110,7 +109,7 @@ GPUs).
 block's last cell (an `ArgumentError` otherwise); it may be unsigned.
 
 On an array with field axes ([`field_axes`](@ref)) the window is that of the
-grid: `cell_index` is the grid cell, `cell_linear_index` the first entry of the
+grid: `cell_index` is the grid cell, `cell_linear_index` the first component of the
 cell and the strides step from cell to cell, so `sitevector(s, i + sμ)` and
 `siteview(d, i)` take the linear index as they take a `CartesianIndex`.
 

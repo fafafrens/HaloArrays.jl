@@ -86,13 +86,12 @@ Base.@propagate_inbounds function Base.setindex!(q::SiteView, value, k::Int)
     return q
 end
 
-Base.similar(::SiteView, ::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
-Base.copy(q::SiteView) = copyto!(similar(q), q)
 Base.unaliascopy(::SiteView) = throw(ArgumentError(
     "overlapping site-view operations require an explicit copy of the source; use copy(source)"))
 
 # Expose backing storage identity to Julia's alias handling, including SubArrays
-# of site views and collections that share fields in different orders.
+# of site views and collections that share fields in different orders. (Base's
+# `mightalias` on the `dataids` alone gives the same answers but allocates.)
 Base.mightalias(q::SiteView, a::AbstractArray) = _site_mightalias(q, a)
 Base.mightalias(a::AbstractArray, q::SiteView) = _site_mightalias(q, a)
 Base.mightalias(q::SiteView, r::SiteView) = _site_mightalias(q, r)
@@ -229,7 +228,7 @@ Base.@propagate_inbounds _site_set!(arrays::Tuple, v, k::Int, I) = (arrays[k][I]
 end
 
 # ─── The site of an array with field axes ────────────────────────────────────
-# With field axes the components of a cell are the entries of ONE array along
+# With field axes the components of a cell are the numbers of ONE array along
 # those axes: `sitevector(s, I)` reads them as one static array and
 # `siteview(d, I)` writes them, with `I` the cell on the grid. The site has the
 # shape of the field axes, leading then trailing: a vector for one axis, a
@@ -242,58 +241,56 @@ end
 @inline _AxisSite(storage, axes::Tuple{Tuple,Tuple}) = _AxisSite{typeof(storage),axes}(storage)
 @inline _site_arrays(site::_AxisSite) = (site.storage,)
 
-# The entries of one cell, as `(leading indices, trailing indices)`, in array
+# The components of one cell, as `(leading indices, trailing indices)`, in array
 # order: a constant of the array type.
-@generated function _site_entries(::_AxisSite{A,Axes}) where {A,Axes}
+@generated function _component_indices(::_AxisSite{A,Axes}) where {A,Axes}
     leading, trailing = Axes
     nl = length(leading)
     return Tuple((Tuple(c)[1:nl], Tuple(c)[nl+1:end]) for c in CartesianIndices((leading..., trailing...)))
 end
-Base.@propagate_inbounds _entry(site::_AxisSite, (leading, trailing), I::CartesianIndex) = site.storage[leading..., I, trailing...]
-Base.@propagate_inbounds _set_entry!(site::_AxisSite, v, (leading, trailing), I::CartesianIndex) =
-    (site.storage[leading..., I, trailing...] = v; nothing)
-
 # The shape of a site: the field axes, leading then trailing.
 @inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = (Axes[1]..., Axes[2]...)
 @inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{Axes[1]...,Axes[2]...},eltype(A)}
 
 # With a linear storage index `i` (`cell_linear_index` of a window built from
-# the array or the block) the site is addressed from the first entry of the
-# cell: a leading entry is a constant offset away, a trailing one a multiple of
+# the array or the block) the site is addressed from the first component of the
+# cell: a leading component is a constant offset away, a trailing one a multiple of
 # the stride of the first trailing axis, in the type of `i`.
-@generated function _linear_entries(::_AxisSite{A,Axes}) where {A,Axes}
+@generated function _component_offsets(::_AxisSite{A,Axes}) where {A,Axes}
     leading, trailing = Axes
     return Tuple((Tuple(c)[1] - 1, Tuple(c)[2] - 1) for c in CartesianIndices((prod(leading), prod(trailing))))
 end
 @generated _dims_before_trailing(::_AxisSite{A,Axes}) where {A,Axes} = Val(ndims(A) - length(Axes[2]))
 @inline _trailing_stride(site::_AxisSite, ::Type{T}) where {T} =
     foldl(*, ntuple(d -> size(site.storage, d) % T, _dims_before_trailing(site)))
-@inline _linear_entry(site::_AxisSite, (leading, trailing), i::T) where {T<:Integer} =
+@inline _component_linear_index(site::_AxisSite, (leading, trailing), i::T) where {T<:Integer} =
     i + (leading % T) + (trailing % T) * _trailing_stride(site, T)
+
+# The components of the cell `I`, and one of them read or written: `I` is a cell of
+# the grid or a linear storage index.
+@inline _cell_components(site::_AxisSite, ::CartesianIndex) = _component_indices(site)
+@inline _cell_components(site::_AxisSite, ::Integer) = _component_offsets(site)
+Base.@propagate_inbounds _get_component(site::_AxisSite, (leading, trailing), I::CartesianIndex) = site.storage[leading..., I, trailing...]
+Base.@propagate_inbounds _get_component(site::_AxisSite, component, i::Integer) = site.storage[_component_linear_index(site, component, i)]
+Base.@propagate_inbounds _set_component!(site::_AxisSite, v, (leading, trailing), I::CartesianIndex) =
+    (site.storage[leading..., I, trailing...] = v; nothing)
+Base.@propagate_inbounds _set_component!(site::_AxisSite, v, component, i::Integer) =
+    (site.storage[_component_linear_index(site, component, i)] = v; nothing)
 
 @inline siteview(site::_AxisSite, I::_SiteIndex) =
     SiteView{eltype(site.storage),length(_site_size(site)),typeof(site),typeof(I)}(site, I)
-Base.@propagate_inbounds function sitevector(site::_AxisSite, I::CartesianIndex)
-    entries = _site_entries(site)
-    return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> _entry(site, entry, I)), entries))
-end
-Base.@propagate_inbounds function sitevector(site::_AxisSite, i::Integer)
-    entries = _linear_entries(site)
-    return _static_site_type(site)(_static_map(Base.@propagate_inbounds(entry -> site.storage[_linear_entry(site, entry, i)]), entries))
-end
+Base.@propagate_inbounds sitevector(site::_AxisSite, I::_SiteIndex) =
+    _static_site_type(site)(_static_map(Base.@propagate_inbounds(component -> _get_component(site, component, I)), _cell_components(site, I)))
 
-# One component per entry.
-Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I::CartesianIndex) = _entry(site, _site_entries(site)[k], I)
-Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I::CartesianIndex) = _set_entry!(site, v, _site_entries(site)[k], I)
-Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, i::Integer) = site.storage[_linear_entry(site, _linear_entries(site)[k], i)]
-Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, i::Integer) =
-    (site.storage[_linear_entry(site, _linear_entries(site)[k], i)] = v; nothing)
+# One component at a time.
+Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _get_component(site, _cell_components(site, I)[k], I)
+Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_component!(site, v, _cell_components(site, I)[k], I)
 
-# One store per entry; the source is read at the position of the entry in the site.
+# One store per component; the source is read at the position of the component in the site.
 @inline function Base.copyto!(q::SiteView{T,N,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,N}
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
     source, site, I = Base.Broadcast.preprocess(q, bc), q.state, q.index
-    _static_map(_site_entries(site), _positions(_site_entries(site))) do (leading, trailing), k
+    _static_map(_component_indices(site), _positions(_component_indices(site))) do (leading, trailing), k
         @inbounds _site_set!(site, source[CartesianIndex(leading..., trailing...)], k, I)
         nothing
     end

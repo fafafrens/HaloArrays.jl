@@ -320,7 +320,7 @@ the compressed launches read 11.3 to 12.4 µs.
 
 ## GPU Linear Cell Window
 
-`gpu_linear_cell_window.jl` times the two ways of addressing a halo array from a
+`gpu_cell_window.jl` times the two ways of addressing a halo array from a
 GPU stencil kernel with one `CellRanges`, in 2D, 3D and 4D: Cartesian
 (`cell_index`, neighbours at `I ± eμ`) and linear-index (`cell_linear_index`,
 neighbours at `i ± sμ`), for
@@ -329,10 +329,10 @@ variants do the same arithmetic in the same order and the script checks that
 the results are bit-identical. Metal (`--project=examples`) or CUDA:
 
 ```sh
-julia --project=examples benchmark/gpu_linear_cell_window.jl
+julia --project=examples benchmark/gpu_cell_window.jl
 # CUDA: an environment with CUDA.jl, once, from the repository root
 julia -e 'using Pkg; Pkg.activate("haloarrays-cuda"; shared=true); Pkg.add(["CUDA", "KernelAbstractions", "MPI"]); Pkg.develop(path=".")'
-julia --project=@haloarrays-cuda benchmark/gpu_linear_cell_window.jl --backend=cuda --eltypes=Float32,Float64
+julia --project=@haloarrays-cuda benchmark/gpu_cell_window.jl --backend=cuda --eltypes=Float32,Float64
 ```
 
 Options: `--dims=2,3,4`, `--sizes=1024,128,48` (one per dim), `--eltypes=…`,

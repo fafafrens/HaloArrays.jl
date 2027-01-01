@@ -179,8 +179,8 @@ function _component(c::MultiHaloArray, m::Integer, grid::Tuple)
     throw(BoundsError(c, (m, grid...)))
 end
 function _leaf_index((leading, trailing), m, grid::Tuple)
-    entry = Tuple(CartesianIndices((leading..., trailing...))[m])
-    return (entry[1:length(leading)]..., grid..., entry[length(leading)+1:end]...)
+    component = Tuple(CartesianIndices((leading..., trailing...))[m])
+    return (component[1:length(leading)]..., grid..., component[length(leading)+1:end]...)
 end
 Base.setindex!(c::MultiHaloArray, value, I::CartesianIndex) =
     setindex!(c, value, Tuple(I)...)

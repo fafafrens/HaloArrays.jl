@@ -18,6 +18,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   45 → 20 µs, the time of two plain arrays): one loop over the owned cells that stops at the first
   difference, in place of Base's comparison of two views.
 
+- Internal names only: one number of a cell along the field axes is a *component* everywhere in the
+  source (the site-access helpers said "entry").
+- Internal cleanup, no behaviour change: site access on a field-axis array has
+  one form for a cell of the grid and a linear storage index; `SiteView` drops
+  its `similar` and `copy` methods (Base's are the same); the chunked
+  broadcast cuts along `_storage_dim`; one `_compressed` method checks the
+  compressed dimension.
+- `benchmark/gpu_linear_cell_window.jl` is renamed `benchmark/gpu_cell_window.jl`
+  (the window type it names was removed in 0.22.0).
+- The `examples` environment accepts KernelAbstractions 0.10, which Metal.jl
+  1.13 needs.
+
 ### Fixed
 
 - A `HaloArray` whose block has fewer cells than the halo width along a
