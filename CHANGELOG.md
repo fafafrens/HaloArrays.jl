@@ -12,7 +12,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collection: on an array with field axes a coupled condition fills the ghosts
   of a component from the other components.
 
+### Changed
+
+- `u == v` on halo arrays is 2 to 4 times faster on CPU storage (256²:
+  45 → 20 µs, the time of two plain arrays): one loop over the owned cells that stops at the first
+  difference, in place of Base's comparison of two views.
+
 ### Fixed
+
+- A `HaloArray` whose block has fewer cells than the halo width along a
+  dimension with a neighbour (another rank, or itself across a periodic face)
+  is refused at construction. It was accepted and its ghosts were left
+  unfilled or filled from ghosts; `LocalHaloArray` already refused it.
 
 - Coupled boundary conditions on fields with **leading field axes**:
   `edge_view`, `ghost_view` and `is_physical_boundary` read their `Dim` as a
