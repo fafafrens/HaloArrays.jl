@@ -6,11 +6,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The driver `apply_coupled_bc!(bc, u)` takes one array as well as a
+  collection: on an array with field axes a coupled condition fills the ghosts
+  of a component from the other components.
+
 ### Changed
+
+- `u == v` on halo arrays is 2 to 4 times faster on CPU storage (256²:
+  45 → 20 µs, the time of two plain arrays): one loop over the owned cells that stops at the first
+  difference, in place of Base's comparison of two views.
 
 - Internal names only: one number of a cell along the field axes is a *component* everywhere in the
   source (the site-access helpers said "entry").
-
 - Internal cleanup, no behaviour change: site access on a field-axis array has
   one form for a cell of the grid and a linear storage index; `SiteView` drops
   its `similar` and `copy` methods (Base's are the same); the chunked
@@ -22,6 +31,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1.13 needs.
 
 ### Fixed
+
+- A `HaloArray` whose block has fewer cells than the halo width along a
+  dimension with a neighbour (another rank, or itself across a periodic face)
+  is refused at construction. It was accepted and its ghosts were left
+  unfilled or filled from ghosts; `LocalHaloArray` already refused it.
 
 - Coupled boundary conditions on fields with **leading field axes**:
   `edge_view`, `ghost_view` and `is_physical_boundary` read their `Dim` as a

@@ -300,6 +300,11 @@ physical boundary ([`is_physical_boundary`](@ref)) and configured
 `NoBoundaryCondition`.
 See `examples/finite_volume/acoustics_characteristic_1d.jl`.
 
+The state may also be one array with field axes, when the ghosts of a component
+depend on the other components: `apply_coupled_bc!(MyBC(), u)` visits the same
+faces, and `edge_view(u, s, d)` / `ghost_view(u, s, d)` hold every component of
+the cells at the face (`d` is a direction of the grid).
+
 ## Local and threaded arrays
 
 `LocalHaloArray` is the simplest option on a single process:
