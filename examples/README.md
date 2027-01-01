@@ -183,7 +183,10 @@ the result is symmetric across axes.
 ## Ideal hydrodynamics (`hydro/`)
 
 2-D non-relativistic ideal hydro in conservative variables, periodic halos,
-first-order Rusanov fluxes, stepped by OrdinaryDiffEq:
+first-order Rusanov fluxes, stepped by OrdinaryDiffEq. The state is one array
+with a leading field axis, `LocalHaloArray(Float64, (nx, ny), 1; leading_axes=(4,))`:
+the four conserved variables of a cell are stored next to each other and the
+kernel reads them with `sitevector(s, I)`:
 
 ```bash
 julia --project=examples examples/hydro/local_2d.jl

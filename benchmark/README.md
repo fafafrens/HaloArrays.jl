@@ -164,8 +164,9 @@ the serial backends and ~59–64 µs on MPI.
 
 ## Ideal Hydro
 
-Benchmarks the 2D ideal-hydrodynamics example with a `MultiHaloArray` of
-local, threaded (`--chunks`: threads on one block) and MPI fields. The case `<backend>_steps` times `--steps`
+Benchmarks the 2D ideal-hydrodynamics example. The state is one array with a
+leading field axis (the four conserved variables of a cell next to each other),
+local, threaded (`--chunks`: threads on one block) or MPI. The case `<backend>_steps` times `--steps`
 (default 6) fixed Tsit5 steps: the state, the ODE problem and the integrator
 are built once, and before each sample the integrator is reset to the same
 initial state outside the clock. The output includes the allocation bytes of
@@ -180,13 +181,15 @@ julia --project=examples -t 8 benchmark/ideal_hydro.jl --cases=local,threaded --
 julia --project=examples benchmark/run_mpi.jl 4 ideal_hydro.jl --cases=mpi --nx=128 --ny=128
 ```
 
-Reference (128², 6 steps; median): local ~16.9 ms, threaded (8 threads,
-8 chunks) ~9.4 ms (1.8×); MPI on 4 ranks ~8.2 ms (measured on 2026-12-17, when
-the local step read 19.8 ms).
+Reference (128², 6 steps; median, single runs on 2027-01-01, machine not
+idle): local ~15.1 ms, threaded (8 threads, 8 chunks) ~5.4 ms (2.8×); MPI on
+4 ranks ~4.8 ms. At 512²: local ~244 ms, 8 chunks ~40 ms. The same runs with
+the state as a `MultiHaloArray` of four fields, as it was until 0.22.6:
+15.8 / 9.5 / 6.7 ms at 128² and 266 / 49 ms at 512².
 The fill, RHS and wave-speed kernels are inferred on every backend and
 allocation-free on the local array; on `ThreadsBackend` the
 threaded RHS and the wave-speed reduction allocate per call
-(task spawns: 25 KB and 3.1 KB with 8 chunks; the RHS runs one block loop per
+(task spawns: 16 KB and 2.9 KB with 8 chunks; the RHS runs one block loop per
 direction and colour). A full hydro step has enough
 work per chunk to amortize the
 task-spawn overhead, so threading pays here.
