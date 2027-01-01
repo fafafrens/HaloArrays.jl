@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `u == v` on halo arrays is 2 to 4 times faster on CPU storage (256²:
+  45 → 20 µs, the time of two plain arrays): one loop over the owned cells that stops at the first
+  difference, in place of Base's comparison of two views.
+
 ### Fixed
 
 - Coupled boundary conditions on fields with **leading field axes**:

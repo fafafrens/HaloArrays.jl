@@ -338,3 +338,19 @@ end
     equal_allocations(x, y) = (x == y; @allocated(x == y))
     @test equal_allocations(l, wide) == 0
 end
+
+@testset "== finds a difference in any cell" begin
+    for kw in ((;), (; leading_axes=(3,)), (; trailing_axes=(2,)), (; chunks=2))
+        u = LocalHaloArray(Float64, (6, 5), 2; kw..., boundary_condition=:periodic)
+        fill!(u, 1.0)
+        @test u == copy(u)
+        for k in (firstindex(interior_view(u)), lastindex(interior_view(u)))
+            v = copy(u)
+            interior_view(v)[k] = 2.0
+            @test v != u && u != v
+        end
+        v = copy(u); parent(v)[1] = 7.0           # a ghost cell is not compared
+        @test v == u
+    end
+    @test LocalHaloArray(Float64, (6, 5), 1; boundary_condition=:periodic) != LocalHaloArray(Float64, (5, 6), 1; boundary_condition=:periodic)
+end

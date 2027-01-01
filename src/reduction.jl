@@ -226,7 +226,18 @@ end
 # and ranks could silently disagree; the `&` combine makes every rank agree.
 function Base.:(==)(x::AbstractSingleHaloArray, y::AbstractSingleHaloArray)
     size(x) == size(y) || return false
-    return _global(interior_view(x) == interior_view(y), &, communicator(x))    # interiors: the halo widths may differ
+    return _global(_interior_equal(interior_view(x), interior_view(y)), &, communicator(x))    # interiors: the halo widths may differ
+end
+# Cell by cell, stopping at the first difference. Base's `==` of two views
+# walks them through a generic iterator, several times slower than this loop;
+# other storage (a device array) keeps its own comparison.
+@inline _interior_equal(a, b) = a == b
+function _interior_equal(a::SubArray{<:Any,N,<:Array}, b::SubArray{<:Any,N,<:Array}) where {N}
+    axes(a) == axes(b) || return false
+    @inbounds for I in eachindex(a, b)
+        a[I] == b[I] || return false
+    end
+    return true
 end
 
 function Base.:(==)(x::AbstractHaloCollection, y::AbstractHaloCollection)
