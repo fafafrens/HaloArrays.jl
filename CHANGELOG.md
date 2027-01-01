@@ -23,6 +23,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the cylindrical runs is a `PerComponent`, the coupled outflow fills all
   components of the wall cells at once. Same kernels and identical output;
   1024² μ=0 step 152 → 146 ms serial, 22.8 → 21.9 ms on 8 threads.
+- Internal names only: the helpers of `sitevector` / `siteview` say *cell*
+  (`_AxisCell`, `_cell_state`, `_cell_arrays`, ...), as the rest of the source
+  does; the shape of a cell is the one `_component_size`.
 - The ideal-hydro example (`examples/hydro/`, `benchmark/ideal_hydro.jl`) keeps
   its state in one array with a leading field axis of four components, in
   place of a `MultiHaloArray` of four fields. Same kernel and same results;

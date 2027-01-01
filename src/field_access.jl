@@ -1,5 +1,5 @@
-# A halo array is, for site access, its storage: the entry converts once and
-# everything below is written on storage (see "The arrays of a site").
+# A halo array is, for cell access, its storage: the entry converts once and
+# everything below is written on storage (see "The arrays of a cell").
 """
     siteview(state, I::CartesianIndex)
     siteview(storage, I)
@@ -64,25 +64,25 @@ copyto!(q, buffer)             # scatter
 q .+= 0.5 .* buffer            # accumulate; buffer shaped like q
 ```
 """
-@inline siteview(state::AbstractHaloArray, I::CartesianIndex) = siteview(_site_storage(state), I)
+@inline siteview(state::AbstractHaloArray, I::CartesianIndex) = siteview(_cell_storage(state), I)
 
 struct SiteView{T,N,S,I} <: AbstractArray{T,N}
-    state::S       # a tuple of arrays (one component each), or an `_AxisSite`
+    state::S       # a tuple of arrays (one component each), or an `_AxisCell`
     index::I
 end
 
-Base.parent(q::SiteView) = _site_arrays(q.state)
-Base.size(q::SiteView) = _site_size(q.state)
+Base.parent(q::SiteView) = _cell_arrays(q.state)
+Base.size(q::SiteView) = _component_size(q.state)
 Base.IndexStyle(::Type{<:SiteView}) = IndexLinear()
 
 Base.@propagate_inbounds function Base.getindex(q::SiteView{T}, k::Int) where {T}
     @boundscheck checkbounds(q, k)
-    return convert(T, _site_get(q.state, k, q.index))
+    return convert(T, _cell_get(q.state, k, q.index))
 end
 
 Base.@propagate_inbounds function Base.setindex!(q::SiteView, value, k::Int)
     @boundscheck checkbounds(q, k)
-    _site_set!(q.state, value, k, q.index)
+    _cell_set!(q.state, value, k, q.index)
     return q
 end
 
@@ -90,17 +90,17 @@ Base.unaliascopy(::SiteView) = throw(ArgumentError(
     "overlapping site-view operations require an explicit copy of the source; use copy(source)"))
 
 # Expose backing storage identity to Julia's alias handling, including SubArrays
-# of site views and collections that share fields in different orders. (Base's
+# of cell views and collections that share fields in different orders. (Base's
 # `mightalias` on the `dataids` alone gives the same answers but allocates.)
-Base.mightalias(q::SiteView, a::AbstractArray) = _site_mightalias(q, a)
-Base.mightalias(a::AbstractArray, q::SiteView) = _site_mightalias(q, a)
-Base.mightalias(q::SiteView, r::SiteView) = _site_mightalias(q, r)
-@inline _site_mightalias(q::SiteView, a) =
-    _static_mapreduce(array -> Base.mightalias(array, a), |, _site_arrays(q.state))
+Base.mightalias(q::SiteView, a::AbstractArray) = _cell_mightalias(q, a)
+Base.mightalias(a::AbstractArray, q::SiteView) = _cell_mightalias(q, a)
+Base.mightalias(q::SiteView, r::SiteView) = _cell_mightalias(q, r)
+@inline _cell_mightalias(q::SiteView, a) =
+    _static_mapreduce(array -> Base.mightalias(array, a), |, _cell_arrays(q.state))
 Base.dataids(q::SiteView) =
-    _static_mapreduce(Base.dataids, (ids, more) -> (ids..., more...), _site_arrays(q.state))
+    _static_mapreduce(Base.dataids, (ids, more) -> (ids..., more...), _cell_arrays(q.state))
 
-# ─── Static site vectors ─────────────────────────────────────────────────────
+# ─── Static cell vectors ─────────────────────────────────────────────────────
 # `sitevector` reads the number of fields off the type of the state: a single
 # array, or a collection of single arrays.
 
@@ -157,63 +157,63 @@ i, s = cell_linear_index(w, J), cell_strides(w)
 siteview(ϕ, i) .= update(sitevector(ϕ, i), σ)
 ```
 """
-Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex) = sitevector(_site_storage(state), I)
+Base.@propagate_inbounds sitevector(state::AbstractHaloArray, I::CartesianIndex) = sitevector(_cell_storage(state), I)
 
-# ─── The arrays of a site ────────────────────────────────────────────────────
-# Site access is written on storage, in two forms:
+# ─── The arrays of a cell ────────────────────────────────────────────────────
+# Cell access is written on storage, in two forms:
 #
 #   - a tuple of arrays, one component per array: a single array, the fields of
 #     a collection, what a block holds;
-#   - one array with field axes, one component per entry along them (`_AxisSite`,
+#   - one array with field axes, one component per entry along them (`_AxisCell`,
 #     at the end of this file).
 #
-# A halo array is converted at the entry (`_site_storage`): a single block is
+# A halo array is converted at the entry (`_cell_storage`): a single block is
 # its padded array, a collection the padded arrays of its fields.
 #
-# Site access takes ONE level of fields. A state whose fields are themselves
+# Cell access takes ONE level of fields. A state whose fields are themselves
 # collections is refused: take the sub-collection first,
 # `sitevector(state.c, I)`. One level has one possible component order, the
 # order of the fields.
-@inline _site_storage(u::AbstractSingleHaloArray) = _site_state(parent(u), field_axes(u))
-@inline _site_storage(c::AbstractHaloCollection) = _site_state(field_storages(c), field_axes(c))
+@inline _cell_storage(u::AbstractSingleHaloArray) = _cell_state(parent(u), field_axes(u))
+@inline _cell_storage(c::AbstractHaloCollection) = _cell_state(field_storages(c), field_axes(c))
 
-# With field axes the storage carries them (`_AxisSite`); without, it is the array.
-@inline _site_state(storage, ::_NoFieldAxes) = storage
-@inline _site_state(storage, axes) = _AxisSite(storage, axes)
-# A collection whose fields have field axes: a cell of ONE field is a site.
-_site_state(storage, axes::NamedTuple) = throw(ArgumentError(
+# With field axes the storage carries them (`_AxisCell`); without, it is the array.
+@inline _cell_state(storage, ::_NoFieldAxes) = storage
+@inline _cell_state(storage, axes) = _AxisCell(storage, axes)
+# A collection whose fields have field axes: the components are read per field.
+_cell_state(storage, axes::NamedTuple) = throw(ArgumentError(
     "the fields of this collection have field axes $axes: take the field first, `sitevector(s.name, I)`"))
 
 const _FieldStorages = Union{Tuple,NamedTuple}
 const _BlockStorage = Union{DenseArray,_FieldStorages}
 
 # The arrays of storage, as a tuple in field order.
-@inline _site_arrays(array::DenseArray) = (array,)
-@inline _site_arrays(arrays::Tuple) = _static_map(_leaf_storage, arrays)
-@inline _site_arrays(arrays::NamedTuple) = _site_arrays(Tuple(arrays))
+@inline _cell_arrays(array::DenseArray) = (array,)
+@inline _cell_arrays(arrays::Tuple) = _static_map(_leaf_storage, arrays)
+@inline _cell_arrays(arrays::NamedTuple) = _cell_arrays(Tuple(arrays))
 @inline _leaf_storage(array::DenseArray) = array
-_leaf_storage(storage) = _throw_nested_site()               # the storage of a sub-collection
+_leaf_storage(storage) = _throw_nested_cell()               # the storage of a sub-collection
 
-@noinline _throw_nested_site() = throw(ArgumentError(
+@noinline _throw_nested_cell() = throw(ArgumentError(
     "site access takes one level of fields, and this state has fields that are themselves " *
     "collections. Take the sub-collection first: `sitevector(state.c, I)`, `siteview(state.c, I)`."))
 
 # `I` is a storage cell or a linear storage index (`cell_linear_index`): the
-# linear form computes one offset per site instead of one per field, which is
+# linear form computes one offset per cell instead of one per field, which is
 # what a GPU kernel over `interior_cell_window` wants.
-const _SiteIndex = Union{CartesianIndex,Integer}
+const _CellIndex = Union{CartesianIndex,Integer}
 
-@inline siteview(storage::_BlockStorage, I::_SiteIndex) = _arrays_siteview(_site_arrays(storage), I)
+@inline siteview(storage::_BlockStorage, I::_CellIndex) = _arrays_siteview(_cell_arrays(storage), I)
 @inline _arrays_siteview(arrays::Tuple, I) =
     SiteView{_static_mapreduce(eltype, promote_type, arrays),1,typeof(arrays),typeof(I)}(arrays, I)
 
-Base.@propagate_inbounds sitevector(storage::_BlockStorage, I::_SiteIndex) =
-    SVector(_static_map(Base.@propagate_inbounds(array -> array[I]), _site_arrays(storage)))
+Base.@propagate_inbounds sitevector(storage::_BlockStorage, I::_CellIndex) =
+    SVector(_static_map(Base.@propagate_inbounds(array -> array[I]), _cell_arrays(storage)))
 
 # One component per array.
-@inline _site_size(arrays::Tuple) = (length(arrays),)
-Base.@propagate_inbounds _site_get(arrays::Tuple, k::Int, I) = arrays[k][I]
-Base.@propagate_inbounds _site_set!(arrays::Tuple, v, k::Int, I) = (arrays[k][I] = v; nothing)
+@inline _component_size(arrays::Tuple) = (length(arrays),)
+Base.@propagate_inbounds _cell_get(arrays::Tuple, k::Int, I) = arrays[k][I]
+Base.@propagate_inbounds _cell_set!(arrays::Tuple, v, k::Int, I) = (arrays[k][I] = v; nothing)
 
 # `siteview(d, I) .-= F` is, in Base, the loop `q[k] = q[k] - F[k]` over a
 # run-time `k`. Here it is one store per array, each paired with its position.
@@ -227,71 +227,71 @@ Base.@propagate_inbounds _site_set!(arrays::Tuple, v, k::Int, I) = (arrays[k][I]
     return q
 end
 
-# ─── The site of an array with field axes ────────────────────────────────────
+# ─── The cell of an array with field axes ────────────────────────────────────
 # With field axes the components of a cell are the numbers of ONE array along
 # those axes: `sitevector(s, I)` reads them as one static array and
-# `siteview(d, I)` writes them, with `I` the cell on the grid. The site has the
+# `siteview(d, I)` writes them, with `I` the cell on the grid. The cell has the
 # shape of the field axes, leading then trailing: a vector for one axis, a
 # matrix for two (`leading_axes = (3, 4)`, or one leading and one trailing).
 
 # The storage of such an array, its axes in the type.
-struct _AxisSite{A<:DenseArray,Axes}
+struct _AxisCell{A<:DenseArray,Axes}
     storage::A
 end
-@inline _AxisSite(storage, axes::Tuple{Tuple,Tuple}) = _AxisSite{typeof(storage),axes}(storage)
-@inline _site_arrays(site::_AxisSite) = (site.storage,)
+@inline _AxisCell(storage, axes::Tuple{Tuple,Tuple}) = _AxisCell{typeof(storage),axes}(storage)
+@inline _cell_arrays(cell::_AxisCell) = (cell.storage,)
 
 # The components of one cell, as `(leading indices, trailing indices)`, in array
 # order: a constant of the array type.
-@generated function _component_indices(::_AxisSite{A,Axes}) where {A,Axes}
+@generated function _component_indices(::_AxisCell{A,Axes}) where {A,Axes}
     leading, trailing = Axes
     nl = length(leading)
     return Tuple((Tuple(c)[1:nl], Tuple(c)[nl+1:end]) for c in CartesianIndices((leading..., trailing...)))
 end
-# The shape of a site: the field axes, leading then trailing.
-@inline _site_size(::_AxisSite{A,Axes}) where {A,Axes} = _component_size(Axes)
-@inline _static_site_type(::_AxisSite{A,Axes}) where {A,Axes} = SArray{Tuple{_component_size(Axes)...},eltype(A)}
+# The shape of a cell: the field axes, leading then trailing.
+@inline _component_size(::_AxisCell{A,Axes}) where {A,Axes} = _component_size(Axes)
+@inline _static_cell_type(::_AxisCell{A,Axes}) where {A,Axes} = SArray{Tuple{_component_size(Axes)...},eltype(A)}
 
 # With a linear storage index `i` (`cell_linear_index` of a window built from
-# the array or the block) the site is addressed from the first component of the
+# the array or the block) the cell is addressed from the first component of the
 # cell: a leading component is a constant offset away, a trailing one a multiple of
 # the stride of the first trailing axis, in the type of `i`.
-@generated function _component_offsets(::_AxisSite{A,Axes}) where {A,Axes}
+@generated function _component_offsets(::_AxisCell{A,Axes}) where {A,Axes}
     leading, trailing = Axes
     return Tuple((Tuple(c)[1] - 1, Tuple(c)[2] - 1) for c in CartesianIndices((prod(leading), prod(trailing))))
 end
-@generated _dims_before_trailing(::_AxisSite{A,Axes}) where {A,Axes} = Val(ndims(A) - length(Axes[2]))
-@inline _trailing_stride(site::_AxisSite, ::Type{T}) where {T} =
-    foldl(*, ntuple(d -> size(site.storage, d) % T, _dims_before_trailing(site)))
-@inline _component_linear_index(site::_AxisSite, (leading, trailing), i::T) where {T<:Integer} =
-    i + (leading % T) + (trailing % T) * _trailing_stride(site, T)
+@generated _dims_before_trailing(::_AxisCell{A,Axes}) where {A,Axes} = Val(ndims(A) - length(Axes[2]))
+@inline _trailing_stride(cell::_AxisCell, ::Type{T}) where {T} =
+    foldl(*, ntuple(d -> size(cell.storage, d) % T, _dims_before_trailing(cell)))
+@inline _component_linear_index(cell::_AxisCell, (leading, trailing), i::T) where {T<:Integer} =
+    i + (leading % T) + (trailing % T) * _trailing_stride(cell, T)
 
 # The components of the cell `I`, and one of them read or written: `I` is a cell of
 # the grid or a linear storage index.
-@inline _cell_components(site::_AxisSite, ::CartesianIndex) = _component_indices(site)
-@inline _cell_components(site::_AxisSite, ::Integer) = _component_offsets(site)
-Base.@propagate_inbounds _get_component(site::_AxisSite, (leading, trailing), I::CartesianIndex) = site.storage[leading..., I, trailing...]
-Base.@propagate_inbounds _get_component(site::_AxisSite, component, i::Integer) = site.storage[_component_linear_index(site, component, i)]
-Base.@propagate_inbounds _set_component!(site::_AxisSite, v, (leading, trailing), I::CartesianIndex) =
-    (site.storage[leading..., I, trailing...] = v; nothing)
-Base.@propagate_inbounds _set_component!(site::_AxisSite, v, component, i::Integer) =
-    (site.storage[_component_linear_index(site, component, i)] = v; nothing)
+@inline _cell_components(cell::_AxisCell, ::CartesianIndex) = _component_indices(cell)
+@inline _cell_components(cell::_AxisCell, ::Integer) = _component_offsets(cell)
+Base.@propagate_inbounds _get_component(cell::_AxisCell, (leading, trailing), I::CartesianIndex) = cell.storage[leading..., I, trailing...]
+Base.@propagate_inbounds _get_component(cell::_AxisCell, component, i::Integer) = cell.storage[_component_linear_index(cell, component, i)]
+Base.@propagate_inbounds _set_component!(cell::_AxisCell, v, (leading, trailing), I::CartesianIndex) =
+    (cell.storage[leading..., I, trailing...] = v; nothing)
+Base.@propagate_inbounds _set_component!(cell::_AxisCell, v, component, i::Integer) =
+    (cell.storage[_component_linear_index(cell, component, i)] = v; nothing)
 
-@inline siteview(site::_AxisSite, I::_SiteIndex) =
-    SiteView{eltype(site.storage),length(_site_size(site)),typeof(site),typeof(I)}(site, I)
-Base.@propagate_inbounds sitevector(site::_AxisSite, I::_SiteIndex) =
-    _static_site_type(site)(_static_map(Base.@propagate_inbounds(component -> _get_component(site, component, I)), _cell_components(site, I)))
+@inline siteview(cell::_AxisCell, I::_CellIndex) =
+    SiteView{eltype(cell.storage),length(_component_size(cell)),typeof(cell),typeof(I)}(cell, I)
+Base.@propagate_inbounds sitevector(cell::_AxisCell, I::_CellIndex) =
+    _static_cell_type(cell)(_static_map(Base.@propagate_inbounds(component -> _get_component(cell, component, I)), _cell_components(cell, I)))
 
 # One component at a time.
-Base.@propagate_inbounds _site_get(site::_AxisSite, k::Int, I) = _get_component(site, _cell_components(site, I)[k], I)
-Base.@propagate_inbounds _site_set!(site::_AxisSite, v, k::Int, I) = _set_component!(site, v, _cell_components(site, I)[k], I)
+Base.@propagate_inbounds _cell_get(cell::_AxisCell, k::Int, I) = _get_component(cell, _cell_components(cell, I)[k], I)
+Base.@propagate_inbounds _cell_set!(cell::_AxisCell, v, k::Int, I) = _set_component!(cell, v, _cell_components(cell, I)[k], I)
 
-# One store per component; the source is read at the position of the component in the site.
-@inline function Base.copyto!(q::SiteView{T,N,<:_AxisSite}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,N}
+# One store per component; the source is read at the position of the component in the cell.
+@inline function Base.copyto!(q::SiteView{T,N,<:_AxisCell}, bc::Base.Broadcast.Broadcasted{Nothing}) where {T,N}
     axes(q) == axes(bc) || Base.Broadcast.throwdm(axes(q), axes(bc))
-    source, site, I = Base.Broadcast.preprocess(q, bc), q.state, q.index
-    _static_map(_component_indices(site), _positions(_component_indices(site))) do (leading, trailing), k
-        @inbounds _site_set!(site, source[CartesianIndex(leading..., trailing...)], k, I)
+    source, cell, I = Base.Broadcast.preprocess(q, bc), q.state, q.index
+    _static_map(_component_indices(cell), _positions(_component_indices(cell))) do (leading, trailing), k
+        @inbounds _cell_set!(cell, source[CartesianIndex(leading..., trailing...)], k, I)
         nothing
     end
     return q
