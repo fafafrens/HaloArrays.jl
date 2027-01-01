@@ -280,9 +280,9 @@ cell_geometry(u::AbstractHaloArray, axes::AbstractAxis...; kwargs...) = cell_geo
 # ---- metric formulas -----------------------------------------------------------
 # The exact formulas, one method per coordinate system. Each takes the system,
 # the geometry's fields `g` (the MultiHaloArray, or one block of it) and a
-# padded-storage index `I` (CartesianIndex). They read the fields at the site
+# padded-storage index `I` (CartesianIndex). They read the fields at the cell
 # with `siteview`. The
-# fields are positional in the site vector: coordinate `d` is `q[d]`, width `d`
+# fields are positional in the cell vector: coordinate `d` is `q[d]`, width `d`
 # is `q[N + d]`, so names never enter the hot path. The spatial dimension `N`
 # is a type parameter of the collection, so every `ntuple` below unrolls.
 

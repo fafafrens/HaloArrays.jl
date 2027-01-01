@@ -17,6 +17,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Internal names only: the helpers of `sitevector` / `siteview` say *cell*
+  (`_AxisCell`, `_cell_state`, `_cell_arrays`, ...), as the rest of the source
+  does; the shape of a cell is the one `_component_size`.
 - The ideal-hydro example (`examples/hydro/`, `benchmark/ideal_hydro.jl`) keeps
   its state in one array with a leading field axis of four components, in
   place of a `MultiHaloArray` of four fields. Same kernel and same results;
