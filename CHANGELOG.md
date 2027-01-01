@@ -4,7 +4,7 @@ All notable changes to HaloArrays.jl are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.22.6] — 2027-01-01
 
 ### Added
 
@@ -17,7 +17,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `u == v` on halo arrays is 2 to 4 times faster on CPU storage (256²:
   45 → 20 µs, the time of two plain arrays): one loop over the owned cells that stops at the first
   difference, in place of Base's comparison of two views.
-
 - Internal names only: one number of a cell along the field axes is a *component* everywhere in the
   source (the site-access helpers said "entry").
 - Internal cleanup, no behaviour change: site access on a field-axis array has
@@ -36,7 +35,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dimension with a neighbour (another rank, or itself across a periodic face)
   is refused at construction. It was accepted and its ghosts were left
   unfilled or filled from ghosts; `LocalHaloArray` already refused it.
-
 - Coupled boundary conditions on fields with **leading field axes**:
   `edge_view`, `ghost_view` and `is_physical_boundary` read their `Dim` as a
   dimension of the storage, so `Dim(1)` was the component axis (an empty view)
