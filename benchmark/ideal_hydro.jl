@@ -41,7 +41,7 @@ function _ideal_hydro_mpi_state(nx, ny, halo, boundary_condition)
 end
 
 function _ideal_hydro_integrator(u; steps, cfl, gamma)
-    nx, ny = hydro_grid_size(u)
+    nx, ny = grid_size(u)
     p = (; gamma, dx=1 / nx, dy=1 / ny)
     dt = cfl * min(p.dx, p.dy) / max_signal_speed(u, gamma)
     problem = ODEProblem{true}(ideal_hydro_rhs!, u, (0.0, steps * dt), p)
@@ -69,7 +69,7 @@ end
 function _diagnose_ideal_hydro(label, make_state, gamma; comm=nothing, rank=0)
     u = make_state()
     du = similar(u)
-    nx, ny = hydro_grid_size(u)
+    nx, ny = grid_size(u)
     p = (; gamma, dx=1 / nx, dy=1 / ny)
 
     fill_pressure_bump!(u; gamma)
@@ -103,7 +103,7 @@ function _benchmark_ideal_hydro_case!(rows, name, make_state, metadata, options;
     gamma = parse(Float64, option_string(options, "gamma", "1.4"))
 
     u = make_state()
-    nx, ny = hydro_grid_size(u)
+    nx, ny = grid_size(u)
     fill_pressure_bump!(u; gamma)
     u0 = copy(u)
     initial = hydro_diagnostics(u; gamma, dx=1 / nx, dy=1 / ny)

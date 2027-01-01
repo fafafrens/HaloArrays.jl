@@ -490,13 +490,52 @@ end
 @inline _count_leaves(fields::Tuple) = _static_mapreduce(_leaf_count, +, fields)
 @inline _leaf_count(::AbstractSingleHaloArray) = 1
 @inline _leaf_count(c::AbstractHaloCollection) = n_field(c)
-@inline _component_count(a::AbstractSingleHaloArray) = prod(field_axes(a)[1]) * prod(field_axes(a)[2])
+@inline _component_count(a::AbstractSingleHaloArray) = prod(component_size(a))
 @inline _component_count(c::AbstractHaloCollection) = _static_mapreduce(_component_count, +, _fields(c))
 @inline _on_grid(f, a::AbstractSingleHaloArray) = _grid_part(f(a), field_axes(a))
 @inline _on_grid(f, c::AbstractHaloCollection) = _on_grid(f, _geometry_field(c))
+
+"""
+    grid_size(u) -> NTuple{G,Int}
+
+The number of cells of the whole domain along each direction of the grid: the
+global size without the components of a cell. On an array without field axes it
+is `size(u)`; with field axes, and on a [`MultiHaloArray`](@ref), `size(u)` also
+counts the components and `grid_size(u)` leaves them out.
+
+```julia
+u = LocalHaloArray(Float64, (64, 32), 1; leading_axes=(4,))
+size(u)             # (4, 64, 32)
+grid_size(u)        # (64, 32)
+component_size(u)   # (4,)
+```
+
+The block of a block loop and a [`CellRanges`](@ref) give the same tuple: the
+size of the domain, not of the block (that one is `size(interior_cells(s))`).
+See also [`component_size`](@ref).
+"""
+@inline grid_size(a::AbstractSingleHaloArray) = _grid_part(size(a), field_axes(a))
+@inline grid_size(c::AbstractHaloCollection) = _on_grid(size, c)
+
+"""
+    component_size(u) -> Tuple
+
+The shape of the components of one cell: the lengths of the field axes, leading
+then trailing, so `()` for an array without field axes, `(4,)` for
+`leading_axes=(4,)` and `(2, 3)` for `leading_axes=(2,), trailing_axes=(3,)`. It
+is the size of `sitevector(s, I)`, and `prod(component_size(u))` numbers are
+stored per cell.
+
+On a [`MultiHaloArray`](@ref) it is `(n,)`, with `n` the components of all its
+fields together, the first entry of `size(u)`. The block of a block loop gives
+the same tuple as its array. See also [`grid_size`](@ref), [`field_axes`](@ref).
+"""
+@inline component_size(a::AbstractSingleHaloArray) = _component_size(field_axes(a))
+@inline component_size(c::AbstractHaloCollection) = (_component_count(c),)
+@inline _component_size((leading, trailing)::Tuple{Tuple,Tuple}) = (leading..., trailing...)
 @inline interior_size(c::AbstractHaloCollection) = (_component_count(c), _on_grid(interior_size, c)...)
 @inline storage_size(c::AbstractHaloCollection)  = (_component_count(c), _on_grid(storage_size, c)...)
-@inline Base.size(c::AbstractHaloCollection) = (_component_count(c), _on_grid(size, c)...)
+@inline Base.size(c::AbstractHaloCollection) = (component_size(c)..., grid_size(c)...)
 @inline Base.axes(c::AbstractHaloCollection) = (Base.OneTo(_component_count(c)), _on_grid(axes, c)...)
 @inline Base.eachindex(c::AbstractHaloCollection) = CartesianIndices(axes(c))
 

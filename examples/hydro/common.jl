@@ -15,8 +15,6 @@ end
 # conditions are those of the grid.
 const HYDRO_COMPONENTS = (4,)
 
-hydro_grid_size(u) = size(u)[2:3]
-
 function primitive(U, gamma)
     rho = max(U[1], eps(eltype(U)))
     vx = U[2] / rho
@@ -98,7 +96,7 @@ end
 # `fill_from_global_indices!` visits every number of the storage: `I` is
 # (component, i, j).
 function fill_pressure_bump!(u; gamma=1.4)
-    nx, ny = hydro_grid_size(u)
+    nx, ny = grid_size(u)
     fill_from_global_indices!(I -> initial_hydro_state(I[2], I[3], nx, ny, gamma)[I[1]], u)
     synchronize_halo!(u)
     return u
@@ -136,7 +134,7 @@ function solve_ideal_hydro!(
         reltol=1e-5,
         abstol=1e-7,
 )
-    nx, ny = hydro_grid_size(u)
+    nx, ny = grid_size(u)
     dx = 1 / nx
     dy = 1 / ny
     dt = cfl * min(dx, dy) / max_signal_speed(u, gamma)
@@ -161,7 +159,7 @@ function solve_ideal_hydro!(
 end
 
 function run_ideal_hydro_2d!(u; gamma=1.4, cfl=0.25, steps=80, adaptive=true, reltol=1e-5, abstol=1e-7)
-    nx, ny = hydro_grid_size(u)
+    nx, ny = grid_size(u)
     dx = 1 / nx
     dy = 1 / ny
 
@@ -180,8 +178,8 @@ function print_hydro_summary(label, u, info, initial, final)
             label,
             String(info.method),
             string(info.adaptive),
-            hydro_grid_size(u)[1],
-            hydro_grid_size(u)[2],
+            grid_size(u)[1],
+            grid_size(u)[2],
             info.time,
             info.dt,
             info.steps,

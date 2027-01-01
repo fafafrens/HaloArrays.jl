@@ -201,3 +201,32 @@ field_w(s) = s.w
         @test r.converged && all(k -> interior_view(x[k]) ≈ interior_view(u[k]) ./ 2, 1:4)
     end
 end
+
+# The size of the grid and the shape of the components of a cell, apart: on
+# arrays, collections, their blocks and the ranges.
+@testset "grid_size and component_size" begin
+    make(; kw...) = LocalHaloArray(Float64, (8, 6), 1; boundary_condition=:periodic, kw...)
+    plain, lead, both = make(), make(; leading_axes=(4,)), make(; leading_axes=(2,), trailing_axes=(3,), chunks=2)
+    flat = MultiHaloArray((; a=make(), b=make()))
+    mixed = MultiHaloArray((; lead, plain))
+    nested = MultiHaloArray((; flat, mixed))
+    cases = ((plain, ()), (lead, (4,)), (both, (2, 3)), (flat, (2,)), (mixed, (5,)), (nested, (7,)))
+    @testset "$(summary(x))" for (x, components) in cases
+        @test @inferred(grid_size(x)) == (8, 6)
+        @test @inferred(component_size(x)) == components
+        @test grid_size(CellRanges(x)) == (8, 6)
+        foreach_block(x) do s
+            @test grid_size(s) == (8, 6)                      # the domain, also on a chunk
+            @test @inferred(component_size(s)) == components
+        end
+    end
+    @test size(lead) == (component_size(lead)..., grid_size(lead)...)
+    @test size(mixed) == (component_size(mixed)..., grid_size(mixed)...)
+    foreach_block(both) do s
+        @test size(sitevector(s, first(interior_cells(s)))) == component_size(s)
+    end
+    topo = CartesianTopology(MPI.COMM_WORLD, (0, 0); periodic=(true, true))
+    h = HaloArray(Float64, (8, 6), 1, topo; leading_axes=(4,), boundary_condition=:periodic)
+    @test grid_size(h) == (8, 6) .* Tuple(topo.dims)
+    @test component_size(h) == (4,)
+end

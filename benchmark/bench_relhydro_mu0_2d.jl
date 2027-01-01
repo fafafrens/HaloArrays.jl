@@ -81,7 +81,7 @@ function step!(rhs!, u, u1, du, dx, dy, dt)
 end
 
 function fill_ic!(u)
-    nx, ny = size(u.E)
+    nx, ny = grid_size(u)
     fill_from_global_indices!(_ -> 0.0, u.Mx)
     fill_from_global_indices!(_ -> 0.0, u.My)
     fill_from_global_indices!(u.E) do I              # at-rest hot spot ⇒ E = 3p = 3aT⁴

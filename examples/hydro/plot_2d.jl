@@ -31,7 +31,7 @@ function density_snapshot(u)
 end
 
 function pressure_snapshot(u; gamma=1.4)
-    pressure = Matrix{Float64}(undef, hydro_grid_size(u))
+    pressure = Matrix{Float64}(undef, grid_size(u))
 
     foreach_block(u) do s
         @inbounds for I in interior_cells(s)

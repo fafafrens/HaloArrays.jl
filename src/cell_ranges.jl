@@ -63,15 +63,14 @@ end
 
 # The cells of a collection are those of its fields, which share the grid.
 CellRanges(c::AbstractHaloCollection) = CellRanges(_geometry_field(c))
-# The cells of the whole domain per grid dimension (field axes left out).
-@inline _grid_size(u::AbstractSingleHaloArray) = _grid_part(size(u), field_axes(u))
+@inline grid_size(cells::CellRanges) = cells.global_size
 # A single array: its owned cells on the grid (field axes left out) and where
 # they sit in the global domain.
 function CellRanges(u::AbstractSingleHaloArray)
     indices = CartesianIndices(_spatial_interior_range(u))
     origin = _grid_part(_block_origin(u), field_axes(u))
     global_offset = map(-, origin, Tuple(first(indices)))
-    return CellRanges(indices, halo_width(u), global_offset, _grid_size(u))
+    return CellRanges(indices, halo_width(u), global_offset, grid_size(u))
 end
 
 """

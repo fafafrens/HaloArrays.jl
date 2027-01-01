@@ -25,6 +25,7 @@ Inside the kernel, with `I` a storage index from the block's own ranges:
 | `global_index(b, I)` | the global position of a cell |
 | `eltype(b)` | the element type of the cells (the common type of the fields of a collection) |
 | `field_axes(b)` | the lengths of the field axes of the array, `(leading, trailing)`; a component is then `b[m, I]` or `b[I, m]`. A field of a collection has its own: `field_axes(b.name)` |
+| `grid_size(b)`, `component_size(b)` | the cells of the whole domain per direction, and the shape of the components of a cell (the size of `sitevector(b, I)`) |
 | `parent(b)` | the storage itself |
 | `interior_cell_window(b[, color])` | the ranges of the block set up for a launched (GPU) kernel; the ranges above are indexed there, `face_pairs(b, dim)[J]` |
 | `CellRanges(b)` | the ranges themselves |
@@ -48,6 +49,16 @@ end
 # per field, under the field names, and hands each field its own.
 HaloBlock(storage, cells::CellRanges, field_axes=((), ())) = HaloBlock{typeof(storage),typeof(cells),field_axes}(storage, cells)
 @inline field_axes(::HaloBlock{S,C,Axes}) where {S,C,Axes} = Axes
+@inline grid_size(b::HaloBlock) = grid_size(_cells(b))
+# One array: the lengths of its field axes. A collection: the components of
+# all its fields, counted.
+@inline component_size(b::HaloBlock{<:DenseArray}) = _component_size(field_axes(b))
+@inline component_size(b::HaloBlock{<:_FieldStorages}) = (_stored_components(_storage(b), field_axes(b)),)
+@inline _stored_components(::DenseArray, axes::Tuple{Tuple,Tuple}) = prod(_component_size(axes))
+@inline _stored_components(fields::_FieldStorages, axes) =
+    sum(map(_stored_components, Tuple(fields), _axes_per_field(fields, axes)))
+@inline _axes_per_field(fields, axes::Tuple) = map(_ -> axes, Tuple(fields))      # no field has field axes
+@inline _axes_per_field(fields, axes::NamedTuple) = Tuple(axes)
 # the block of other storage laid out like `b`
 @inline _like(b::HaloBlock, storage) = HaloBlock(storage, _cells(b), field_axes(b))
 
