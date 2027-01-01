@@ -307,3 +307,21 @@ end
         @test sum(u) ≈ sum(r) && gather_haloarray(u) == interior_view(r)
     end
 end
+
+# A block narrower than the halo cannot feed its neighbour: refused at
+# construction along every dimension that is exchanged, accepted along the
+# others (a wall, or a dimension without ghosts).
+@testset "a HaloArray block narrower than its halo" begin
+    comm = MPI.COMM_WORLD
+    periodic_x = CartesianTopology(comm, (1, 1); periodic=(true, false))
+    @test_throws ArgumentError HaloArray(Float64, (1, 4), 2, periodic_x; boundary_condition=((:periodic, :periodic), (:repeating, :repeating)))
+    @test_throws ArgumentError HaloArray(Float64, (0, 4), 2, periodic_x; boundary_condition=((:periodic, :periodic), (:repeating, :repeating)))
+    @test_throws ArgumentError HaloArray(Float64, (1, 4), 2, periodic_x; leading_axes=(3,), boundary_condition=((:periodic, :periodic), (:repeating, :repeating)))
+    u = HaloArray(Float64, (2, 4), 2, periodic_x; boundary_condition=((:periodic, :periodic), (:repeating, :repeating)))
+    @test interior_size(u) == (2, 4)                                   # as wide as the halo: accepted
+    u = HaloArray(Float64, (1, 4), (0, 2), periodic_x; boundary_condition=((:periodic, :periodic), (:repeating, :repeating)))
+    @test interior_size(u) == (1, 4)                                   # no ghosts along x
+    walls = CartesianTopology(comm, (1, 1); periodic=(false, false))
+    @test_throws ArgumentError synchronize_halo!(HaloArray(Float64, (1, 4), 2, walls; boundary_condition=:reflecting))   # a wall: the rule's own check, at the fill
+    @test interior_size(HaloArray(Float64, (1, 4), 2, walls; boundary_condition=:noboundary)) == (1, 4)
+end

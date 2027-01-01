@@ -81,12 +81,28 @@ function _haloarray(data::AbstractArray{T,N}, halo::Tuple, field_axes, topology:
     recv_bufs = make_face_buffers(ghost_view, data, storage_widths)
     send_bufs = make_face_buffers(edge_view, data, storage_widths)
     validate_boundary_condition(topology, bc)
+    _check_exchange_extent(_grid_part(size(data), field_axes), halo, _grid_part(topology.neighbors, field_axes))
     _check_chunk_rows(loop, size(data), halo, field_axes)
     _check_chunk_storage(loop, data)
     comm_state = HaloCommState(N)
     HaloArray{T,N,typeof(data),halo,field_axes,typeof(recv_bufs),typeof(bc),
               typeof(topology),typeof(comm_state),typeof(loop)}(
         data, topology, comm_state, recv_bufs, send_bufs, bc, loop)
+end
+
+# A ghost slab filled by the exchange is a copy of the neighbour's interior
+# edge, as wide as the halo: a block with fewer cells than that along an
+# exchanged dimension would send its own ghosts. Refused here, as
+# `_check_periodic_extent` does on one block.
+function _check_exchange_extent(fullsize::NTuple{G,Int}, widths::NTuple{G,Int}, neighbors::NTuple{G,Any}) where {G}
+    for d in 1:G
+        any(!=(MPI.PROC_NULL), neighbors[d]) || continue
+        interior = fullsize[d] - 2widths[d]
+        interior >= widths[d] || throw(ArgumentError(
+            "the block has $interior cells along dimension $d, fewer than the halo width $(widths[d]) " *
+            "its neighbour reads: use larger blocks or fewer ranks along that dimension"))
+    end
+    return nothing
 end
 
 # Same layout, topology and widths as `u`, around other storage.
