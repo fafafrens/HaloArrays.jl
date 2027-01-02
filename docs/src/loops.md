@@ -554,6 +554,7 @@ launch. Other devices were not measured.
 | all fields of a collection at one cell | `sitevector(s, I)` to read, `siteview(s, I)` to write |
 | a sum or norm that reads neighbours or several fields | `mapreduce_block` |
 | a profile or a plane: one value per slice of the grid | `mapreduce_slices(f, op, u; dims)` |
+| the same for the cells of this rank, kept on the device for a next kernel | `mapreduce_local_slices!(out, f, op, u; dims)` |
 | a generator or a scratch buffer of the block | `PerBlock(f, u)`, passed after the arrays |
 | metric factors | pass the `CellGeometry` to the same call: `cell_volume(gb, I)`, `face_area(gb, d, I)` |
 | nearest-neighbour stencil on a GPU | `interior_cell_window(s)` with `cell_linear_index` and `cell_strides` |

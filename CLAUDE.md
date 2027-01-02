@@ -23,7 +23,7 @@ src/boundary.jl              boundary conditions as per-cell rules bc(u, k)
 src/halo_exchange.jl         synchronize_halo!, halo_exchange!, split start/finish
 src/cell_ranges.jl, face_ranges.jl                    CellRanges: the cells and faces of a block
 src/block.jl                 HaloBlock, foreach_block, mapreduce_block: one kernel per block
-src/mapreduce_slices.jl      mapreduce_slices: a reduction that keeps some directions (profiles, planes)
+src/mapreduce_slices.jl      mapreduce_slices: a reduction that keeps some directions (profiles, planes); mapreduce_local_slices!: this rank's slices, on the device
 src/cell_kernel_windows.jl    the same ranges in launched kernels: one colour, linear indices
 src/interior_broadcast*.jl   broadcast over the interior
 src/reduction.jl             global reductions (no `dims=`)
@@ -227,7 +227,7 @@ On a block `s`: `interior_cells(s[, color])`, `face_pairs(s, dim[, color])`,
 `siteview(d, I)`, `s.field`, `global_index(s, I)`, `eltype(s)`, `interior_view(s)`,
 `interior_cell_window(s)`. `mapreduce_block(f, op, arrays...)` is the global
 reduction, `mapreduce_slices(f, op, arrays...; dims)` the one that keeps some
-directions (`f(s, I)` per cell; a plain array of the global size along `dims`); a `CellGeometry` argument arrives as the geometry of the block
+directions (`f(s, I)` per cell; a plain array of the global size along `dims`), `mapreduce_local_slices!(out, f, op, arrays...; dims)` its building block (the cells of this rank; `out` plain numbers, components first, on the device, no MPI); a `CellGeometry` argument arrives as the geometry of the block
 (`cell_volume(gb, I)`); a `PerBlock(b -> MersenneTwister(seed + b), u)` after
 the arrays gives each kernel the value of its block (generators, scratch buffers).
 

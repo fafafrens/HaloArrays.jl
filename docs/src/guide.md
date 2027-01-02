@@ -629,6 +629,23 @@ on device storage, where only the result is copied to the host. In a loop of
 measurements, make the result once and call `mapreduce_slices!(out, f, op, u; dims)`.
 Any operator other than `+` needs `init`.
 
+When the slices are only a step, not the answer, use the building block
+[`mapreduce_local_slices!`](@ref): it reduces the cells of **this rank** into
+an array of numbers the caller made, with the numbers of a value along the
+first dimensions, and the array lives where the storage lives. On a GPU
+nothing comes to the host and no rank waits for another:
+
+```julia
+f(s, I) = (v = sitevector(s, I); push(v, sum(abs2, v)))      # 5 numbers per cell
+nx, ny, nz = interior_size(U[1])                              # the cells of this rank
+planes = similar(parent(U[1]), Float32, 5, nx, ny)            # made once; a device array on a GPU
+mapreduce_local_slices!(planes, f, +, U; dims=(1, 2))         # planes[c, x, y], summed over z
+# a second kernel on `planes`, then only its small result is joined across the ranks
+```
+
+Its result is final when the domain is split only along kept directions;
+split along a removed one, each rank holds the share of its own cells.
+
 On a device, build a long result with one `SVector(ntuple(c -> ..., Val(n)))`:
 splatting tuples into the constructor (`SVector(a..., b, modes...)`) does not
 compile in a kernel. Many observables that separate (a few Fourier modes of a

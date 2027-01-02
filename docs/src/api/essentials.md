@@ -51,7 +51,9 @@ common API isn't buried among the advanced kernel and threading internals.
 - [`mapreduce_block`](@ref) — the same with a result, reduced over the whole
   domain (chunks and MPI ranks)
 - [`mapreduce_slices`](@ref) — a reduction that keeps some directions: a
-  profile or a plane of the whole domain as a plain array, without a gather
+  profile or a plane of the whole domain as a plain array, without a gather;
+  [`mapreduce_local_slices!`](@ref) is its building block, the slices of this
+  rank in an array that stays on the device
 - [`PerBlock`](@ref) — one value per block (a random number generator, a
   scratch buffer), handed to the kernel of that block
 - [`interior_cells`](@ref) — the cells a block owns, all or one checkerboard

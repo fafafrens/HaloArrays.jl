@@ -134,6 +134,122 @@ function _reduce_slices!(out, f::F, op::OP, arrays, ref, kept, init, ::AbstractA
     return out
 end
 
+# ---- the slices of this rank ----------------------------------------------
+
+# The shape a value of `f` takes in the result: a number takes no dimension,
+# a static array its own.
+_value_shape(::Type{<:Number}) = ()
+_value_shape(::Type{V}) where {V<:StaticArray} = size(V)
+_value_shape(::Type{V}) where {V} = throw(ArgumentError(
+    "mapreduce_local_slices!: `f` returns a $V; the result holds numbers, so `f` returns a number or a static array of numbers"))
+
+# One slice is stored once, component by component: the total is converted to
+# the element type of the result here and nowhere else.
+@inline function _store_slice!(out, slice::Tuple, total)
+    for c in CartesianIndices(map(Base.OneTo, _value_shape(typeof(total))))
+        @inbounds out[Tuple(c)..., slice...] = total[c]
+    end
+    return nothing
+end
+
+"""
+    mapreduce_local_slices!(out, f, op, arrays...; dims, init) -> out
+
+The building block of [`mapreduce_slices`](@ref): reduce `f` over the cells
+**this rank** owns, keeping the grid directions `dims`, into `out`. No rank
+talks to another, and `out` lives where the storage lives, so on a GPU the
+result stays on the device for the next kernel.
+
+`f(s, I)` and `op` are those of [`mapreduce_slices`](@ref), with the same cell
+index `I`: `f` returns a number or a static array of numbers. `out` is a plain
+array of numbers, made once by the caller:
+
+```julia
+f(s, I) = (v = sitevector(s, I); push(v, sum(abs2, v)))     # 5 numbers per cell
+nx, ny, nz = interior_size(U[1])                             # the cells of this rank
+out = similar(parent(U[1]), Float32, 5, nx, ny)              # an Array, or a device array
+mapreduce_local_slices!(out, f, +, U; dims=(1, 2))           # out[c, x, y]: summed over z
+```
+
+- **Size.** The size of the value of `f` (nothing for a number), then the
+  cells of this rank along `dims`, in the order of `dims`. The slices are those
+  of the rank's whole block, in the order of its cells, whatever its chunks.
+- **Overwritten.** `out` holds the reduction and nothing of what it held.
+- **Accumulation.** A slice is accumulated in the type of the value of `f`
+  (of `op` on it, and of `init` when there is one: `init = zero(SVector{5,Float64})`
+  sums `Float32` cells in `Float64`) and converted to `eltype(out)` once, when
+  it is stored. `init` must leave `op` unchanged; only `+` has a default.
+- **Where.** `out` and the storage are both host arrays or both device arrays.
+  On a device the call returns when the device has finished.
+
+The result is final when the domain is split across ranks only along kept
+directions: every slice then lies on one rank. Split along a removed direction,
+each rank holds the part of its own cells, to be combined across the ranks
+sharing a slice. The global position of the slices is that of the rank's
+cells (`eachindex(u)` of an MPI array).
+
+With chunks on threads each chunk fills slices of its own (they are cut along
+the last kept direction), so nothing is shared and any `op` is safe.
+"""
+function mapreduce_local_slices!(out::AbstractArray, f::F, op::OP, u::_BlockArgument, others::Vararg{_LoopArgument,M};
+                                 dims, init=_NoInit()) where {F,OP,M}
+    arrays = (u, others...)
+    ref = _geometry_field(_checked_block_reference(arrays))
+    kept = _kept_dims(dims, _spatial_ndims(ref))
+    value = _slice_value_type(f, _blocks(arrays, ref, 1))
+    expected = (_value_shape(value)..., _kept(size(_owned_cells(CellRanges(ref))), kept)...)
+    size(out) == expected || throw(DimensionMismatch(
+        "mapreduce_local_slices!: the result has size $(size(out)); the values of `f` and the cells of this rank along dims = $kept give $expected"))
+    start = _slice_init(init, op, _slice_eltype(op, init, value))
+    _local_slices!(out, f, op, arrays, ref, kept, start, parent(ref))
+    return out
+end
+
+_local_slices!(out, f, op, arrays, ref, kept, start, storage) = throw(ArgumentError(
+    "mapreduce_local_slices!: the result is a $(typeof(out)) and the storage a $(typeof(storage)); both live on the host or both on the device"))
+
+# Host storage: every slice is accumulated in a local variable over its cells
+# along the removed directions (the first of them innermost) and stored once.
+# The chunks share the slices out along the last kept direction.
+function _local_slices!(out::AbstractArray, f::F, op::OP, arrays, ref, kept, start, ::Array) where {F,OP}
+    N = _spatial_ndims(ref)
+    removed = filter(d -> !(d in kept), ntuple(identity, N))
+    order = (kept..., removed...)                                    # a cell is (slice..., position along the removed)
+    place = ntuple(d -> findfirst(==(d), order), N)
+    return _local_slices!(out, f, op, arrays, ref, start, Val(length(kept)), Val(place))     # the loop nest is known from here
+end
+function _local_slices!(out, f::F, op::OP, arrays, ref, start, ::Val{K}, place::Val{P}) where {F,OP,K,P}
+    cells = _owned_cells(CellRanges(ref))
+    extent = map(p -> size(cells)[findfirst(==(p), P)], ntuple(identity, length(P)))      # sizes in (slice..., removed...) order
+    slices = CartesianIndices(ntuple(i -> extent[i], Val(K)))
+    along = CartesianIndices(ntuple(i -> extent[K + i], Val(length(P) - K)))
+    loop = ref.loop
+    _foreach_chunk(loop) do b
+        _fill_slices!(out, f, op, start, _blocks(arrays, ref, b), Tuple(first(cells)), place,
+                      _slice_chunk(slices, b, loop.count), along)
+    end
+    return out
+end
+
+# The slices of chunk `b` of `n`: cut along their last direction; one slice in
+# all (`dims = ()`) goes to the first chunk.
+_slice_chunk(slices::CartesianIndices{0}, b, n) = b == 1 ? (first(slices),) : ()
+_slice_chunk(slices::CartesianIndices, b, n) =
+    CartesianIndices((Base.front(slices.indices)..., _chunk_rows(last(slices.indices), b, n)))
+
+function _fill_slices!(out, f::F, op::OP, start, blocks::Tuple, first::NTuple{N,Int}, ::Val{place}, slices, along) where {F,OP,N,place}
+    @inbounds for J in slices
+        total = start
+        for K in along
+            position = (Tuple(J)..., Tuple(K)...)
+            I = CartesianIndex(ntuple(d -> first[d] + position[place[d]] - 1, Val(N)))
+            total = op(total, f(blocks..., I))
+        end
+        _store_slice!(out, Tuple(J), total)
+    end
+    return nothing
+end
+
 # Across the ranks: numbers with an operator of MPI are reduced in place, and
 # so is a sum of static arrays of such numbers, which is the sum of their
 # numbers (`min`/`max` of two static arrays compare them whole, so they are
