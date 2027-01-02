@@ -43,6 +43,17 @@ using StaticArrays
         start = (-Inf, map(_ -> 0, size(u)))
         @test mapreduce_slices(where_max, larger, u; dims=(), init=start)[][1] == mapreduce_slices(where_max, larger, ref; dims=(), init=start)[][1]
         @test first.(mapreduce_slices(where_max, larger, u; dims=1, init=start)) == first.(mapreduce_slices(where_max, larger, ref; dims=1, init=start))
+        # the slices of this rank: its part of the global result when every split
+        # direction is kept, a partial sum to add across the ranks otherwise
+        owned = eachindex(u).indices
+        part = zeros(2, length(owned[1]), length(owned[2]))
+        mapreduce_local_slices!(part, obs, +, u; dims=(1, 2))              # the topology is not split along 3
+        whole = reinterpret(reshape, Float64, mapreduce_slices(obs, +, ref; dims=(1, 2)))
+        @test part ≈ whole[:, owned[1], owned[2]]
+        partial = zeros(length(owned[3]))
+        mapreduce_local_slices!(partial, value, +, u; dims=3)              # split along 1 and 2: every rank has a share
+        total = zeros(size(u, 3)); total[owned[3]] .= partial
+        @test MPI.Allreduce!(total, +, comm) ≈ mapreduce_slices(value, +, ref; dims=3)
         # what cannot cross the ranks is refused, the same on every rank
         @test_throws ArgumentError mapreduce_slices!(zeros(BigFloat, size(u, 1)), value, +, u; dims=1)
     end

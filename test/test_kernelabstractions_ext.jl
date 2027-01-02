@@ -387,6 +387,35 @@ end
     end
 end
 
+# `mapreduce_local_slices!` on device storage: the result is a device array.
+@testset "KernelAbstractions extension: mapreduce_local_slices!" begin
+    h = LocalHaloArray(Float32, (12, 10, 8), 1; boundary_condition=:periodic)
+    fill_from_global_indices!(I -> (I[1] + 10 * I[2] + 100 * I[3]) / 64, h)
+    synchronize_halo!(h)
+    g = Adapt.adapt(JLArray, h)
+    obs(s, I) = @inbounds SVector(s[I], s[I] * s[I], s[I] * s[I + unit_vector(s, 2)])
+    value(s, I) = @inbounds s[I]
+    for dims in (1, 2, 3, (1, 2), (3, 1), (2, 3), (1, 2, 3), ())             # one launch, or planes on the device in between
+        kept = map(d -> size(h, d), Tuple(dims))
+        out = JLArray(fill(NaN32, 3, kept...))
+        @test mapreduce_local_slices!(out, obs, +, g; dims) === out
+        @test Array(out) ≈ mapreduce_local_slices!(zeros(Float32, 3, kept...), obs, +, h; dims)
+        one = JLArray(fill(NaN32, kept...))
+        @test Array(mapreduce_local_slices!(one, value, max, g; dims, init=-Inf32)) ==
+              mapreduce_local_slices!(zeros(Float32, kept...), value, max, h; dims, init=-Inf32)
+    end
+    c = MultiHaloArray(LocalHaloArray, Float32, (12, 10, 8), 1; fields=(:a, :b, :c, :d), boundary_condition=:periodic)
+    fill_from_global_indices!(I -> (I[1], I[2], I[3], 1) ./ 8, c)
+    moments(s, I) = (v = sitevector(s, I); push(v, sum(abs2, v)))
+    plane = JLArray(zeros(Float32, 5, 12, 10))
+    mapreduce_local_slices!(plane, moments, +, Adapt.adapt(JLArray, c); dims=(1, 2))
+    @test Array(plane) ≈ mapreduce_local_slices!(zeros(Float32, 5, 12, 10), moments, +, c; dims=(1, 2))
+    @test Array(sum(plane; dims=3)) ≈ sum(Array(plane); dims=3)              # the next step stays on the device
+    # the result lives where the storage lives
+    @test_throws ArgumentError mapreduce_local_slices!(zeros(Float32, 12), value, +, g; dims=1)
+    @test_throws ArgumentError mapreduce_local_slices!(JLArray(zeros(Float32, 12)), value, +, h; dims=1)
+end
+
 # `mapreduce_slices` on device storage: one launch per block, the result on the host.
 _slice_modes(g, table) = mapreduce_slices(+, g; dims=1) do s, I
     y = global_index(s, I)[2]

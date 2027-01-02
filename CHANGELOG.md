@@ -8,6 +8,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mapreduce_local_slices!(out, f, op, arrays...; dims, init)`: the building
+  block of `mapreduce_slices`. It reduces the cells of this rank, keeping the
+  directions `dims`, into an array of numbers made by the caller: the numbers
+  of a value of `f` along the first dimensions, then the cells of the rank
+  along `dims`. The array lives where the storage lives and is overwritten; no
+  rank talks to another. On a GPU the slices stay on the device for a next
+  kernel, and only a small result has to cross the ranks. A slice is
+  accumulated in a local variable and stored once: a plane of five sums at
+  256×256×128 takes 4.4 ms on the host (`mapreduce_slices!`: 8.4 ms) and
+  0.20 ms on Metal (0.34 ms, with 1.3 MB allocated per call against 3 kB).
 - `grid_size(u)` and `component_size(u)`: the cells of the whole domain per
   direction of the grid, and the shape of the components of one cell (the
   lengths of the field axes, leading then trailing; the size of

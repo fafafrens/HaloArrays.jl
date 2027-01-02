@@ -84,4 +84,56 @@ _slices_into!(out, u, d) = (mapreduce_slices!(out, _cellvalue, +, u; dims=d); no
         t = mapreduce_slices((s, I) -> sitevector(s, I), +, f; dims=2)     # dims counts grid dimensions
         @test t == [SVector{3}(ntuple(m -> 6.0 * m + 10 * sum(1:6), 3)) for _ in 1:5]
     end
+
+    # `mapreduce_local_slices!`: the cells of this rank into a plain array of
+    # numbers, the components of a value first. On one rank the slices are those
+    # of the whole domain, so `mapreduce_slices` is the reference.
+    @testset "mapreduce_local_slices! (chunks = $chunks, $(nameof(typeof(backend))))" for (chunks, backend) in
+            ((1, SerialBackend()), (3, SerialBackend()), (3, ThreadsBackend()), (8, ThreadsBackend()))
+        u = LocalHaloArray(Float64, (12, 10, 8), 1; boundary_condition=:periodic, chunks, thread_backend=backend)
+        fill_from_global_indices!(I -> I[1] + 10.0 * I[2] + 100.0 * I[3] + 0.5, u)
+        synchronize_halo!(u)
+        obs(s, I) = (v = s[I]; SVector(v, v * v, v * s[I + unit_vector(s, 2)]))
+        for dims in (1, 2, 3, (1, 2), (3, 1), (2, 3), (1, 2, 3), ())
+            kept = map(d -> size(u, d), Tuple(dims))
+            out = fill(NaN, 3, kept...)                                   # overwritten
+            @test mapreduce_local_slices!(out, obs, +, u; dims) === out
+            @test reinterpret(reshape, SVector{3,Float64}, out) ≈ mapreduce_slices(obs, +, u; dims)
+            one = fill(NaN, kept...)                                      # a number adds no dimension
+            @test mapreduce_local_slices!(one, _cellvalue, +, u; dims) ≈ mapreduce_slices(_cellvalue, +, u; dims)
+            @test mapreduce_local_slices!(one, _cellvalue, max, u; dims, init=-Inf) == mapreduce_slices(_cellvalue, max, u; dims, init=-Inf)
+        end
+        tensor = zeros(2, 2, 12)                                          # a static matrix keeps its shape
+        mapreduce_local_slices!(tensor, (s, I) -> SMatrix{2,2}(1.0, 2.0, 3.0, s[I]), +, u; dims=1)
+        @test tensor[:, :, 4] ≈ [80.0 240.0; 160.0 sum(interior_view(u)[4, :, :])]
+    end
+
+    @testset "mapreduce_local_slices!: types, collections, refusals" begin
+        u = LocalHaloArray(Float32, (12, 10, 8), 1; boundary_condition=:periodic)
+        fill!(u, 0.1f0)
+        # accumulated in the type of the value (here of `init`), converted when stored
+        wide = zeros(Float64, 12)
+        mapreduce_local_slices!(wide, _cellvalue, +, u; dims=1, init=0.0)
+        narrow = zeros(Float32, 12)
+        mapreduce_local_slices!(narrow, _cellvalue, +, u; dims=1)
+        @test wide ≈ fill(80 * Float64(0.1f0), 12) && wide != narrow && narrow ≈ wide
+        counts = zeros(Int, 8)
+        @test mapreduce_local_slices!(counts, (s, I) -> s[I] > 0, +, u; dims=3) == fill(120, 8)
+
+        c = MultiHaloArray(LocalHaloArray, Float32, (16, 12), 1; fields=(:a, :b), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> (I[1], 2 * I[2]), c)
+        out = zeros(Float32, 2, 16)
+        mapreduce_local_slices!(out, (s, I) -> sitevector(s, I), +, c; dims=1)
+        @test out == [m == 1 ? 12f0 * i : 2f0 * sum(1:12) for m in 1:2, i in 1:16]
+        f = LocalHaloArray(Float64, (6, 5), 1; leading_axes=(3,), boundary_condition=:periodic)
+        fill_from_global_indices!(I -> I[1] + 10 * I[2], f)
+        axis = zeros(3, 5)
+        mapreduce_local_slices!(axis, (s, I) -> sitevector(s, I), +, f; dims=2)
+        @test axis == [6.0 * m + 10 * sum(1:6) for m in 1:3, _ in 1:5]
+
+        @test_throws DimensionMismatch mapreduce_local_slices!(zeros(12), (s, I) -> SVector(s[I], s[I]), +, u; dims=1)   # the components are missing
+        @test_throws DimensionMismatch mapreduce_local_slices!(zeros(10), _cellvalue, +, u; dims=1)
+        @test_throws ArgumentError mapreduce_local_slices!(zeros(12), _cellvalue, max, u; dims=1)                       # no neutral element
+        @test_throws ArgumentError mapreduce_local_slices!(zeros(12), (s, I) -> (s[I], 1), +, u; dims=1)                 # not numbers
+    end
 end

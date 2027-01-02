@@ -184,15 +184,20 @@ end
 # folds what is left of the removed directions, and only the kept directions
 # of the block come to the host. So a `Float32` accumulator adds one line of
 # cells, and the last sums are done in the element type of the result.
-@kernel function _slices_kernel!(plane, f, op, start, blocks, first::NTuple{N,Int}, count::Int, ::Val{R}) where {N,R}
+@kernel function _slices_kernel!(plane, f, op, start, blocks, first::NTuple{N,Int}, count::Int, ::Val{R}, kept) where {N,R}
     J = @index(Global, NTuple)
     acc = start
     for k in 1:count
         I = CartesianIndex(ntuple(d -> first[d] + (d == R ? k : J[d]) - 1, Val(N)))
         @inbounds acc = op(acc, f(blocks..., I))
     end
-    @inbounds plane[J...] = acc
+    _store!(plane, J, acc, kept)
 end
+# A plane on the way keeps the values as they are; the result of
+# `mapreduce_local_slices!` takes the numbers of a value along its first
+# dimensions and the kept directions after them.
+@inline _store!(plane, J, acc, ::Nothing) = (@inbounds plane[J...] = acc; nothing)
+@inline _store!(out, J, acc, kept::Tuple) = HaloArrays._store_slice!(out, map(d -> J[d], kept), acc)
 
 # What is left of the removed directions is folded by the same launch, one
 # direction at a time, reading the plane in place of the cells. Not the device's
@@ -200,7 +205,7 @@ end
 # elements above 256 bytes (65 `Float32`).
 function _fold_direction(x::AbstractGPUArray{T,N}, op::OP, start::T, R::Int) where {T,N,OP}
     folded = similar(x, T, ntuple(d -> d == R ? 1 : size(x, d), N))
-    _slices_kernel!(KA.get_backend(x))(folded, getindex, op, start, (x,), ntuple(one, N), size(x, R), Val(R);
+    _slices_kernel!(KA.get_backend(x))(folded, getindex, op, start, (x,), ntuple(one, N), size(x, R), Val(R), nothing;
                                        ndrange=size(folded))
     return folded
 end
@@ -216,7 +221,7 @@ function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, init, 
     R = isempty(removed) ? 0 : last(removed)                          # the direction the kernel loops over
     plane = similar(storage, T, ntuple(d -> d == R ? 1 : size(cells, d), N))
     backend = KA.get_backend(storage)
-    _slices_kernel!(backend)(plane, f, op, first_value, blocks, Tuple(first(cells)), R == 0 ? 1 : size(cells, R), Val(R);
+    _slices_kernel!(backend)(plane, f, op, first_value, blocks, Tuple(first(cells)), R == 0 ? 1 : size(cells, R), Val(R), nothing;
                              ndrange=size(plane))
     slices = Array(foldl((x, d) -> _fold_direction(x, op, first_value, d), filter(!=(R), removed); init=plane))
     origin = first(cells)
@@ -225,6 +230,35 @@ function HaloArrays._reduce_slices!(out, f::F, op::OP, arrays, ref, kept, init, 
         @inbounds out[G] = op(out[G], slices[J])
     end
     return out
+end
+
+# `mapreduce_local_slices!` on device storage: the result is a device array and
+# nothing comes to the host. One launch reduces the cells along the last
+# removed direction; with more than one removed, the planes in between are
+# device arrays of the values and the last launch stores into `out`.
+function HaloArrays._local_slices!(out::AbstractGPUArray, f::F, op::OP, arrays, ref, kept, start, storage::AbstractGPUArray) where {F,OP}
+    blocks = HaloArrays._blocks(arrays, ref, 1)                       # a device array is one chunk
+    cells = HaloArrays.interior_cells(first(blocks))
+    removed = filter(d -> !(d in kept), ntuple(identity, ndims(cells)))
+    backend = KA.get_backend(storage)
+    _reduce_along!(out, f, op, start, blocks, Tuple(first(cells)), size(cells), removed, kept, backend)
+    _synchronize(backend)                                             # the call returns when the device has finished
+    return out
+end
+HaloArrays._local_slices!(out::AbstractGPUArray, f, op, arrays, ref, kept, start, storage::Array) =
+    throw(ArgumentError("mapreduce_local_slices!: the result is a device array and the storage a host array; both live on the host or both on the device"))
+
+# Nothing removed: every cell is its own slice.
+_reduce_along!(out, f, op, start, blocks, first, extent, ::Tuple{}, kept, backend) =
+    _slices_kernel!(backend)(out, f, op, start, blocks, first, 1, Val(0), kept; ndrange=extent)
+function _reduce_along!(out, f::F, op::OP, start, blocks, first, extent, removed::Tuple, kept, backend) where {F,OP}
+    R = last(removed)
+    reduced = Base.setindex(extent, 1, R)
+    launch = _slices_kernel!(backend)
+    length(removed) == 1 && return launch(out, f, op, start, blocks, first, extent[R], Val(R), kept; ndrange=reduced)
+    plane = similar(out, typeof(start), reduced)
+    launch(plane, f, op, start, blocks, first, extent[R], Val(R), nothing; ndrange=reduced)
+    return _reduce_along!(out, getindex, op, start, (plane,), map(one, first), reduced, Base.front(removed), kept, backend)
 end
 
 end
