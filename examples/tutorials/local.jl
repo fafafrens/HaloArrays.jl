@@ -8,9 +8,9 @@
 #   2. Boundary conditions
 #   3. Stencil loops                  (foreach_block; storage and ranges underneath)
 #   4. Worked example: 1-D heat equation
-#   5. Multiple fields                (MultiHaloArray, sitevector / siteview)
+#   5. Multiple fields                (MultiHaloArray: named fields on one grid)
 #   6. Threads on one array           (chunks=, thread_backend=)
-#   7. Several components per cell    (static cells)
+#   7. Several components per cell    (a field axis with sitevector / siteview, static cells)
 # ============================================================
 
 using HaloArrays
@@ -196,20 +196,22 @@ run_heat_1d()
 # fields by name (state.rho), synchronize all of them in one call, and
 # broadcast across all of them at once.
 #
-# In a block loop the block of a collection holds every field.  sitevector(s, I)
-# reads all fields at cell I as a static vector (a copy), siteview(d, I) is the
-# writable view of the same cell, and s.rho is the block of one field.
+# In a block loop the block of a collection holds every field: s.rho is the
+# block of one field, eachfield(s) all of them in order.  A kernel works on
+# the fields one at a time, each like a single array.  (Components that are
+# used TOGETHER at a cell go into one array instead: section 7.)
 
 section("5 — Multi-field arrays (MultiHaloArray)")
 
-# One upwind step for every field at once (speed a > 0, c = a dt / dx).
+# One upwind step of every field (speed a > 0, c = a dt / dx).
 function upwind_step!(next, state, c)
     synchronize_halo!(state)            # refreshes rho AND phi at once
     foreach_block(next, state) do d, s
         e = unit_vector(s, 1)
-        for I in interior_cells(s)
-            q = sitevector(s, I)                          # (rho, phi) at this cell
-            siteview(d, I) .= q .- c .* (q .- sitevector(s, I - e))
+        foreach(eachfield(d), eachfield(s)) do dq, q      # (rho, phi), one after the other
+            for I in interior_cells(s)
+                dq[I] = q[I] - c * (q[I] - q[I - e])
+            end
         end
     end
     return next
@@ -286,17 +288,61 @@ end
 run_heat_1d_threaded()
 
 # ============================================================
-# 7. SEVERAL COMPONENTS PER CELL — STATIC CELLS
+# 7. SEVERAL COMPONENTS PER CELL — A FIELD AXIS, STATIC CELLS
 # ============================================================
-# When the components of a cell are always used together (a velocity vector,
-# a tensor, the nodes of an element), store them in the cell itself: the
-# element type of the halo array is a static vector or matrix.  One halo
-# refresh moves whole cells, a kernel reads a cell with one load, and
-# broadcast and reductions act on the cells.  Use a MultiHaloArray (section 5)
-# instead when the fields are separate, have their own boundary conditions,
-# or the state goes to an ODE or GMRES solver, which need a scalar element type.
+# When the components of a cell are used together (the conserved variables of
+# a fluid, a velocity vector, the nodes of an element), keep them in ONE array.
+#
+# A field axis: `leading_axes=(n,)` gives every cell n numbers, stored next to
+# each other.  Sizes, halo width, boundary conditions and the cell loops are
+# those of the grid; sitevector(s, I) reads the n components of cell I as a
+# static vector (a copy), siteview(d, I) is the writable view of the same
+# cell, and s[m, I] is one component.  The numbers stay plain Float64, so the
+# array is a state for ODE and Krylov solvers.
 
-section("7 — Static cells")
+section("7 — Several components per cell")
+
+# The upwind step of section 5 on whole cells: all components in one line.
+function upwind_cells!(next, state, c)
+    synchronize_halo!(state)
+    foreach_block(next, state) do d, s
+        e = unit_vector(s, 1)
+        for I in interior_cells(s)                        # the cells of the grid
+            q = sitevector(s, I)                          # (rho, phi) at this cell
+            siteview(d, I) .= q .- c .* (q .- sitevector(s, I - e))
+        end
+    end
+    return next
+end
+
+function run_advection_components(; nx=64, nt=100, cfl=0.8)
+    state = LocalHaloArray(Float64, (nx,), 1; leading_axes=(2,), boundary_condition=:periodic)
+    foreach_block(state) do s
+        for I in interior_cells(s)
+            x = (global_index(s, I)[1] - 0.5) / nx
+            siteview(s, I) .= (1.0 + exp(-100*(x - 0.25)^2), sin(2π * x))
+        end
+    end
+
+    next = similar(state)
+    for _ in 1:nt
+        upwind_cells!(next, state, cfl)
+        copyto!(state, next)
+    end
+
+    println("  size / grid / components    : ", size(state), " / ", grid_size(state), " / ", component_size(state))
+    @printf("  advection: nx=%d  nt=%d  max(rho)=%.4f  max(phi)=%.4f\n",
+        nx, nt, maximum(view(interior_view(state), 1, :)), maximum(view(interior_view(state), 2, :)))
+    return state
+end
+
+run_advection_components()
+
+# Static cells: the element type of the halo array is itself a static vector
+# or matrix.  The choice for objects with their own algebra (a group element,
+# a tensor): one load reads a cell, broadcast and reductions act on whole
+# cells.  Such an array cannot be an ODE or GMRES state, which need a scalar
+# element type: use a field axis there.
 
 # A 2-D velocity field: one SVector{2} per cell.
 vel = LocalHaloArray(SVector{2,Float64}, (16, 16), 1; boundary_condition=:periodic)
