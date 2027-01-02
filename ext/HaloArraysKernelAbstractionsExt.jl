@@ -242,7 +242,7 @@ function HaloArrays._local_slices!(out::AbstractGPUArray, f::F, op::OP, arrays, 
     removed = filter(d -> !(d in kept), ntuple(identity, ndims(cells)))
     backend = KA.get_backend(storage)
     _reduce_along!(out, f, op, start, blocks, Tuple(first(cells)), size(cells), removed, kept, backend)
-    KA.synchronize(backend)
+    _synchronize(backend)                                             # the call returns when the device has finished
     return out
 end
 HaloArrays._local_slices!(out::AbstractGPUArray, f, op, arrays, ref, kept, start, storage::Array) =
