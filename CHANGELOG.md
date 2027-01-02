@@ -24,6 +24,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `examples/tutorials/local.jl`: the section on a `MultiHaloArray` updates its
+  named fields one at a time (`eachfield`), and reading or writing all
+  components of a cell (`sitevector`, `siteview`) is shown where it belongs, on
+  one array with a leading field axis, next to static cells. The lattice
+  examples needed no change: none reads a cell across the fields of a
+  collection.
 - The relativistic finite-volume examples (`examples/finite_volume/relativistic_*.jl`)
   and their two benchmarks keep the conserved variables of a cell on a leading
   field axis of one array, in place of a `MultiHaloArray`: the axis condition
